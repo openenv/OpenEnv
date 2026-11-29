@@ -11,7 +11,7 @@ import ast
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import SplitResult, urlsplit
 
 import requests
 
@@ -47,7 +47,7 @@ def _make_criterion(
     return criterion
 
 
-def _normalize_runtime_url(base_url: str) -> str:
+def _normalize_runtime_url(base_url: str) -> SplitResult:
     """Normalize and validate a runtime target URL."""
     target = base_url.strip()
     if not target:
@@ -56,11 +56,11 @@ def _normalize_runtime_url(base_url: str) -> str:
     if "://" not in target:
         target = f"http://{target}"
 
-    parsed = urlparse(target)
+    parsed = urlsplit(target)
     if not parsed.scheme or not parsed.netloc:
         raise ValueError(f"Invalid runtime URL: {base_url}")
 
-    return target.rstrip("/")
+    return parsed._replace(path=parsed.path.rstrip("/"), fragment="")
 
 
 def _runtime_standard_profile(api_version: str) -> str:
@@ -105,11 +105,14 @@ def validate_running_environment(
     The returned JSON report contains an overall pass/fail result and
     per-criterion outcomes that can be consumed in CI.
     """
-    normalized_url = _normalize_runtime_url(base_url)
+    target = _normalize_runtime_url(base_url)
     criteria: list[dict[str, Any]] = []
 
+    def endpoint(path: str) -> str:
+        return target._replace(path=target.path + path).geturl()
+
     report: dict[str, Any] = {
-        "target": normalized_url,
+        "target": target.geturl(),
         "validation_type": "running_environment",
         "standard_version": "unknown",
         "standard_profile": "openenv-http/unknown",
@@ -124,9 +127,7 @@ def validate_running_environment(
 
     # Criterion: OpenAPI endpoint reachable with a declared version.
     try:
-        openapi_response = requests.get(
-            f"{normalized_url}/openapi.json", timeout=timeout_s
-        )
+        openapi_response = requests.get(endpoint("/openapi.json"), timeout=timeout_s)
     except requests.RequestException as exc:
         criteria.append(
             _make_criterion(
@@ -189,7 +190,7 @@ def validate_running_environment(
 
     # Criterion: Health endpoint.
     try:
-        health_response = requests.get(f"{normalized_url}/health", timeout=timeout_s)
+        health_response = requests.get(endpoint("/health"), timeout=timeout_s)
     except requests.RequestException as exc:
         criteria.append(
             _make_criterion(
@@ -230,9 +231,7 @@ def validate_running_environment(
 
     # Criterion: Metadata endpoint has required fields.
     try:
-        metadata_response = requests.get(
-            f"{normalized_url}/metadata", timeout=timeout_s
-        )
+        metadata_response = requests.get(endpoint("/metadata"), timeout=timeout_s)
     except requests.RequestException as exc:
         criteria.append(
             _make_criterion(
@@ -279,7 +278,7 @@ def validate_running_environment(
 
     # Criterion: Schema endpoint returns action/observation/state.
     try:
-        schema_response = requests.get(f"{normalized_url}/schema", timeout=timeout_s)
+        schema_response = requests.get(endpoint("/schema"), timeout=timeout_s)
     except requests.RequestException as exc:
         criteria.append(
             _make_criterion(
@@ -338,9 +337,7 @@ def validate_running_environment(
 
     # Criterion: MCP endpoint is reachable.
     try:
-        mcp_response = requests.post(
-            f"{normalized_url}/mcp", json={}, timeout=timeout_s
-        )
+        mcp_response = requests.post(endpoint("/mcp"), json={}, timeout=timeout_s)
     except requests.RequestException as exc:
         criteria.append(
             _make_criterion(
