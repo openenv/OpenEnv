@@ -7,11 +7,15 @@ that the harness drives. There is no meaningful `step()` to expose while opencod
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+from weakref import WeakSet
 
 from openenv.core.env_server.mcp_environment import MCPEnvironment
 from openenv.core.env_server.types import Observation
@@ -38,6 +42,33 @@ def _trials_dir() -> Path:
     return Path(
         os.environ.get("OPENENV_HARBOR_TRIALS_DIR") or "/tmp/openenv-harbor-trials"
     )
+
+
+_SIZED_LOOPS: WeakSet[asyncio.AbstractEventLoop] = WeakSet()
+
+
+def _size_default_executor() -> None:
+    """Leave enough workers for sandbox I/O while long-running agent calls hold threads."""
+    loop = asyncio.get_running_loop()
+    if loop in _SIZED_LOOPS:
+        return
+
+    # Match ThreadPoolExecutor's default, which respects process CPU affinity from Python 3.13.
+    cpus = os.process_cpu_count() if sys.version_info >= (3, 13) else os.cpu_count()
+    default_workers = min(32, (cpus or 1) + 4)
+    override = os.environ.get("OPENENV_SANDBOX_THREADS")
+    workers = (
+        int(override)
+        if override
+        else 4 * int(os.environ.get("MAX_CONCURRENT_ENVS", "4"))
+    )
+    if workers > default_workers:
+        loop.set_default_executor(
+            ThreadPoolExecutor(
+                max_workers=workers, thread_name_prefix="openenv-sandbox"
+            )
+        )
+    _SIZED_LOOPS.add(loop)
 
 
 class HarborEnvironment(MCPEnvironment):
@@ -360,6 +391,7 @@ class HarborEnvironment(MCPEnvironment):
                 sampling=sampling,
             )
 
+        _size_default_executor()
         result = await _resolve_and_run()
 
         self._state.rollouts_completed += 1
