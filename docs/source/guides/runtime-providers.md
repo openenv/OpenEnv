@@ -186,6 +186,10 @@ Runs the server in a
 sandbox, claimed from a pre-created `SandboxWarmPool`. Install with
 `pip install openenv[agent-sandbox]` (the SDK requires Python 3.11+).
 
+Owner: [@dongjiang1989](https://github.com/dongjiang1989) — first contact for
+`k8s-agent-sandbox` SDK breakage and for keeping this provider's extra
+resolving in CI.
+
 Use it instead of `KubernetesProvider` when the cluster runs the agent-sandbox
 controller and `sandbox-router`: sandboxes come from a warm pool, the controller
 deletes each claim after `shutdown_after_seconds` even if the client process
