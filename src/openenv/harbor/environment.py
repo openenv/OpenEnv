@@ -40,6 +40,56 @@ def _trials_dir() -> Path:
     )
 
 
+# Python's own size for a loop's default executor, which `asyncio.to_thread` runs on
+_DEFAULT_EXECUTOR_WORKERS = min(32, (os.cpu_count() or 1) + 4)
+# Loops already given a sized executor, by id: uvloop's loop takes neither attributes nor weak references
+_SIZED_LOOPS: set[int] = set()
+
+
+def _executor_workers() -> int:
+    """Threads the loop running rollouts needs: `OPENENV_SANDBOX_THREADS`, else 4 per allowed rollout.
+
+    Never fewer than Python's default, so a small `MAX_CONCURRENT_ENVS` cannot shrink the pool.
+    """
+    explicit = int(os.environ.get("OPENENV_SANDBOX_THREADS") or 0)
+    if explicit:
+        return explicit
+    return max(
+        _DEFAULT_EXECUTOR_WORKERS, 4 * int(os.environ.get("MAX_CONCURRENT_ENVS", "4"))
+    )
+
+
+def _size_default_executor() -> None:
+    """Give the running loop a default executor sized for the rollouts the server admits.
+
+    Every rollout of a served deployment is a coroutine on the server's one loop, and sandbox
+    backends that wrap a blocking SDK (Harbor's HF Sandbox backend, for one) call it through
+    `asyncio.to_thread`: the loop's default executor, min(32, CPUs + 4) threads. An agent run holds
+    its thread for its whole `exec`, so past ~32 concurrent rollouts every other sandbox call (setup,
+    log and artifact transfers, teardown) waits for a thread, invisibly and whatever
+    `MAX_CONCURRENT_ENVS` says. Measured with HF Sandboxes at 96-192 rollouts in flight: the engine
+    never saw more than ~24 requests at once, transfers of under 1 MB took 15-40 s each, and a
+    rollout's agent-to-verifier handoff took ~100 s. Same failure as anyio's limiter in `_run_rollout`,
+    one layer down.
+
+    Only ever grows the pool, once per loop.
+    """
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    loop = asyncio.get_running_loop()
+    if id(loop) in _SIZED_LOOPS:
+        return
+    workers = _executor_workers()
+    if workers > _DEFAULT_EXECUTOR_WORKERS:
+        loop.set_default_executor(
+            ThreadPoolExecutor(
+                max_workers=workers, thread_name_prefix="openenv-sandbox"
+            )
+        )
+    _SIZED_LOOPS.add(id(loop))
+
+
 class HarborEnvironment(MCPEnvironment):
     """Per-session environment exposing `run_rollout` and `capabilities` over MCP."""
 
@@ -360,6 +410,7 @@ class HarborEnvironment(MCPEnvironment):
                 sampling=sampling,
             )
 
+        _size_default_executor()
         result = await _resolve_and_run()
 
         self._state.rollouts_completed += 1
