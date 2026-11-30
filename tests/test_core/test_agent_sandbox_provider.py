@@ -930,6 +930,69 @@ def test_close_unregisters_atexit_hook(fake_sdk):
     provider = AgentSandboxProvider(
         warmpool="openenv-echo-pool", gateway_name="external-http-gateway"
     )
+    provider.start_container()
+    hook = provider._atexit_stop
+    assert hook is not None
     with patch("atexit.unregister") as unregister:
         provider.close()
-    unregister.assert_called_once_with(provider._atexit_stop)
+    unregister.assert_called_once_with(hook)
+
+
+def test_atexit_hook_not_registered_before_start(fake_sdk):
+    # A provider that never starts must not be pinned in the atexit registry:
+    # EnvClient only calls stop_container(), never close(), so a hook
+    # registered in __init__ would keep every provider alive until exit.
+    with patch("atexit.register") as register:
+        provider = AgentSandboxProvider(
+            warmpool="openenv-echo-pool", gateway_name="external-http-gateway"
+        )
+    register.assert_not_called()
+    assert provider._atexit_stop is None
+
+
+def test_atexit_hook_removed_after_stop(fake_sdk):
+    provider = AgentSandboxProvider(
+        warmpool="openenv-echo-pool", gateway_name="external-http-gateway"
+    )
+    provider.start_container()
+    assert provider._atexit_stop is not None
+    with patch("atexit.unregister") as unregister:
+        provider.stop_container()
+    unregister.assert_called_once()
+    assert provider._atexit_stop is None
+
+
+def test_atexit_hook_removed_after_successful_rollback(fake_sdk):
+    create = fake_sdk.client.create_sandbox
+    original = create.side_effect
+    create.side_effect = TimeoutError("claim not ready")
+    provider = AgentSandboxProvider(
+        warmpool="openenv-echo-pool", gateway_name="external-http-gateway"
+    )
+    with pytest.raises(TimeoutError):
+        provider.start_container()
+    # Rollback deleted the claim: nothing left to clean up at exit.
+    assert provider._claim is None
+    assert provider._atexit_stop is None
+    create.side_effect = original
+
+
+def test_atexit_hook_kept_while_cleanup_pending(fake_sdk):
+    create = fake_sdk.client.create_sandbox
+    original = create.side_effect
+    create.side_effect = TimeoutError("claim not ready")
+    fake_sdk.client.k8s_helper.delete_sandbox_claim.side_effect = [
+        ConnectionError("apiserver down"),  # rollback during start fails
+        None,  # retry through stop_container succeeds
+    ]
+    provider = AgentSandboxProvider(
+        warmpool="openenv-echo-pool", gateway_name="external-http-gateway"
+    )
+    with pytest.raises(TimeoutError):
+        provider.start_container()
+    # The orphaned claim still needs cleanup: the hook must stay registered.
+    assert provider._claim is not None
+    assert provider._atexit_stop is not None
+    provider.stop_container()
+    assert provider._atexit_stop is None
+    create.side_effect = original
