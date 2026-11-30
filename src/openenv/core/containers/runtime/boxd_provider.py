@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import pathlib
+import posixpath
 import re
 import shlex
 import tarfile
@@ -37,6 +39,106 @@ _SKIP_IN_CONTEXT = {".git", ".venv", "__pycache__"}
 _MIN_PROBE_S = 1.0
 # Time limit for reading the container log after the container exited.
 _LOGS_TIMEOUT_S = 10.0
+
+
+def _dockerignore_regex(pattern: str) -> "re.Pattern[str]":
+    """Compile one .dockerignore pattern with Docker's rules: ``*`` and ``?``
+    stay inside one path segment, ``**`` spans any number of segments."""
+    out = "^"
+    i, n = 0, len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "*":
+            if i + 1 < n and pattern[i + 1] == "*":
+                i += 2
+                while i < n and pattern[i] == "/":
+                    i += 1
+                out += ".*" if i >= n else "(.*/)?"
+                continue
+            out += "[^/]*"
+        elif ch == "?":
+            out += "[^/]"
+        elif ch == "\\" and i + 1 < n:
+            i += 1
+            out += re.escape(pattern[i])
+        elif ch == "[":
+            end = pattern.find("]", i + 1)
+            if end == -1:
+                out += re.escape(ch)
+            else:
+                body = pattern[i + 1 : end]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                out += "[" + body.replace("\\", "\\\\") + "]"
+                i = end
+        else:
+            out += re.escape(ch)
+        i += 1
+    return re.compile(out + "$")
+
+
+def _read_dockerignore(context: pathlib.Path) -> list[tuple["re.Pattern[str]", bool]]:
+    """Parse ``<context>/.dockerignore`` into ``(regex, negated)`` pairs."""
+    path = context / ".dockerignore"
+    if not path.is_file():
+        return []
+    rules = []
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        negated = line.startswith("!")
+        if negated:
+            line = line[1:].strip()
+        line = posixpath.normpath(line.replace(os.sep, "/")).lstrip("/")
+        if not line or line == ".":
+            continue
+        rules.append((_dockerignore_regex(line), negated))
+    return rules
+
+
+def _is_ignored(rel: str, rules: list[tuple["re.Pattern[str]", bool]]) -> bool:
+    """Docker semantics: the last matching rule wins, and a rule that matches
+    a parent directory also matches everything below it."""
+    parts = rel.split("/")
+    prefixes = ["/".join(parts[: i + 1]) for i in range(len(parts))]
+    ignored = False
+    for regex, negated in rules:
+        if any(regex.match(p) for p in prefixes):
+            ignored = not negated
+    return ignored
+
+
+def _context_tar(context_dir: str) -> bytes:
+    """Pack the build context, leaving out what ``.dockerignore`` excludes
+    and the local-only directories in ``_SKIP_IN_CONTEXT``."""
+    ctx = pathlib.Path(context_dir)
+    rules = _read_dockerignore(ctx)
+    has_negation = any(negated for _, negated in rules)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        tar.add(ctx, arcname=".", recursive=False)
+        for root, dirs, files in os.walk(ctx):
+            rel_root = pathlib.Path(root).relative_to(ctx).as_posix()
+            # An excluded directory is still walked when a "!" rule may
+            # re-include something inside it, as Docker does.
+            dirs[:] = sorted(
+                d
+                for d in dirs
+                if d not in _SKIP_IN_CONTEXT
+                and (
+                    has_negation
+                    or not _is_ignored(
+                        d if rel_root == "." else f"{rel_root}/{d}", rules
+                    )
+                )
+            )
+            for name in dirs + sorted(files):
+                rel = name if rel_root == "." else f"{rel_root}/{name}"
+                if name in _SKIP_IN_CONTEXT or _is_ignored(rel, rules):
+                    continue
+                tar.add(os.path.join(root, name), arcname=f"./{rel}", recursive=False)
+    return buf.getvalue()
 
 
 def _require_secure_url(url: Any) -> str:
@@ -228,7 +330,7 @@ class BoxdProvider(ContainerProvider):
         Raises:
             FileNotFoundError: If *dockerfile_path* does not exist.
             ValueError: If *context_dir* is given but does not exist, or if
-                COPY sources in the Dockerfile cannot be found under it.
+                COPY or ADD sources in the Dockerfile cannot be found under it.
         """
         src = pathlib.Path(dockerfile_path).resolve()
         if not src.is_file():
@@ -242,13 +344,24 @@ class BoxdProvider(ContainerProvider):
             ctx = src.parent.parent
 
         for line in src.read_text().splitlines():
-            m = re.match(r"^\s*COPY\s+(?!--from=)(\S+)\s+", line, re.IGNORECASE)
-            if not m or m.group(1).startswith("/"):
+            tokens = line.split()
+            if len(tokens) < 3 or tokens[0].upper() not in ("COPY", "ADD"):
                 continue
-            copy_src = m.group(1)
+            # Flags (--chown, --chmod, --link, --parents, --exclude, ...) are
+            # not sources; a COPY --from source lives in another stage.
+            args = tokens[1:]
+            flags = []
+            while args and args[0].startswith("--"):
+                flags.append(args.pop(0).lower())
+            if any(f.startswith("--from=") for f in flags) or len(args) < 2:
+                continue
+            copy_src = args[0]
+            # Absolute paths, JSON form and remote ADD sources are not checked.
+            if copy_src.startswith(("/", "[", "git@")) or "://" in copy_src:
+                continue
             if not (ctx / copy_src).exists() and not any(ctx.glob(copy_src)):
                 raise ValueError(
-                    f"Dockerfile COPY source '{copy_src}' not found under "
+                    f"Dockerfile {tokens[0].upper()} source '{copy_src}' not found under "
                     f"context_dir '{ctx}'. Pass context_dir explicitly."
                 )
 
@@ -263,19 +376,12 @@ class BoxdProvider(ContainerProvider):
 
     def _build_image(self, meta: Dict[str, str]) -> str:
         """Upload the registered build context and build it in the machine."""
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            tar.add(
-                meta["context_dir"],
-                arcname=".",
-                filter=lambda info: (
-                    None
-                    if _SKIP_IN_CONTEXT & set(pathlib.PurePath(info.name).parts)
-                    else info
-                ),
-            )
         files = self._client.machines.files
-        files.upload(self._machine_id, f"{_BUILD_DIR}.tar.gz", buf.getvalue())
+        files.upload(
+            self._machine_id,
+            f"{_BUILD_DIR}.tar.gz",
+            _context_tar(meta["context_dir"]),
+        )
         files.upload(
             self._machine_id,
             f"{_BUILD_DIR}.Dockerfile",

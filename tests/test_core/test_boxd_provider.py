@@ -19,7 +19,11 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from openenv.core.containers.runtime.boxd_provider import BoxdProvider
+from openenv.core.containers.runtime.boxd_provider import (
+    _is_ignored,
+    _read_dockerignore,
+    BoxdProvider,
+)
 from openenv.core.containers.runtime.providers import ContainerProvider
 
 ECHO = "ghcr.io/huggingface/openenv-echo-env:latest"
@@ -763,6 +767,120 @@ def test_dockerfile_image_is_built_in_the_machine(client, tmp_path):
     assert build < run
     assert " openenv-env:latest;" in commands[run]
     assert not any(c.startswith("docker pull") for c in commands)
+
+
+def _built_tar_names(client, env):
+    image = BoxdProvider.image_from_dockerfile(str(env / "server" / "Dockerfile"))
+    _provider(client).start_container(image)
+    data = client.machines.uploads["/home/boxd/openenv-build.tar.gz"]
+    return tarfile.open(fileobj=io.BytesIO(data), mode="r:gz").getnames()
+
+
+def test_build_context_applies_dockerignore(client, tmp_path):
+    env = _env_dir(tmp_path)
+    (env / ".env").write_text("TOKEN=x\n")
+    (env / "data").mkdir()
+    (env / "data" / "big.bin").write_text("x")
+    (env / "data" / "keep.txt").write_text("x")
+    (env / "pkg" / "deep").mkdir(parents=True)
+    (env / "pkg" / "deep" / "out.log").write_text("x")
+    (env / "pkg" / "mod.py").write_text("x")
+    (env / "notes.md").write_text("x")
+    (env / "README.md").write_text("x")
+    (env / ".dockerignore").write_text(
+        "# local secrets\n\n.env\n/data/\n!data/keep.txt\n**/*.log\n*.md\n!README.md\n"
+    )
+
+    names = _built_tar_names(client, env)
+
+    assert "./.env" not in names
+    assert "./data/big.bin" not in names
+    assert "./data/keep.txt" in names
+    assert "./pkg/deep/out.log" not in names
+    assert "./notes.md" not in names
+    assert "./README.md" in names
+    assert "./pkg/mod.py" in names and "./app.py" in names
+    assert not any(".venv" in n for n in names)
+
+
+def test_build_context_skips_excluded_directories(client, tmp_path):
+    env = _env_dir(tmp_path)
+    (env / "node_modules" / "dep").mkdir(parents=True)
+    (env / "node_modules" / "dep" / "index.js").write_text("x")
+    (env / ".dockerignore").write_text("node_modules\n")
+    names = _built_tar_names(client, env)
+    assert not any("node_modules" in n for n in names)
+    assert "./app.py" in names
+
+
+@pytest.mark.parametrize(
+    ("pattern", "path", "ignored"),
+    [
+        ("*.pyc", "a.pyc", True),
+        ("*.pyc", "sub/a.pyc", False),
+        ("**/*.pyc", "sub/deep/a.pyc", True),
+        ("**/*.pyc", "a.pyc", True),
+        ("docs/**", "docs/a/b.md", True),
+        ("/build", "build/x", True),
+        ("logs/", "logs/a.txt", True),
+        ("file?.txt", "file1.txt", True),
+        ("file?.txt", "file10.txt", False),
+        ("[ab].txt", "b.txt", True),
+        ("[!ab].txt", "b.txt", False),
+    ],
+)
+def test_dockerignore_patterns_follow_docker_rules(tmp_path, pattern, path, ignored):
+    (tmp_path / ".dockerignore").write_text(pattern + "\n")
+    rules = _read_dockerignore(tmp_path)
+    assert _is_ignored(path, rules) is ignored
+
+
+def test_dockerignore_last_matching_rule_wins(tmp_path):
+    (tmp_path / ".dockerignore").write_text("*.txt\n!keep*.txt\nkeep-not.txt\n")
+    rules = _read_dockerignore(tmp_path)
+    assert _is_ignored("a.txt", rules)
+    assert not _is_ignored("keep.txt", rules)
+    assert _is_ignored("keep-not.txt", rules)
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        "--chown=1000:1000",
+        "--chmod=755",
+        "--link",
+        "--link=true",
+        "--parents",
+        "--exclude=*.pyc",
+        "--chown=app --chmod=644 --link",
+    ],
+)
+@pytest.mark.parametrize("instruction", ["COPY", "ADD"])
+def test_copy_flags_are_not_sources(tmp_path, instruction, flags):
+    env = _env_dir(tmp_path)
+    (env / "server" / "Dockerfile").write_text(
+        f"FROM python:3.11\n{instruction} {flags} app.py /app/\n"
+    )
+    BoxdProvider.image_from_dockerfile(str(env / "server" / "Dockerfile"))
+
+
+@pytest.mark.parametrize("instruction", ["COPY", "ADD"])
+def test_missing_source_after_flags_is_still_reported(tmp_path, instruction):
+    env = _env_dir(tmp_path)
+    (env / "server" / "Dockerfile").write_text(
+        f"FROM python:3.11\n{instruction} --chown=app missing /x\n"
+    )
+    with pytest.raises(ValueError, match=f"{instruction} source 'missing'"):
+        BoxdProvider.image_from_dockerfile(str(env / "server" / "Dockerfile"))
+
+
+def test_copy_from_another_stage_is_not_checked(tmp_path):
+    env = _env_dir(tmp_path)
+    (env / "server" / "Dockerfile").write_text(
+        "FROM python:3.11 AS b\nFROM python:3.11\n"
+        "COPY --chown=app --from=b /src /dst\nCOPY --from=b missing /x\n"
+    )
+    BoxdProvider.image_from_dockerfile(str(env / "server" / "Dockerfile"))
 
 
 def test_egress_allow_is_applied_after_the_build(client, tmp_path):

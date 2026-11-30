@@ -203,7 +203,8 @@ provider = BoxdProvider(public=True, image="ghcr.io/huggingface/openenv-echo-env
 ```
 
 A local Dockerfile works too. The build context is uploaded to the machine and
-built there with `docker build`:
+built there with `docker build`. Files the context's `.dockerignore` excludes,
+and `.git`, `.venv` and `__pycache__`, are not uploaded:
 
 ```python
 image = BoxdProvider.image_from_dockerfile("envs/echo_env/server/Dockerfile")
