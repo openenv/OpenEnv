@@ -7,11 +7,15 @@ that the harness drives. There is no meaningful `step()` to expose while opencod
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+from weakref import WeakSet
 
 from openenv.core.env_server.mcp_environment import MCPEnvironment
 from openenv.core.env_server.types import Observation
@@ -40,54 +44,31 @@ def _trials_dir() -> Path:
     )
 
 
-# Python's own size for a loop's default executor, which `asyncio.to_thread` runs on
-_DEFAULT_EXECUTOR_WORKERS = min(32, (os.cpu_count() or 1) + 4)
-# Loops already given a sized executor, by id: uvloop's loop takes neither attributes nor weak references
-_SIZED_LOOPS: set[int] = set()
-
-
-def _executor_workers() -> int:
-    """Threads the loop running rollouts needs: `OPENENV_SANDBOX_THREADS`, else 4 per allowed rollout.
-
-    Never fewer than Python's default, so a small `MAX_CONCURRENT_ENVS` cannot shrink the pool.
-    """
-    explicit = int(os.environ.get("OPENENV_SANDBOX_THREADS") or 0)
-    if explicit:
-        return explicit
-    return max(
-        _DEFAULT_EXECUTOR_WORKERS, 4 * int(os.environ.get("MAX_CONCURRENT_ENVS", "4"))
-    )
+_SIZED_LOOPS: WeakSet[asyncio.AbstractEventLoop] = WeakSet()
 
 
 def _size_default_executor() -> None:
-    """Give the running loop a default executor sized for the rollouts the server admits.
-
-    Every rollout of a served deployment is a coroutine on the server's one loop, and sandbox
-    backends that wrap a blocking SDK (Harbor's HF Sandbox backend, for one) call it through
-    `asyncio.to_thread`: the loop's default executor, min(32, CPUs + 4) threads. An agent run holds
-    its thread for its whole `exec`, so past ~32 concurrent rollouts every other sandbox call (setup,
-    log and artifact transfers, teardown) waits for a thread, invisibly and whatever
-    `MAX_CONCURRENT_ENVS` says. Measured with HF Sandboxes at 96-192 rollouts in flight: the engine
-    never saw more than ~24 requests at once, transfers of under 1 MB took 15-40 s each, and a
-    rollout's agent-to-verifier handoff took ~100 s. Same failure as anyio's limiter in `_run_rollout`,
-    one layer down.
-
-    Only ever grows the pool, once per loop.
-    """
-    import asyncio
-    from concurrent.futures import ThreadPoolExecutor
-
+    """Leave enough workers for sandbox I/O while long-running agent calls hold threads."""
     loop = asyncio.get_running_loop()
-    if id(loop) in _SIZED_LOOPS:
+    if loop in _SIZED_LOOPS:
         return
-    workers = _executor_workers()
-    if workers > _DEFAULT_EXECUTOR_WORKERS:
+
+    # Match ThreadPoolExecutor's default, which respects process CPU affinity from Python 3.13.
+    cpus = os.process_cpu_count() if sys.version_info >= (3, 13) else os.cpu_count()
+    default_workers = min(32, (cpus or 1) + 4)
+    override = os.environ.get("OPENENV_SANDBOX_THREADS")
+    workers = (
+        int(override)
+        if override
+        else 4 * int(os.environ.get("MAX_CONCURRENT_ENVS", "4"))
+    )
+    if workers > default_workers:
         loop.set_default_executor(
             ThreadPoolExecutor(
                 max_workers=workers, thread_name_prefix="openenv-sandbox"
             )
         )
-    _SIZED_LOOPS.add(id(loop))
+    _SIZED_LOOPS.add(loop)
 
 
 class HarborEnvironment(MCPEnvironment):

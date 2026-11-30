@@ -637,6 +637,10 @@ Set `OPENENV_HARBOR_MAX_SANDBOX_STARTS` to cap how many sandboxes may be startin
 backend throttles creation. It does not limit how many rollouts run (`MAX_CONCURRENT_ENVS` does).
 On SIGINT or SIGTERM the process stops the sandboxes it started before exiting.
 
+For blocking sandbox SDK calls, the MCP server allows four worker threads per admitted rollout
+(`4 × MAX_CONCURRENT_ENVS`). Set `OPENENV_SANDBOX_THREADS` to override that count. Python's
+default executor size is the minimum in either case.
+
 ### Rewards
 
 The verifier produces a dictionary. OpenEnv wants one number. The dictionary is forwarded unchanged
