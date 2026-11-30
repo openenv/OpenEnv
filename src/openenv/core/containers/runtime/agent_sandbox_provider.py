@@ -370,8 +370,12 @@ class AgentSandboxProvider(ContainerProvider):
         self._claim: Optional[tuple[str, str]] = None
         # Insurance for processes that exit without stop_container(): the
         # SDK's own atexit cleanup skips explicitly named claims, and
-        # shutdown_after_seconds only bounds the leak for SIGKILL.
-        self._atexit_stop = atexit.register(self._stop_at_exit)
+        # shutdown_after_seconds only bounds the leak for SIGKILL. Registered
+        # lazily when a claim is recorded and unregistered once cleanup
+        # completes — a hook pinned in __init__ would keep every provider
+        # alive in the atexit registry, and EnvClient only calls
+        # stop_container(), never close().
+        self._atexit_stop: Optional[Any] = None
 
     def start_container(
         self,
@@ -467,6 +471,8 @@ class AgentSandboxProvider(ContainerProvider):
         # exists and stop_container() can delete it by name. DNS-1123 label.
         claim_name = f"openenv-{uuid.uuid4().hex[:20]}"
         self._claim = (claim_name, self._namespace)
+        if self._atexit_stop is None:
+            self._atexit_stop = atexit.register(self._stop_at_exit)
         try:
             self._sandbox = self._client.create_sandbox(
                 warmpool=self._warmpool,
@@ -489,6 +495,8 @@ class AgentSandboxProvider(ContainerProvider):
                     claim_name,
                     exc_info=True,
                 )
+            else:
+                self._unregister_atexit()
             raise
         sandbox_id = self._sandbox.sandbox_id
         try:
@@ -561,8 +569,17 @@ class AgentSandboxProvider(ContainerProvider):
             self._claim = None
         elif self._claim is not None:
             self._delete_pending_claim()
+        if self._sandbox is None and self._claim is None and self._proxy is None:
+            self._unregister_atexit()
         if proxy_error is not None:
             raise proxy_error
+
+    def _unregister_atexit(self) -> None:
+        """Drop the exit hook once nothing is left to clean up, so the
+        provider is not pinned in the atexit registry."""
+        if self._atexit_stop is not None:
+            atexit.unregister(self._atexit_stop)
+            self._atexit_stop = None
 
     def _delete_pending_claim(self) -> None:
         """Delete a recorded claim that never got a sandbox handle.
@@ -615,9 +632,12 @@ class AgentSandboxProvider(ContainerProvider):
             self.stop_container()
 
     def close(self) -> None:
-        """Terminate the active sandbox. Also called on context-manager exit."""
+        """Terminate the active sandbox. Also called on context-manager exit.
+
+        `stop_container()` drops the atexit hook once cleanup completes; a
+        failed cleanup keeps it so interpreter shutdown still retries.
+        """
         self.stop_container()
-        atexit.unregister(self._atexit_stop)
 
 
 __all__ = ["AgentSandboxProvider"]
