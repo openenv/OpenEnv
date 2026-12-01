@@ -36,8 +36,6 @@ def test_seam_routes_omp_to_the_proxy():
         "base_url": "http://proxy",
         "api_key": "sess",
         "model": "M",
-        "tools": omp.DEFAULT_TOOLS,
-        "max_tokens": omp.DEFAULT_MAX_TOKENS,
     }
     assert not agent_env and not proc_env
 
@@ -129,3 +127,21 @@ async def test_setup_refuses_to_run_without_the_route(tmp_path, monkeypatch):
     monkeypatch.setattr(omp.Pi, "setup", no_setup)
     with pytest.raises(ValueError, match="intercept_config"):
         await agent.setup(environment=None)
+
+
+@pytest.mark.parametrize(("configured", "expected"), [(None, 32768), (16384, 16384)])
+async def test_setup_writes_the_output_limit(
+    tmp_path, monkeypatch, configured, expected
+):
+    agent, commands = _agent(tmp_path, monkeypatch)
+    agent._intercept_config = {"base_url": "http://proxy", "api_key": "s", "model": "M"}
+    if configured:
+        agent._intercept_config["max_tokens"] = configured
+
+    async def no_setup(self, environment):
+        return None
+
+    monkeypatch.setattr(omp.Pi, "setup", no_setup)
+    await agent.setup(environment=None)
+    (command,) = [c for c in commands if "models.yml" in c]
+    assert f'"maxTokens": {expected}' in command

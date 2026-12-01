@@ -38,6 +38,7 @@ Per-harness findings live in README.md (per-harness findings). Add to it as each
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -108,10 +109,17 @@ def _pi(base_url: str, session: str, model: str) -> dict[str, Any]:
 
 
 def _oh_my_pi(base_url: str, session: str, model: str) -> dict[str, Any]:
-    """Oh My Pi's route, tool set and output limit, for `InterceptOhMyPi`."""
-    from .oh_my_pi import intercept_kwargs
+    """Oh My Pi's route, plus the tool set and output limit when the server's environment sets them.
 
-    return intercept_kwargs(base_url, session, model)
+    Read here rather than in oh_my_pi.py, which imports Harbor: resolving a seam must not need it.
+    Unset, `InterceptOhMyPi` uses its own defaults.
+    """
+    config: dict[str, Any] = {"base_url": base_url, "api_key": session, "model": model}
+    if os.environ.get("OPENENV_OMP_TOOLS"):
+        config["tools"] = os.environ["OPENENV_OMP_TOOLS"]
+    if os.environ.get("OPENENV_OMP_MAX_TOKENS"):
+        config["max_tokens"] = int(os.environ["OPENENV_OMP_MAX_TOKENS"])
+    return {"intercept_config": config}
 
 
 logger = logging.getLogger(__name__)

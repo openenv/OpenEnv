@@ -1,8 +1,8 @@
 """Oh My Pi (`omp`, @oh-my-pi/pi-coding-agent) as a Harbor agent routed to OpenEnv's capture proxy.
 
 The `oh-my-pi` seam (`seams.py`) points its `import_path` at `InterceptOhMyPi`; Harbor has no adapter for it. Its tool
-set and output limit come from `OPENENV_OMP_TOOLS` and `OPENENV_OMP_MAX_TOKENS` where the server runs (see
-`intercept_kwargs`).
+set and output limit come from `OPENENV_OMP_TOOLS` and `OPENENV_OMP_MAX_TOKENS` where the server runs (read in
+`seams.py`, which must import without Harbor); unset, `DEFAULT_TOOLS` and `DEFAULT_MAX_TOKENS` apply.
 
 Oh My Pi is a fork of pi, so this subclasses Harbor's `Pi` and keeps what is the same:
   - the session log under `agent/pi/sessions/`: Harbor turns it into `trajectory.json`, and OpenEnv's fallback reader
@@ -59,7 +59,6 @@ calls `GET {base_url}/v1/models`, which the capture proxy serves.
 from __future__ import annotations
 
 import json
-import os
 import shlex
 from pathlib import PurePosixPath
 from typing import Any
@@ -178,21 +177,6 @@ DEFAULT_MAX_TOKENS = (
 )
 
 
-def intercept_kwargs(base_url: str, session: str, model: str) -> dict[str, Any]:
-    """The seam's `AgentConfig.kwargs`: the route, plus the tool set and output limit set where the server runs."""
-    return {
-        "intercept_config": {
-            "base_url": base_url,
-            "api_key": session,
-            "model": model,
-            "tools": os.environ.get("OPENENV_OMP_TOOLS") or DEFAULT_TOOLS,
-            "max_tokens": int(
-                os.environ.get("OPENENV_OMP_MAX_TOKENS") or DEFAULT_MAX_TOKENS
-            ),
-        }
-    }
-
-
 class InterceptOhMyPi(Pi):
     """`Pi` running `omp` against the capture proxy. Settings arrive as `intercept_config`, as for `InterceptPi`."""
 
@@ -271,7 +255,7 @@ class InterceptOhMyPi(Pi):
             config["base_url"],
             config["api_key"],
             config["model"],
-            config.get("max_tokens"),
+            config.get("max_tokens") or DEFAULT_MAX_TOKENS,
         )
         await self.exec_as_agent(
             environment,
