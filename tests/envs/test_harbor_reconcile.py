@@ -407,6 +407,14 @@ def test_reasoning_logged_apart_with_an_auxiliary_call():
     assert "atif_aux_calls" in codes(report)
 
 
+def test_reasoning_already_inside_completion_tokens_keeps_the_trace_counts():
+    """Harbor's pi trace logs `extra.reasoning_tokens` as a part of `completion_tokens`. Its counts
+    line up with n1 auxiliary; the sums fit too, by skipping the real agent call n0 instead."""
+    report = reconcile(document([300, 400, 50]), reasoning_trace([300, 50], [100, 0]))
+    assert report.ok
+    assert report.aux_node_ids == ["n1"]
+
+
 def test_reasoning_that_does_not_explain_the_difference_still_fails():
     report = reconcile(document([110, 225]), reasoning_trace([10, 20], [100, 200]))
     assert not report.ok

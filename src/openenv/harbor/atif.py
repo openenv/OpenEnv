@@ -144,14 +144,20 @@ def atif_turn_lengths(atif: dict[str, Any]) -> list[int]:
 def _with_reasoning_tokens(
     theirs: list[int], atif: dict[str, Any], ours: list[int]
 ) -> list[int]:
-    """`theirs` with each step's `extra.reasoning_tokens` added, when that is what lines up.
+    """`theirs` with each step's `extra.reasoning_tokens` added, when only that lines up.
 
     Some converters count only the visible answer as `completion_tokens` and log thinking apart:
     Harbor's opencode trace puts it in `metrics.extra.reasoning_tokens`. The engine samples both, so
     every call of a thinking model differs by its reasoning and the rollout fails as a mismatch. The
     sums replace the counts only if they then equal the capture or are a subsequence of it, so a
     disagreement that reasoning does not explain still fails.
+
+    Harbor's pi trace uses the same key for thinking already counted in `completion_tokens`. So
+    counts that already line up are kept as they are: the sums could fit a different set of
+    auxiliary calls and mask a real agent turn instead.
     """
+    if theirs == ours or _subsequence_gap(theirs, ours) is not None:
+        return theirs
     summed = [
         n
         + int(
@@ -159,9 +165,7 @@ def _with_reasoning_tokens(
         )
         for n, s in zip(theirs, agent_steps(atif))
     ]
-    if summed != theirs and (
-        summed == ours or _subsequence_gap(summed, ours) is not None
-    ):
+    if summed == ours or _subsequence_gap(summed, ours) is not None:
         return summed
     return theirs
 
