@@ -124,7 +124,10 @@ INSTALL_BUN = (
 # Prebuilt Bun + omp (see the docstring). Built with `bun install -g @oh-my-pi/pi-coding-agent@19.3.0` into an empty
 # BUN_INSTALL holding Bun 1.4.4's linux-x64-baseline binary (no AVX2 needed; omp's natives pick their own variant),
 # then `tar -czf <file> bin install/global` from BUN_INSTALL (the download cache left out)
-BUNDLE_URL = "https://huggingface.co/datasets/harness-hub/agent-bundles/resolve/main/omp-19.3.0-bun-1.4.4-linux-x64.tar.gz"
+BUNDLE_URL = (
+    "https://huggingface.co/datasets/harness-hub/agent-bundles/resolve/434cc664c01e939dc9bc10bb6ca55d43c5c0731b/"
+    "omp-19.3.0-bun-1.4.4-linux-x64.tar.gz"
+)
 BUNDLE_SHA256 = "baf39dfb079255ff9c0c2a75e1ad3940f7d4511c6e758a93c0a245ced620c69c"
 INSTALL_BUNDLE = (
     "set -euo pipefail; "
