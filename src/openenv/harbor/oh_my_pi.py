@@ -60,7 +60,7 @@ from __future__ import annotations
 
 import json
 import shlex
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from harbor.agents.installed.base import PackageSpec
@@ -185,6 +185,8 @@ class InterceptOhMyPi(Pi):
         "unzip": PackageSpec.standard("unzip"),
     }  # only the last resort
     _OUTPUT_FILENAME = "omp.txt"
+    # Harbor's Pi defines it only from 0.24 on; `atif._pi_session_as_atif` reads this folder
+    _SESSIONS_DIRECTORY = Path("pi/sessions")
 
     def __init__(
         self, *args: Any, intercept_config: dict[str, Any] | None = None, **kwargs: Any

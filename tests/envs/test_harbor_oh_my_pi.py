@@ -60,7 +60,7 @@ def test_models_yml_keeps_the_capture_consistent():
     assert provider["models"] == [{"id": "M", "input": ["text"], "maxTokens": 32768}]
 
 
-def _agent(tmp_path, monkeypatch):
+def _agent(tmp_path, monkeypatch, **kwargs):
     commands: list[str] = []
 
     async def exec_as_agent(self, environment, command, **kwargs):
@@ -73,7 +73,7 @@ def _agent(tmp_path, monkeypatch):
     monkeypatch.setattr(
         omp.InterceptOhMyPi, "ensure_system_dependencies", ensure_system_dependencies
     )
-    agent = omp.InterceptOhMyPi(logs_dir=tmp_path, model_name="intercept/M")
+    agent = omp.InterceptOhMyPi(logs_dir=tmp_path, model_name="intercept/M", **kwargs)
     return agent, commands
 
 
@@ -116,6 +116,20 @@ async def test_install_falls_back_to_npm(tmp_path, monkeypatch):
     assert any(
         f"bun install -g {omp.OMP_PACKAGE}@{omp.OMP_VERSION}" in c for c in commands
     )
+
+
+async def test_run_uses_the_proxy_route_and_pis_session_folder(tmp_path, monkeypatch):
+    agent, commands = _agent(
+        tmp_path, monkeypatch, intercept_config={"model": "M", "tools": "read,bash"}
+    )
+    await agent.run("fix it", environment=None, context=None)
+    command = commands[-1]
+    assert f"--provider {omp.PROVIDER} --model M " in command
+    assert "--no-tools --tools read,bash " in command
+    assert "--thinking off" in command
+    assert '--config "$D/overlay.yml"' in command
+    # Where Harbor's trajectory converter and OpenEnv's session reader (agent/pi/sessions) look
+    assert "--session-dir /logs/agent/pi/sessions " in command
 
 
 async def test_setup_refuses_to_run_without_the_route(tmp_path, monkeypatch):
