@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 pytest.importorskip("harbor")
@@ -32,13 +34,15 @@ def _agent(tmp_path, monkeypatch, *, installed_in=None, version=None):
     """`InterceptHermes` in a sandbox where hermes is installed under `installed_in`, or absent.
 
     As in hermes, `hermes --version` runs under HERMES_HOME, or ~/.hermes when it is unset, and fails
-    under any home other than the one hermes was installed into.
+    under any home other than the one hermes was installed into. Harbor's own version probe runs the
+    version command with no extra env, so the home has to be in the command itself.
     """
     commands: list[str] = []
 
     async def exec_as_agent(self, environment, command, env=None, **kwargs):
         commands.append(command)
-        home = (env or {}).get("HERMES_HOME", "~/.hermes")
+        inline = re.search(r"HERMES_HOME=(\S+) hermes --version", command)
+        home = inline[1] if inline else (env or {}).get("HERMES_HOME", "~/.hermes")
         if command == self.get_version_command() and home != installed_in:
             raise RuntimeError(
                 "no dependency environment is committed for this install"
@@ -67,6 +71,12 @@ async def test_only_hermes_installed_in_the_run_home_is_kept(
     await agent.install(environment=None)
     assert commands[0].endswith("hermes --version")
     assert (len(commands) > 1) == reinstalled
+
+
+async def test_harbors_version_probe_sees_the_run_home(tmp_path, monkeypatch):
+    """Harbor's `setup` runs the version command after `install` with no extra env."""
+    agent, _ = _agent(tmp_path, monkeypatch, installed_in="/tmp/hermes")
+    await agent.exec_as_agent(None, command=agent.get_version_command())
 
 
 async def test_install_is_pinned_and_uses_the_run_home(tmp_path, monkeypatch):

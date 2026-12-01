@@ -747,15 +747,11 @@ class InterceptHermes(Hermes):
     """Harbor's `Hermes`, with an install that works against hermes-agent's releases."""
 
     def get_version_command(self) -> str | None:
-        return 'export PATH="$HOME/.local/bin:$PATH"; hermes --version'
+        return f'export PATH="$HOME/.local/bin:$PATH"; HERMES_HOME={HERMES_HOME} hermes --version'
 
     async def install(self, environment: BaseEnvironment) -> None:
         try:
-            await self.exec_as_agent(
-                environment,
-                command=self.get_version_command(),
-                env={"HERMES_HOME": HERMES_HOME},
-            )
+            await self.exec_as_agent(environment, command=self.get_version_command())
             return  # already in the image
         except RuntimeError:
             pass  # Harbor raises on a failed command: install
