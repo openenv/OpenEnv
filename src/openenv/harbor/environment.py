@@ -27,6 +27,17 @@ from .models import HarborState
 _ROLLOUT_TIMEOUT_S = 1800.0
 
 
+def _rollout_timeout_s() -> float:
+    """How long one `run_rollout` call may take, sandbox setup and verifier included.
+
+    The 1800s default is shorter than some agent timeouts (an hour on Terminal-Bench 2.1, three on
+    DeepSWE): past it the call fails with no result, though the agent timeout already bounds the
+    rollout. `OPENENV_HARBOR_ROLLOUT_TIMEOUT_S` raises it; the client reads the same variable.
+    """
+    raw = os.environ.get("OPENENV_HARBOR_ROLLOUT_TIMEOUT_S", "").strip()
+    return float(raw) if raw else _ROLLOUT_TIMEOUT_S
+
+
 def _trials_dir() -> Path:
     """Where per-rollout artifacts are written.
 
@@ -237,13 +248,15 @@ class HarborEnvironment(MCPEnvironment):
     def step(
         self, action: Any, timeout_s: float | None = None, **kwargs: Any
     ) -> Observation:
-        return super().step(action, timeout_s=timeout_s or _ROLLOUT_TIMEOUT_S, **kwargs)
+        return super().step(
+            action, timeout_s=timeout_s or _rollout_timeout_s(), **kwargs
+        )
 
     async def step_async(
         self, action: Any, timeout_s: float | None = None, **kwargs: Any
     ) -> Observation:
         return await super().step_async(
-            action, timeout_s=timeout_s or _ROLLOUT_TIMEOUT_S, **kwargs
+            action, timeout_s=timeout_s or _rollout_timeout_s(), **kwargs
         )
 
     @property
