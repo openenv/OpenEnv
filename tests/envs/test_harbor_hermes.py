@@ -27,13 +27,21 @@ def test_seam_routes_hermes_to_the_proxy():
     assert not proc_env, "the key must not replace the grader's OPENAI_API_KEY"
 
 
-def _agent(tmp_path, monkeypatch, *, preinstalled, version=None):
+def _agent(tmp_path, monkeypatch, *, installed_in=None, version=None):
+    """`InterceptHermes` in a sandbox where hermes is installed under `installed_in`, or absent.
+
+    As in hermes, `hermes --version` runs under HERMES_HOME, or ~/.hermes when it is unset, and fails
+    under any home other than the one hermes was installed into.
+    """
     commands: list[str] = []
 
-    async def exec_as_agent(self, environment, command, **kwargs):
+    async def exec_as_agent(self, environment, command, env=None, **kwargs):
         commands.append(command)
-        if command == self.get_version_command() and not preinstalled:
-            raise RuntimeError("hermes: command not found")
+        home = (env or {}).get("HERMES_HOME", "~/.hermes")
+        if command == self.get_version_command() and home != installed_in:
+            raise RuntimeError(
+                "no dependency environment is committed for this install"
+            )
 
     async def ensure_system_dependencies(self, environment, packages):
         commands.append("deps " + " ".join(packages))
@@ -46,22 +54,30 @@ def _agent(tmp_path, monkeypatch, *, preinstalled, version=None):
     return agent, commands
 
 
-async def test_preinstalled_hermes_is_not_installed_again(tmp_path, monkeypatch):
-    agent, commands = _agent(tmp_path, monkeypatch, preinstalled=True)
+@pytest.mark.parametrize(
+    "installed_in,reinstalled",
+    [("/tmp/hermes", False), ("~/.hermes", True), (None, True)],
+)
+async def test_only_hermes_installed_in_the_run_home_is_kept(
+    tmp_path, monkeypatch, installed_in, reinstalled
+):
+    """`Hermes.run` sets HERMES_HOME=/tmp/hermes, where a default install in ~/.hermes has no environment."""
+    agent, commands = _agent(tmp_path, monkeypatch, installed_in=installed_in)
     await agent.install(environment=None)
-    assert commands == [agent.get_version_command()]
     assert commands[0].endswith("hermes --version")
+    assert (len(commands) > 1) == reinstalled
 
 
 @pytest.mark.parametrize("version", [None, "v0.22.5"])
 async def test_install_is_pinned_and_uses_the_run_home(tmp_path, monkeypatch, version):
-    agent, commands = _agent(tmp_path, monkeypatch, preinstalled=False, version=version)
+    agent, commands = _agent(tmp_path, monkeypatch, version=version)
     await agent.install(environment=None)
     install = commands[-1]
     ref = version or HERMES_VERSION
     assert f"hermes-agent/{ref}/scripts/install.sh" in install
     assert f"--branch {ref}" in install
     assert "--hermes-home /tmp/hermes" in install
+    assert "export HERMES_HOME=/tmp/hermes &&" in install
     assert "PIP_CONFIG_FILE=/dev/null" in install
     assert install.endswith("hermes --version")
     assert "hermes version" not in install

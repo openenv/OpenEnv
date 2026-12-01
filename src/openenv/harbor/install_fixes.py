@@ -719,6 +719,11 @@ class InterceptPi(Pi):
 # at a local wheel server that is not running, so the build of hermes fails. Only the installer
 # ignores it; the task's own environment keeps it. An image that already has hermes skips the install,
 # which clones hermes-agent and builds its environment in every sandbox.
+#
+# Every check runs hermes with HERMES_HOME=/tmp/hermes, as `run` does. hermes keeps an install's
+# environment in the home it was installed into, and falls back to ~/.hermes when HERMES_HOME is unset:
+# checked that way, a default install in ~/.hermes passes though it has no environment in /tmp/hermes,
+# and an install in /tmp/hermes fails.
 HERMES_VERSION = "v0.22.6"
 HERMES_HOME = "/tmp/hermes"  # where Harbor's `Hermes.run` points HERMES_HOME
 
@@ -731,7 +736,11 @@ class InterceptHermes(Hermes):
 
     async def install(self, environment: BaseEnvironment) -> None:
         try:
-            await self.exec_as_agent(environment, command=self.get_version_command())
+            await self.exec_as_agent(
+                environment,
+                command=self.get_version_command(),
+                env={"HERMES_HOME": HERMES_HOME},
+            )
             return  # already in the image
         except RuntimeError:
             pass  # Harbor raises on a failed command: install
@@ -747,7 +756,7 @@ class InterceptHermes(Hermes):
                 f" | PIP_CONFIG_FILE=/dev/null UV_NO_CONFIG=1 bash -s -- --skip-setup --branch {ref}"
                 f" --hermes-home {HERMES_HOME} && "
                 'export PATH="$HOME/.local/bin:$PATH" && '
-                f'export HERMES_HOME="${{HERMES_HOME:-{HERMES_HOME}}}" && '
+                f"export HERMES_HOME={HERMES_HOME} && "
                 'mkdir -p "$HERMES_HOME" "$HERMES_HOME/sessions" "$HERMES_HOME/skills" "$HERMES_HOME/memories" && '
                 "hermes --version"
             ),
