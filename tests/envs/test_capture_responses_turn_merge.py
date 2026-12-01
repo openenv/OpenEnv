@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import pytest
 from openenv.core.harness.capture.dialects.openai_responses import (
     OpenAIResponsesTransformer,
 )
@@ -48,6 +49,10 @@ def _output(call_id):
     return {"type": "function_call_output", "call_id": call_id, "output": "ok"}
 
 
+def _reasoning(text):
+    return {"type": "reasoning", "summary": [{"type": "summary_text", "text": text}]}
+
+
 def test_text_and_tool_calls_of_one_turn_become_one_message():
     messages = _messages(
         [
@@ -83,6 +88,27 @@ def test_reasoning_stays_on_the_merged_turn():
     assert turn["tool_calls"][0]["id"] == "c1"
     assert "check the files first" in turn.get("reasoning_content", "")
     assert sum(m["role"] == "assistant" for m in messages) == 1
+
+
+@pytest.mark.parametrize(
+    ("items", "reasoning"),
+    [
+        # A message item without `type` takes no reasoning, so it lands on the tool-call message.
+        (
+            [_reasoning("R1"), {"role": "assistant", "content": "Let me look:"}],
+            "R1",
+        ),
+        ([_assistant("Let me look:"), _reasoning("R1")], "R1"),
+        ([_reasoning("R1"), _assistant("Let me look:"), _reasoning("R2")], "R1\nR2"),
+    ],
+)
+def test_reasoning_of_either_message_is_kept(items, reasoning):
+    messages = _messages([_user("fix the bug"), *items, _call("c1"), _output("c1")])
+    assert [m["role"] for m in messages] == ["user", "assistant", "tool"]
+    turn = messages[1]
+    assert turn["content"] == "Let me look:"
+    assert turn["tool_calls"][0]["id"] == "c1"
+    assert turn["reasoning_content"] == reasoning
 
 
 def test_tool_only_and_text_only_turns_are_unchanged():

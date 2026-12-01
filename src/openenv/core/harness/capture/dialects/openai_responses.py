@@ -1154,10 +1154,14 @@ def _merge_split_assistant_turns(
             and previous.get("content")
         ):
             merged[-1] = {**previous, "tool_calls": message["tool_calls"]}
-            if message.get("reasoning_content") and not previous.get(
-                "reasoning_content"
-            ):
-                merged[-1]["reasoning_content"] = message["reasoning_content"]
+            reasoning = message.get("reasoning_content")
+            if reasoning:
+                previous_reasoning = previous.get("reasoning_content")
+                merged[-1]["reasoning_content"] = (
+                    f"{previous_reasoning}\n{reasoning}"
+                    if previous_reasoning
+                    else reasoning
+                )
             continue
         merged.append(message)
     return merged
