@@ -646,11 +646,21 @@ class InterceptKimi(KimiCli):
 #
 # The provider is NOT named `openai`. A distinct name keeps pi off its built-in OpenAI defaults, the
 # same reason opencode's provider is called `intercepted`.
+#
+# `maxTokens` is set. A model pi's catalog does not know gets pi's own default of 16384 output tokens
+# per call, below what a deployment may allow (`--max-output-tokens`): a thinking model's turn then
+# stops mid-reasoning (17 of 89 Terminal-Bench rollouts of one model ended at almost exactly 16384
+# tokens, all failed). The capture proxy clamps every request to its cap, so the lower of the two
+# applies: nothing changes where the cap is 16384 or less, and where it is above `PI_MAX_TOKENS` pi
+# still asks for `PI_MAX_TOKENS`.
 PROVIDER = "intercept"
 MODELS_JSON = "~/.pi/agent/models.json"
+PI_MAX_TOKENS = 32768
 
 
-def build_models_json(base_url: str, api_key: str, model: str) -> str:
+def build_models_json(
+    base_url: str, api_key: str, model: str, max_tokens: int = PI_MAX_TOKENS
+) -> str:
     return json.dumps(
         {
             "providers": {
@@ -658,7 +668,7 @@ def build_models_json(base_url: str, api_key: str, model: str) -> str:
                     "baseUrl": f"{base_url}/v1",
                     "api": "openai-completions",
                     "apiKey": api_key,
-                    "models": [{"id": model}],
+                    "models": [{"id": model, "maxTokens": max_tokens}],
                 }
             }
         },
@@ -670,7 +680,8 @@ class InterceptPi(Pi):
     """`Pi` that writes a custom-provider config into the sandbox before running.
 
     Config arrives through `AgentConfig.kwargs` as `intercept_config`, mirroring how opencode
-    receives `opencode_config`, so the seam table stays uniform across harnesses.
+    receives `opencode_config`, so the seam table stays uniform across harnesses. An optional
+    `max_tokens` in it replaces `PI_MAX_TOKENS` as pi's per-call output limit.
     """
 
     def __init__(
@@ -692,7 +703,10 @@ class InterceptPi(Pi):
                 "InterceptPi requires intercept_config with base_url, api_key, model"
             )
 
-        payload = shlex.quote(build_models_json(base_url, api_key, model))
+        max_tokens = self._intercept_config.get("max_tokens") or PI_MAX_TOKENS
+        payload = shlex.quote(
+            build_models_json(base_url, api_key, model, int(max_tokens))
+        )
         await self.exec_as_agent(
             environment,
             command=f"mkdir -p ~/.pi/agent && printf '%s' {payload} > {MODELS_JSON}",
