@@ -30,7 +30,7 @@ from harbor.models.agent.context import AgentContext
 
 
 DSH_PACKAGE = "@deepseek-ai/dsh"
-DSH_VERSION = "0.2.2-rc.1"  # the board's pin, npm's `latest`
+DSH_VERSION = "0.2.2-rc.1"  # the board's pin
 DSH_NODE = 24  # dsh needs Node >= 24.9
 DSH_HOME = "/tmp/dsh-home"  # its profiles, sessions and storages; the sandbox is fresh per trial
 DSH_PATCH = "/tmp/dsh-patch.yml"
