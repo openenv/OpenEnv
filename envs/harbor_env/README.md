@@ -658,6 +658,11 @@ For blocking sandbox SDK calls, the MCP server allows four worker threads per ad
 (`4 × MAX_CONCURRENT_ENVS`). Set `OPENENV_SANDBOX_THREADS` to override that count. Python's
 default executor size is the minimum in either case.
 
+A `run_rollout` call is limited to 1800 seconds, counted over sandbox setup, the agent and the
+verifier. Set `OPENENV_HARBOR_ROLLOUT_TIMEOUT_S`, for the server and the client alike, when agent
+timeouts approach that (an hour on Terminal-Bench 2.1, three on DeepSWE); otherwise those rollouts
+end with a timeout and no result.
+
 ### Rewards
 
 The verifier produces a dictionary. OpenEnv wants one number. The dictionary is forwarded unchanged

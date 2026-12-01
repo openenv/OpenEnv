@@ -801,7 +801,7 @@ class OpenAIResponsesTransformer(BaseTransformer):
                 }
             )
 
-        return messages
+        return _merge_split_assistant_turns(messages)
 
     def _function_call_output_messages(
         self, item: dict[str, Any]
@@ -1146,3 +1146,45 @@ class OpenAIResponsesTransformer(BaseTransformer):
                 "error": {"code": "internal_error", "message": message},
             },
         }
+
+
+def _merge_split_assistant_turns(
+    messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Join a past turn's text and its tool calls into one assistant message, as it was generated.
+
+    A Responses client sends back a turn that said something and called tools as a `message` item
+    followed by its `function_call` items. Converted one item at a time, that is two chat messages:
+    the text alone, then a content-less message holding the calls. Each prompt then shows the model
+    a history of assistant turns that only talk, and it copies them: on SWE-bench Pro, 25 of 49
+    Hermes runs ended on a turn such as "Now let me implement the changes:" with no tool call, which
+    ends the run. One message per turn is also what the model sampled, so the rendered prompt keeps
+    extending the previous call's tokens.
+
+    Only a text-only assistant message directly followed by a content-less assistant message with
+    tool calls is merged; everything else is left as it was.
+    """
+    merged: list[dict[str, Any]] = []
+    for message in messages:
+        previous = merged[-1] if merged else None
+        if (
+            previous is not None
+            and message.get("role") == "assistant"
+            and message.get("tool_calls")
+            and not message.get("content")
+            and previous.get("role") == "assistant"
+            and not previous.get("tool_calls")
+            and previous.get("content")
+        ):
+            merged[-1] = {**previous, "tool_calls": message["tool_calls"]}
+            reasoning = message.get("reasoning_content")
+            if reasoning:
+                previous_reasoning = previous.get("reasoning_content")
+                merged[-1]["reasoning_content"] = (
+                    f"{previous_reasoning}\n{reasoning}"
+                    if previous_reasoning
+                    else reasoning
+                )
+            continue
+        merged.append(message)
+    return merged
