@@ -100,6 +100,13 @@ def agent_facing_model(served_model: str) -> str:
     return leaf
 
 
+def _deepseek_harness(base_url: str, session: str, model: str) -> dict[str, Any]:
+    """DeepSeek Harness's route, effort and limits, for `InterceptDeepSeekHarness`."""
+    from .deepseek_harness import intercept_kwargs
+
+    return intercept_kwargs(base_url, session, model)
+
+
 def _pi(base_url: str, session: str, model: str) -> dict[str, Any]:
     """pi's provider config, carried to our `InterceptPi` subclass via AgentConfig.kwargs."""
     return {
@@ -641,6 +648,19 @@ SEAMS: dict[str, Seam] = {
         # verifier never ran and every reward came back None. The subclass swallows only that one
         # error, mirroring Harbor's own handling of the exit-143 half of the same teardown.
         import_path="openenv.harbor.install_fixes:InterceptKimi",
+    ),
+    "deepseek-harness": Seam(
+        name="deepseek-harness",
+        status="untested",
+        dialect="openai_chat",
+        # Harbor has no adapter: the harness-leaderboard's, routed to the proxy (see deepseek_harness.py)
+        import_path="openenv.harbor.deepseek_harness:InterceptDeepSeekHarness",
+        kwargs=_deepseek_harness,
+        # No web fetch in training: a fetched page is outside the task, and a sandbox guard that blocks the
+        # fetch zeroes the rollout's reward whether or not it solved the task
+        training_kwargs={"intercept_config": {"web_fetch": False}},
+        notes="Effort and limits from OPENENV_DSH_EFFORT, OPENENV_DSH_CONTEXT_WINDOW and "
+        "OPENENV_DSH_MAX_TOKENS.",
     ),
     "mimo": Seam(
         # mimo is an opencode fork and inherits its provider dispatch, so it inherits the same trap:
