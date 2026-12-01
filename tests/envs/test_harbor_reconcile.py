@@ -415,6 +415,13 @@ def test_reasoning_already_inside_completion_tokens_keeps_the_trace_counts():
     assert report.aux_node_ids == ["n1"]
 
 
-def test_reasoning_that_does_not_explain_the_difference_still_fails():
-    report = reconcile(document([110, 225]), reasoning_trace([10, 20], [100, 200]))
-    assert not report.ok
+@pytest.mark.parametrize(
+    "captured",
+    [[110, 225], [110, 20]],
+    ids=["unexplained_difference", "reasoning_missing_from_one_call"],
+)
+def test_reasoning_that_does_not_explain_the_difference_still_fails(captured):
+    """The sums apply to every step or to none: picking per step would accept a capture that lost
+    the thinking of one call."""
+    report = reconcile(document(captured), reasoning_trace([10, 20], [100, 200]))
+    assert "turn_mismatch" in fatal_codes(report)
