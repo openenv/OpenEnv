@@ -107,6 +107,13 @@ def _pi(base_url: str, session: str, model: str) -> dict[str, Any]:
     }
 
 
+def _oh_my_pi(base_url: str, session: str, model: str) -> dict[str, Any]:
+    """Oh My Pi's route, tool set and output limit, for `InterceptOhMyPi`."""
+    from .oh_my_pi import intercept_kwargs
+
+    return intercept_kwargs(base_url, session, model)
+
+
 logger = logging.getLogger(__name__)
 
 # Harnesses already warned about an inexpressible step limit, in this process. The warning is a fact
@@ -380,6 +387,17 @@ SEAMS: dict[str, Seam] = {
         kwargs=_pi,
         notes="No base-URL seam in Harbor's wrapper; needs a models.json written into the sandbox. "
         "Defaults to the Responses API unless api=openai-completions is pinned.",
+    ),
+    "oh-my-pi": Seam(
+        name="oh-my-pi",
+        status="untested",
+        dialect="openai_chat",
+        # A fork of pi on Bun, with no Harbor adapter: a `Pi` subclass (see oh_my_pi.py)
+        import_path="openenv.harbor.oh_my_pi:InterceptOhMyPi",
+        # Like pi, `provider/model`, the provider being the one in its models.yml
+        model_fmt="intercept/{model}",
+        kwargs=_oh_my_pi,
+        notes="Tools and output limit from OPENENV_OMP_TOOLS and OPENENV_OMP_MAX_TOKENS.",
     ),
     "claude-code": Seam(
         name="claude-code",
