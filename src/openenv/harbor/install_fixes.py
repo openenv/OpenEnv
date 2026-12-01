@@ -713,7 +713,8 @@ class InterceptPi(Pi):
 #         no dependency environment is committed for this install
 #   * it installs from `main`, whose v0.23 line does not exit after a one-shot `chat -q`: the rollout
 #     then runs until the agent timeout. HERMES_VERSION is the last release that does, unless
-#     OPENENV_HARBOR_AGENT_VERSIONS pins another.
+#     OPENENV_HARBOR_AGENT_VERSIONS pins another. Both are numeric, like every other pin; hermes-agent
+#     tags its releases `v<version>`.
 #
 # The installer also follows the task image's pip and uv configuration; SWE-bench Pro images point pip
 # at a local wheel server that is not running, so the build of hermes fails. Only the installer
@@ -724,7 +725,7 @@ class InterceptPi(Pi):
 # environment in the home it was installed into, and falls back to ~/.hermes when HERMES_HOME is unset:
 # checked that way, a default install in ~/.hermes passes though it has no environment in /tmp/hermes,
 # and an install in /tmp/hermes fails.
-HERMES_VERSION = "v0.22.6"
+HERMES_VERSION = "0.22.6"
 HERMES_HOME = "/tmp/hermes"  # where Harbor's `Hermes.run` points HERMES_HOME
 
 
@@ -747,7 +748,7 @@ class InterceptHermes(Hermes):
         await self.ensure_system_dependencies(
             environment, ("curl", "git", "ripgrep", "xz")
         )
-        ref = shlex.quote(self._version or HERMES_VERSION)
+        ref = shlex.quote(f"v{self._version or HERMES_VERSION}")
         await self.exec_as_agent(
             environment,
             command=(

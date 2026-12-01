@@ -14,6 +14,7 @@ pytest.importorskip("harbor")
 
 from openenv.harbor import seams  # noqa: E402
 from openenv.harbor.install_fixes import HERMES_VERSION, InterceptHermes  # noqa: E402
+from openenv.harbor.rollout import build_trial_config  # noqa: E402
 
 
 def test_seam_routes_hermes_to_the_proxy():
@@ -68,16 +69,35 @@ async def test_only_hermes_installed_in_the_run_home_is_kept(
     assert (len(commands) > 1) == reinstalled
 
 
-@pytest.mark.parametrize("version", [None, "v0.22.5"])
-async def test_install_is_pinned_and_uses_the_run_home(tmp_path, monkeypatch, version):
-    agent, commands = _agent(tmp_path, monkeypatch, version=version)
+async def test_install_is_pinned_and_uses_the_run_home(tmp_path, monkeypatch):
+    agent, commands = _agent(tmp_path, monkeypatch)
     await agent.install(environment=None)
     install = commands[-1]
-    ref = version or HERMES_VERSION
-    assert f"hermes-agent/{ref}/scripts/install.sh" in install
-    assert f"--branch {ref}" in install
+    assert f"hermes-agent/v{HERMES_VERSION}/scripts/install.sh" in install
+    assert f"--branch v{HERMES_VERSION} " in install
     assert "--hermes-home /tmp/hermes" in install
     assert "export HERMES_HOME=/tmp/hermes &&" in install
     assert "PIP_CONFIG_FILE=/dev/null" in install
     assert install.endswith("hermes --version")
     assert "hermes version" not in install
+
+
+async def test_a_deployment_pin_installs_that_release(tmp_path, monkeypatch):
+    """OPENENV_HARBOR_AGENT_VERSIONS takes numeric pins; hermes-agent tags its releases `v<version>`."""
+    monkeypatch.setenv("OPENENV_HARBOR_AGENT_VERSIONS", '{"hermes": "0.22.5"}')
+    config = build_trial_config(
+        task_dir=tmp_path,
+        harness="hermes",
+        sandbox="docker",
+        intercept_url="http://proxy",
+        session_id="sess",
+        model="m",
+        trial_name="t",
+        trials_dir=tmp_path,
+    )
+    agent, commands = _agent(
+        tmp_path, monkeypatch, version=config.agent.kwargs["version"]
+    )
+    await agent.install(environment=None)
+    assert "hermes-agent/v0.22.5/scripts/install.sh" in commands[-1]
+    assert "--branch v0.22.5 " in commands[-1]
