@@ -27,7 +27,7 @@ The usual cost of supporting several is one integration per agent. Here it is on
 
 | | |
 |---|---|
-| **16 harnesses** | validated end to end, across 4 wire dialects |
+| **15 harnesses** | validated end to end, across 4 wire dialects |
 | **23 sandbox backends** | from Harbor, 4 with credential checks wired in |
 | **any Harbor dataset** | HF repo, local directory, or Harbor registry name |
 
@@ -552,7 +552,7 @@ send. Use it only to park a deployment.
 
 ## Supported harnesses
 
-16 of the 30 known agents are validated end to end. "Validated" means a real rollout produced token
+15 of the 30 known agents are validated end to end. "Validated" means a real rollout produced token
 ids and logprobs, and where the agent emits a trajectory, its own record agreed with the capture.
 
 | harness | dialect | runs |
@@ -564,7 +564,6 @@ ids and logprobs, and where the agent emits a trajectory, its own record agreed 
 | `mini-swe-agent` | chat-completions | in sandbox |
 | `openhands-sdk` | chat-completions | in sandbox |
 | `openclaw` | chat-completions | in sandbox |
-| `hermes` | chat-completions | in sandbox |
 | `kimi-cli` | chat-completions | in sandbox |
 | `pi` | chat-completions | in sandbox |
 | `vibe` | chat-completions | in sandbox |
@@ -579,7 +578,7 @@ Supporting four dialects rather than chat-completions alone is what makes the la
 `terminus-2` and host-side agents of your own run in the server process rather than inside the
 sandbox, so they are handed the proxy's localhost URL and need no public one.
 
-The other 14 known agents have a seam but are untested; run `openenv harbor info --verbose` to list
+The other 15 known agents have a seam but are untested; run `openenv harbor info --verbose` to list
 them.
 
 ### Your own agent
