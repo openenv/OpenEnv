@@ -7,6 +7,7 @@ Aligned with agent-harness-proxy/src/harness_proxy/transform/openai_responses.py
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from dataclasses import dataclass
@@ -399,6 +400,22 @@ class ResponsesStreamState:
         ]
 
 
+def _thinking_override() -> bool | None:
+    """`OPENENV_CAPTURE_RESPONSES_THINKING`: `on` or `off` for every Responses request, else None.
+
+    Some clients always send a `reasoning` object (Hermes does, whatever it is configured with), and
+    any such object turns thinking on, overriding the engine's own default. For a model whose
+    non-thinking mode is the one being trained or evaluated, that doubles tokens and time per
+    rollout. Unset, the request decides, as before.
+    """
+    value = os.environ.get("OPENENV_CAPTURE_RESPONSES_THINKING", "").strip().lower()
+    if value in {"on", "1", "true"}:
+        return True
+    if value in {"off", "0", "false"}:
+        return False
+    return None
+
+
 class OpenAIResponsesTransformer(BaseTransformer):
     """Transform OpenAI Responses API to/from SGLang chat completions."""
 
@@ -446,13 +463,17 @@ class OpenAIResponsesTransformer(BaseTransformer):
             if response_format is not None:
                 result["response_format"] = response_format
 
-        # Responses `reasoning` request param → enable_thinking.
-        reasoning_cfg = body.get("reasoning")
-        if isinstance(reasoning_cfg, dict) and self._reasoning_config_enables_thinking(
-            reasoning_cfg
-        ):
+        # Responses `reasoning` request param → enable_thinking, unless the deployment decides.
+        enable_thinking = _thinking_override()
+        if enable_thinking is None:
+            reasoning_cfg = body.get("reasoning")
+            if isinstance(
+                reasoning_cfg, dict
+            ) and self._reasoning_config_enables_thinking(reasoning_cfg):
+                enable_thinking = True
+        if enable_thinking is not None:
             chat_template_kwargs = dict(result.get("chat_template_kwargs") or {})
-            chat_template_kwargs["enable_thinking"] = True
+            chat_template_kwargs["enable_thinking"] = enable_thinking
             result["chat_template_kwargs"] = chat_template_kwargs
 
         # SGLang rejects tool_choice without a non-empty tools list; bind
@@ -1098,6 +1119,8 @@ class OpenAIResponsesTransformer(BaseTransformer):
 
     def _reasoning_config_enables_thinking(self, reasoning_cfg: dict[str, Any]) -> bool:
         if not reasoning_cfg:
+            return False
+        if reasoning_cfg.get("enabled") is False:
             return False
         effort = reasoning_cfg.get("effort")
         if isinstance(effort, str) and effort.lower() == "none":

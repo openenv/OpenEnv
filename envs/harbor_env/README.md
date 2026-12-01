@@ -160,6 +160,11 @@ Responses, Anthropic Messages and Google `generateContent` are all translated to
 shape and replayed in the dialect the agent expects, streaming included. That is what makes codex,
 claude-code and gemini-cli work rather than only the chat-completions agents.
 
+A Responses request's `reasoning` object turns the engine's thinking mode on (`enable_thinking`),
+unless it says `effort: "none"` or `enabled: false`. Some agents send one whatever they are configured
+with; set `OPENENV_CAPTURE_RESPONSES_THINKING=off` (or `on`) where the proxy runs to decide for every
+Responses request instead.
+
 **The API key is the session id.** One proxy serves many concurrent rollouts with no port each, and
 a caller without a registered session is rejected, so the proxy is safe to expose to a sandbox.
 
