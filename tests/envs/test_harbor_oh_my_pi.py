@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 
 import pytest
 
@@ -130,6 +131,16 @@ async def test_run_uses_the_proxy_route_and_pis_session_folder(tmp_path, monkeyp
     assert '--config "$D/overlay.yml"' in command
     # Where Harbor's trajectory converter and OpenEnv's session reader (agent/pi/sessions) look
     assert "--session-dir /logs/agent/pi/sessions " in command
+
+
+@pytest.mark.parametrize("instruction", ["- fix the failing test", "@app.py crashes"])
+async def test_run_passes_a_flag_like_instruction_as_the_prompt(
+    tmp_path, monkeypatch, instruction
+):
+    """omp reads a leading `-` as a flag and a leading `@` as a file to attach, unless after `--`."""
+    agent, commands = _agent(tmp_path, monkeypatch, intercept_config={"model": "M"})
+    await agent.run(instruction, environment=None, context=None)
+    assert f' --config "$D/overlay.yml" -- {shlex.quote(instruction)} ' in commands[-1]
 
 
 async def test_setup_refuses_to_run_without_the_route(tmp_path, monkeypatch):

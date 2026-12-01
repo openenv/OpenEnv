@@ -293,7 +293,9 @@ class InterceptOhMyPi(Pi):
                 + f"--provider {PROVIDER} --model {shlex.quote(config['model'])} "
                 + f"--no-tools --tools {shlex.quote(tools)} {FLAGS} "
                 + '--config "$D/overlay.yml" '
-                + f"{shlex.quote(instruction)} "
+                # After `--` omp takes every argument as the prompt; before it, an instruction starting
+                # with `-` is read as an unknown flag and one starting with `@` as a file to attach
+                + f"-- {shlex.quote(instruction)} "
                 # As Harbor's pi: streaming deltas are dropped from the log
                 + '2>&1 </dev/null | grep -v \'"type":"message_update"\' '
                 + f"| stdbuf -oL tee {shlex.quote(str(output_path))}"
