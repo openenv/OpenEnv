@@ -38,6 +38,7 @@ Per-harness findings live in README.md (per-harness findings). Add to it as each
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -98,6 +99,24 @@ def agent_facing_model(served_model: str) -> str:
         digest = hashlib.sha256(leaf.encode()).hexdigest()[:8]
         return f"{stem}-{digest}"
     return leaf
+
+
+def _deepseek_harness(base_url: str, session: str, model: str) -> dict[str, Any]:
+    """DeepSeek Harness's route, plus the effort and limits when the server's environment sets them.
+
+    Read here rather than in deepseek_harness.py, which imports Harbor: resolving a seam must not
+    need it. Unset, `InterceptDeepSeekHarness` uses its own defaults.
+    """
+    config: dict[str, Any] = {"base_url": base_url, "api_key": session, "model": model}
+    if os.environ.get("OPENENV_DSH_EFFORT"):
+        config["effort"] = os.environ["OPENENV_DSH_EFFORT"]
+    for key, name in (
+        ("context_window", "OPENENV_DSH_CONTEXT_WINDOW"),
+        ("max_tokens", "OPENENV_DSH_MAX_TOKENS"),
+    ):
+        if os.environ.get(name):
+            config[key] = int(os.environ[name])
+    return {"intercept_config": config}
 
 
 def _pi(base_url: str, session: str, model: str) -> dict[str, Any]:
@@ -648,6 +667,19 @@ SEAMS: dict[str, Seam] = {
         # verifier never ran and every reward came back None. The subclass swallows only that one
         # error, mirroring Harbor's own handling of the exit-143 half of the same teardown.
         import_path="openenv.harbor.install_fixes:InterceptKimi",
+    ),
+    "deepseek-harness": Seam(
+        name="deepseek-harness",
+        status="untested",
+        dialect="openai_chat",
+        # Harbor has no adapter: the harness-leaderboard's, routed to the proxy (see deepseek_harness.py)
+        import_path="openenv.harbor.deepseek_harness:InterceptDeepSeekHarness",
+        kwargs=_deepseek_harness,
+        # No web fetch in training: a fetched page is outside the task, and a sandbox guard that blocks the
+        # fetch zeroes the rollout's reward whether or not it solved the task
+        training_kwargs={"intercept_config": {"web_fetch": False}},
+        notes="Effort and limits from OPENENV_DSH_EFFORT, OPENENV_DSH_CONTEXT_WINDOW and "
+        "OPENENV_DSH_MAX_TOKENS.",
     ),
     "mimo": Seam(
         # mimo is an opencode fork and inherits its provider dispatch, so it inherits the same trap:
