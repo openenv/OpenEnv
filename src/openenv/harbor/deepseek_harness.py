@@ -54,7 +54,7 @@ NVM = '. "$HOME/.nvm/nvm.sh" --no-use && nvm use {node} >/dev/null'.format(
 # (npm) in every one of the ~100 sandboxes a training run starts every few minutes. Checked by sha256; any failure
 # (download, checksum, a non-x86_64 image) falls back to the nvm install.
 DSH_BUNDLE_URL = (
-    "https://huggingface.co/datasets/harness-hub/agent-bundles/resolve/main/"
+    "https://huggingface.co/datasets/harness-hub/agent-bundles/resolve/6d5b0c74253379993e332b77fdc30c4a03c40fe9/"
     "dsh-0.2.2-rc.1-node24.23.0-linux-x64.tar.gz"
 )
 DSH_BUNDLE_SHA256 = "aef978f982a9fddedec11fffe7341ee50505a65b43584448680c692d625c7f99"
