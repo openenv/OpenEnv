@@ -543,12 +543,19 @@ SEAMS: dict[str, Seam] = {
     # These follow the same two shapes seen everywhere: a key + base URL pair, delivered through
     # `_get_env` (so agent_env works) or `os.environ` (so the process env is forced). Where the
     # wrapper reads os.environ directly, both channels are set and the grader warning fires.
-    # hermes: REMOVED, not merely untested. Measured across 5 DataAgent tasks it failed 5/5 before the
-    # agent started — `exit 127` from
-    # `curl -fsSL .../NousResearch/hermes-agent/main/scripts/install.sh | bash` — so every attempt cost
-    # a sandbox and several minutes to learn nothing. The capture layer reported it correctly ("the
-    # intercept saw no model calls: the agent never reached it"), which is how it was found. The
-    # `InterceptHermes` subclass is gone with it; re-adding both needs the install to work first.
+    # hermes was removed after failing 5/5 installs under Harbor 0.22 (`exit 127`). Harbor 0.24 fixed
+    # that install and routes `openai/<model>` to Hermes's `openai-api` provider, which honours
+    # OPENAI_BASE_URL; `InterceptHermes` fixes what still fails against hermes-agent's releases.
+    "hermes": Seam(
+        name="hermes",
+        status="untested",
+        dialect="openai_responses",
+        import_path="openenv.harbor.install_fixes:InterceptHermes",
+        model_fmt="openai/{model}",
+        agent_env={"OPENAI_API_KEY": "{session}", "OPENAI_BASE_URL": "{base_url}/v1"},
+        notes="Needs Harbor >= 0.24. Sends `reasoning` on every call: set "
+        "OPENENV_CAPTURE_RESPONSES_THINKING to decide thinking.",
+    ),
     "vibe": Seam(
         name="vibe",
         status="validated",
