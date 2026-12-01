@@ -63,7 +63,6 @@ import shlex
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from harbor.agents.installed.base import PackageSpec
 from harbor.agents.installed.pi import Pi
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
@@ -180,10 +179,6 @@ DEFAULT_MAX_TOKENS = (
 class InterceptOhMyPi(Pi):
     """`Pi` running `omp` against the capture proxy. Settings arrive as `intercept_config`, as for `InterceptPi`."""
 
-    SYSTEM_PACKAGES = {
-        **Pi.SYSTEM_PACKAGES,
-        "unzip": PackageSpec.standard("unzip"),
-    }  # only the last resort
     _OUTPUT_FILENAME = "omp.txt"
     # Harbor's Pi defines it only from 0.24 on; `atif._pi_session_as_atif` reads this folder
     _SESSIONS_DIRECTORY = Path("pi/sessions")
