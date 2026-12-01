@@ -38,6 +38,7 @@ Per-harness findings live in README.md (per-harness findings). Add to it as each
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -101,10 +102,21 @@ def agent_facing_model(served_model: str) -> str:
 
 
 def _deepseek_harness(base_url: str, session: str, model: str) -> dict[str, Any]:
-    """DeepSeek Harness's route, effort and limits, for `InterceptDeepSeekHarness`."""
-    from .deepseek_harness import intercept_kwargs
+    """DeepSeek Harness's route, plus the effort and limits when the server's environment sets them.
 
-    return intercept_kwargs(base_url, session, model)
+    Read here rather than in deepseek_harness.py, which imports Harbor: resolving a seam must not
+    need it. Unset, `InterceptDeepSeekHarness` uses its own defaults.
+    """
+    config: dict[str, Any] = {"base_url": base_url, "api_key": session, "model": model}
+    if os.environ.get("OPENENV_DSH_EFFORT"):
+        config["effort"] = os.environ["OPENENV_DSH_EFFORT"]
+    for key, name in (
+        ("context_window", "OPENENV_DSH_CONTEXT_WINDOW"),
+        ("max_tokens", "OPENENV_DSH_MAX_TOKENS"),
+    ):
+        if os.environ.get(name):
+            config[key] = int(os.environ[name])
+    return {"intercept_config": config}
 
 
 def _pi(base_url: str, session: str, model: str) -> dict[str, Any]:

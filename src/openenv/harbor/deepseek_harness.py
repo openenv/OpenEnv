@@ -16,12 +16,11 @@ text only (vLLM serves the language model alone); the model's limits are the run
 `--max-output-tokens`), not the model's own.
 
 The `deepseek-harness` seam (`seams.py`) points its `import_path` here. The run's effort and limits come from
-`OPENENV_DSH_EFFORT`, `OPENENV_DSH_CONTEXT_WINDOW` and `OPENENV_DSH_MAX_TOKENS` where the server runs (see
-`intercept_kwargs`); web fetch is off in training.
+`OPENENV_DSH_EFFORT`, `OPENENV_DSH_CONTEXT_WINDOW` and `OPENENV_DSH_MAX_TOKENS` where the server runs (read in
+`seams.py`, which must import without Harbor), else `DEFAULT_*` below; web fetch is off in training.
 """
 
 import json
-import os
 import shlex
 from typing import Any
 
@@ -110,29 +109,11 @@ DEFAULT_CONTEXT_WINDOW = 65536
 DEFAULT_MAX_TOKENS = 32768
 
 
-def intercept_kwargs(base_url: str, session: str, model: str) -> dict[str, Any]:
-    """The seam's `AgentConfig.kwargs`: the route, plus the effort and limits set where the server runs."""
-    return {
-        "intercept_config": {
-            "base_url": base_url,
-            "api_key": session,
-            "model": model,
-            "effort": os.environ.get("OPENENV_DSH_EFFORT") or DEFAULT_EFFORT,
-            "context_window": int(
-                os.environ.get("OPENENV_DSH_CONTEXT_WINDOW") or DEFAULT_CONTEXT_WINDOW
-            ),
-            "max_tokens": int(
-                os.environ.get("OPENENV_DSH_MAX_TOKENS") or DEFAULT_MAX_TOKENS
-            ),
-        }
-    }
-
-
 class InterceptDeepSeekHarness(BaseInstalledAgent):
     """DeepSeek Harness in its headless profile, routed to the capture proxy.
 
     The route arrives through `AgentConfig.kwargs` as `intercept_config` (`base_url`, `api_key` the capture session,
-    `model`, `effort`, `context_window`, `max_tokens`, and optionally `web_fetch`, default on as on the board), as
+    `model`, and optionally `effort`, `context_window`, `max_tokens` and `web_fetch`, default on as on the board), as
     `InterceptPi` receives its own.
     """
 
@@ -180,18 +161,7 @@ class InterceptDeepSeekHarness(BaseInstalledAgent):
 
     def _patch(self) -> list[dict[str, Any]]:
         config = self._intercept_config
-        missing = [
-            k
-            for k in (
-                "base_url",
-                "api_key",
-                "model",
-                "effort",
-                "context_window",
-                "max_tokens",
-            )
-            if not config.get(k)
-        ]
+        missing = [k for k in ("base_url", "api_key", "model") if not config.get(k)]
         if missing:
             # Refuse rather than run against DeepSeek's own API with a session id as the key
             raise ValueError(
@@ -200,9 +170,9 @@ class InterceptDeepSeekHarness(BaseInstalledAgent):
         return profile_patch(
             config["model"],
             config["base_url"],
-            config["effort"],
-            int(config["context_window"]),
-            int(config["max_tokens"]),
+            config.get("effort") or DEFAULT_EFFORT,
+            int(config.get("context_window") or DEFAULT_CONTEXT_WINDOW),
+            int(config.get("max_tokens") or DEFAULT_MAX_TOKENS),
             web_fetch=config.get("web_fetch", True),
         )
 

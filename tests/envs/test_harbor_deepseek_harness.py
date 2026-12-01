@@ -36,14 +36,17 @@ def _config(**resolve):
 
 def test_seam_defaults():
     config = _config()
-    assert config == {
-        "base_url": "http://proxy",
-        "api_key": "sess",
-        "model": "m",
-        "effort": dsh.DEFAULT_EFFORT,
-        "context_window": dsh.DEFAULT_CONTEXT_WINDOW,
-        "max_tokens": dsh.DEFAULT_MAX_TOKENS,
-    }
+    assert config == {"base_url": "http://proxy", "api_key": "sess", "model": "m"}
+
+
+def test_agent_defaults_fill_what_the_server_does_not_set(tmp_path):
+    agent = dsh.InterceptDeepSeekHarness(
+        logs_dir=tmp_path, model_name="m", intercept_config=_config()
+    )
+    route = agent._patch()[0]["config"]["providers"][dsh.DSH_PROVIDER]
+    assert route["reasoning"] == dsh.DEFAULT_EFFORT
+    assert route["models"][0]["contextWindow"] == dsh.DEFAULT_CONTEXT_WINDOW
+    assert route["models"][0]["maxTokens"] == dsh.DEFAULT_MAX_TOKENS
 
 
 def test_seam_reads_the_servers_settings(monkeypatch):
