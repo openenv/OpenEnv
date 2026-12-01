@@ -649,8 +649,9 @@ class InterceptKimi(KimiCli):
 # `maxTokens` is set. A model pi's catalog does not know gets pi's own default of 16384 output tokens
 # per call, below what a deployment may allow (`--max-output-tokens`): a thinking model's turn then
 # stops mid-reasoning (17 of 89 Terminal-Bench rollouts of one model ended at almost exactly 16384
-# tokens, all failed). The capture proxy clamps every request to its cap, so asking for more than the
-# cap changes nothing where the cap is lower; where it is higher, the proxy's cap is what applies.
+# tokens, all failed). The capture proxy clamps every request to its cap, so the lower of the two
+# applies: nothing changes where the cap is 16384 or less, and where it is above `PI_MAX_TOKENS` pi
+# still asks for `PI_MAX_TOKENS`.
 PROVIDER = "intercept"
 MODELS_JSON = "~/.pi/agent/models.json"
 PI_MAX_TOKENS = 32768
