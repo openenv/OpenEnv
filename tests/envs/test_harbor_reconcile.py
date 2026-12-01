@@ -381,3 +381,32 @@ def test_partial_usage_cannot_hide_disagreement(failure):
     else:
         native["steps"].append({"source": "agent", "metrics": {"completion_tokens": 5}})
     assert not reconcile(doc, native).ok
+
+
+# --- reasoning logged apart from completion_tokens ----------------------------
+def reasoning_trace(visible, reasoning):
+    native = trace(visible)
+    for step, n in zip(native["steps"], reasoning):
+        step["metrics"]["extra"] = {"reasoning_tokens": n}
+    return native
+
+
+def test_reasoning_logged_apart_still_reconciles():
+    """Harbor's opencode trace counts only the visible answer and logs thinking in
+    `extra.reasoning_tokens`; the engine sampled both."""
+    report = reconcile(
+        document([110, 220, 30]), reasoning_trace([10, 20, 30], [100, 200, 0])
+    )
+    assert report.ok
+    assert not fatal_codes(report)
+
+
+def test_reasoning_logged_apart_with_an_auxiliary_call():
+    report = reconcile(document([110, 7, 220]), reasoning_trace([10, 20], [100, 200]))
+    assert report.ok
+    assert "atif_aux_calls" in codes(report)
+
+
+def test_reasoning_that_does_not_explain_the_difference_still_fails():
+    report = reconcile(document([110, 225]), reasoning_trace([10, 20], [100, 200]))
+    assert not report.ok

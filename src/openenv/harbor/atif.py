@@ -141,6 +141,31 @@ def atif_turn_lengths(atif: dict[str, Any]) -> list[int]:
     ]
 
 
+def _with_reasoning_tokens(
+    theirs: list[int], atif: dict[str, Any], ours: list[int]
+) -> list[int]:
+    """`theirs` with each step's `extra.reasoning_tokens` added, when that is what lines up.
+
+    Some converters count only the visible answer as `completion_tokens` and log thinking apart:
+    Harbor's opencode trace puts it in `metrics.extra.reasoning_tokens`. The engine samples both, so
+    every call of a thinking model differs by its reasoning and the rollout fails as a mismatch. The
+    sums replace the counts only if they then equal the capture or are a subsequence of it, so a
+    disagreement that reasoning does not explain still fails.
+    """
+    summed = [
+        n
+        + int(
+            ((s.get("metrics") or {}).get("extra") or {}).get("reasoning_tokens") or 0
+        )
+        for n, s in zip(theirs, agent_steps(atif))
+    ]
+    if summed != theirs and (
+        summed == ours or _subsequence_gap(summed, ours) is not None
+    ):
+        return summed
+    return theirs
+
+
 def _subsequence_gap(needle: list[int], haystack: list[int]) -> list[int] | None:
     """Indices of `haystack` skipped when `needle` is matched as a subsequence, else None.
 
@@ -378,7 +403,7 @@ def reconcile(document: dict[str, Any], atif: dict[str, Any] | None) -> Report:
     agent_roots = {r["root_id"] for r in agent_rows}
     turns = [t for t in document.get("turns", []) if t["root_id"] in agent_roots]
     ours_all = [t["n_sampled"] for t in turns]
-    theirs = atif_turn_lengths(atif)
+    theirs = _with_reasoning_tokens(atif_turn_lengths(atif), atif, ours_all)
 
     if _partial_usage_matches_by_call_id(turns, agent_steps(atif)):
         report.add(
