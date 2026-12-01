@@ -56,6 +56,7 @@ GeminiCli = _harbor("harbor.agents.installed.gemini_cli", "GeminiCli")
 KimiCli = _harbor("harbor.agents.installed.kimi_cli", "KimiCli")
 OpenClaw = _harbor("harbor.agents.installed.openclaw", "OpenClaw")
 OpenHands = _harbor("harbor.agents.installed.openhands", "OpenHands")
+Hermes = _harbor("harbor.agents.installed.hermes", "Hermes")
 Pi = _harbor("harbor.agents.installed.pi", "Pi")
 SweAgent = _harbor("harbor.agents.installed.swe_agent", "SweAgent")
 BaseEnvironment = _harbor("harbor.environments.base", "BaseEnvironment")
@@ -695,4 +696,59 @@ class InterceptPi(Pi):
         await self.exec_as_agent(
             environment,
             command=f"mkdir -p ~/.pi/agent && printf '%s' {payload} > {MODELS_JSON}",
+        )
+
+
+# ------------------------------------------------------------------------------------------------
+# hermes
+# ------------------------------------------------------------------------------------------------
+# Harbor 0.24 fixed what had this seam removed (the install now gets curl, git, ripgrep and xz first,
+# and `openai/<model>` goes to Hermes's `openai-api` provider, which honours OPENAI_BASE_URL). Against
+# current hermes-agent, Harbor 0.25's install still fails three ways, each fixed here:
+#
+#   * it checks the install with `hermes version`, which hermes-agent replaced with `--version`:
+#         'version' is not a hermes command                                  (exit 2)
+#   * it runs hermes with HERMES_HOME=/tmp/hermes but installs into ~/.hermes, so hermes finds no
+#     environment there and refuses to start:
+#         no dependency environment is committed for this install
+#   * it installs from `main`, whose v0.23 line does not exit after a one-shot `chat -q`: the rollout
+#     then runs until the agent timeout. HERMES_VERSION is the last release that does, unless
+#     OPENENV_HARBOR_AGENT_VERSIONS pins another.
+#
+# The installer also follows the task image's pip and uv configuration; SWE-bench Pro images point pip
+# at a local wheel server that is not running, so the build of hermes fails. Only the installer
+# ignores it; the task's own environment keeps it. An image that already has hermes skips the install,
+# which clones hermes-agent and builds its environment in every sandbox.
+HERMES_VERSION = "v0.22.6"
+HERMES_HOME = "/tmp/hermes"  # where Harbor's `Hermes.run` points HERMES_HOME
+
+
+class InterceptHermes(Hermes):
+    """Harbor's `Hermes`, with an install that works against hermes-agent's releases."""
+
+    def get_version_command(self) -> str | None:
+        return 'export PATH="$HOME/.local/bin:$PATH"; hermes --version'
+
+    async def install(self, environment: BaseEnvironment) -> None:
+        try:
+            await self.exec_as_agent(environment, command=self.get_version_command())
+            return  # already in the image
+        except RuntimeError:
+            pass  # Harbor raises on a failed command: install
+        await self.ensure_system_dependencies(
+            environment, ("curl", "git", "ripgrep", "xz")
+        )
+        ref = shlex.quote(self._version or HERMES_VERSION)
+        await self.exec_as_agent(
+            environment,
+            command=(
+                "set -euo pipefail; "
+                f"curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/{ref}/scripts/install.sh"
+                f" | PIP_CONFIG_FILE=/dev/null UV_NO_CONFIG=1 bash -s -- --skip-setup --branch {ref}"
+                f" --hermes-home {HERMES_HOME} && "
+                'export PATH="$HOME/.local/bin:$PATH" && '
+                f'export HERMES_HOME="${{HERMES_HOME:-{HERMES_HOME}}}" && '
+                'mkdir -p "$HERMES_HOME" "$HERMES_HOME/sessions" "$HERMES_HOME/skills" "$HERMES_HOME/memories" && '
+                "hermes --version"
+            ),
         )

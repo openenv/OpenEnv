@@ -1,0 +1,67 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""The hermes seam and `InterceptHermes`, whose install works against hermes-agent's releases."""
+
+from __future__ import annotations
+
+import pytest
+
+pytest.importorskip("harbor")
+
+from openenv.harbor import seams  # noqa: E402
+from openenv.harbor.install_fixes import HERMES_VERSION, InterceptHermes  # noqa: E402
+
+
+def test_seam_routes_hermes_to_the_proxy():
+    seam = seams.get("hermes")
+    model, kwargs, agent_env, proc_env = seam.resolve(
+        base_url="http://proxy", session="sess", model="Qwen/Qwen3-8B"
+    )
+    assert seam.import_path == "openenv.harbor.install_fixes:InterceptHermes"
+    assert model == "openai/Qwen3-8B"
+    assert agent_env == {"OPENAI_API_KEY": "sess", "OPENAI_BASE_URL": "http://proxy/v1"}
+    assert not proc_env, "the key must not replace the grader's OPENAI_API_KEY"
+
+
+def _agent(tmp_path, monkeypatch, *, preinstalled, version=None):
+    commands: list[str] = []
+
+    async def exec_as_agent(self, environment, command, **kwargs):
+        commands.append(command)
+        if command == self.get_version_command() and not preinstalled:
+            raise RuntimeError("hermes: command not found")
+
+    async def ensure_system_dependencies(self, environment, packages):
+        commands.append("deps " + " ".join(packages))
+
+    monkeypatch.setattr(InterceptHermes, "exec_as_agent", exec_as_agent)
+    monkeypatch.setattr(
+        InterceptHermes, "ensure_system_dependencies", ensure_system_dependencies
+    )
+    agent = InterceptHermes(logs_dir=tmp_path, model_name="openai/m", version=version)
+    return agent, commands
+
+
+async def test_preinstalled_hermes_is_not_installed_again(tmp_path, monkeypatch):
+    agent, commands = _agent(tmp_path, monkeypatch, preinstalled=True)
+    await agent.install(environment=None)
+    assert commands == [agent.get_version_command()]
+    assert commands[0].endswith("hermes --version")
+
+
+@pytest.mark.parametrize("version", [None, "v0.22.5"])
+async def test_install_is_pinned_and_uses_the_run_home(tmp_path, monkeypatch, version):
+    agent, commands = _agent(tmp_path, monkeypatch, preinstalled=False, version=version)
+    await agent.install(environment=None)
+    install = commands[-1]
+    ref = version or HERMES_VERSION
+    assert f"hermes-agent/{ref}/scripts/install.sh" in install
+    assert f"--branch {ref}" in install
+    assert "--hermes-home /tmp/hermes" in install
+    assert "PIP_CONFIG_FILE=/dev/null" in install
+    assert install.endswith("hermes --version")
+    assert "hermes version" not in install
