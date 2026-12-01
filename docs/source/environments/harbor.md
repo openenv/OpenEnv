@@ -545,7 +545,7 @@ send. Use it only to park a deployment.
 
 ## Supported harnesses
 
-15 of the 31 known agents are validated end to end. "Validated" means a real rollout produced token
+15 of the 32 known agents are validated end to end. "Validated" means a real rollout produced token
 ids and logprobs, and where the agent emits a trajectory, its own record agreed with the capture.
 
 | harness | dialect | runs |
@@ -571,7 +571,7 @@ Supporting four dialects rather than chat-completions alone is what makes the la
 `terminus-2` and host-side agents of your own run in the server process rather than inside the
 sandbox, so they are handed the proxy's localhost URL and need no public one.
 
-The other 16 known agents have a seam but are untested; run `openenv harbor info --verbose` to list
+The other 17 known agents have a seam but are untested; run `openenv harbor info --verbose` to list
 them.
 
 ### Your own agent
