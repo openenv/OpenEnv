@@ -761,3 +761,53 @@ class TestModeToolTimeout:
 
         assert obs.error is not None
         assert obs.error.error_type == ToolErrorType.TIMEOUT
+
+    def test_timeout_returns_without_waiting_for_slow_async_call(self):
+        env = MinimalMCPEnv(FastMCP("test-server"))
+
+        @env.tool()
+        def slow() -> str:
+            time.sleep(1)
+            return "done"
+
+        async def run():
+            start = time.monotonic()
+            obs = await env._async_handle_call_tool(
+                CallToolAction(tool_name="slow", arguments={}), timeout_s=0.1
+            )
+            return obs, time.monotonic() - start
+
+        obs, elapsed = asyncio.run(run())
+
+        assert obs.error.error_type == ToolErrorType.TIMEOUT
+        assert elapsed < 0.9
+
+    def test_sync_mode_tool_does_not_block_event_loop(self):
+        env = MinimalMCPEnv(FastMCP("test-server"))
+
+        @env.tool(mode="production")
+        def slow() -> str:
+            time.sleep(0.3)
+            return "done"
+
+        async def run():
+            ticks = 0
+
+            async def ticker():
+                nonlocal ticks
+                while True:
+                    await asyncio.sleep(0.01)
+                    ticks += 1
+
+            task = asyncio.create_task(ticker())
+            env.set_mode("production")
+            obs = await env._async_handle_call_tool(
+                CallToolAction(tool_name="slow", arguments={})
+            )
+            task.cancel()
+            return obs, ticks
+
+        obs, ticks = asyncio.run(run())
+
+        assert obs.error is None
+        assert ticks > 5

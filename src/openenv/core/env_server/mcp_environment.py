@@ -351,6 +351,12 @@ class MCPEnvironment(Environment):
         """
         Decorator for registering mode-aware tools.
 
+        Tools run under `timeout_s` (default `MCP_TOOL_CALL_TIMEOUT`). Sync tools run
+        in a worker thread, so they must not rely on thread-affine state (for example
+        a `sqlite3` connection created on another thread). A sync tool that times out
+        keeps running in its thread until it returns, because threads cannot be
+        cancelled.
+
         Args:
             mode: Optional mode for the tool ("production" or "simulation").
                 If None, tool is available in all modes.
