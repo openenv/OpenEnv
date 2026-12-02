@@ -100,7 +100,7 @@ openenv push
 openenv push --repo-id my-org/my-env
 
 # Push with a custom base image
-openenv push --base-image ghcr.io/huggingface/openenv-base:latest
+openenv push --base-image ghcr.io/openenv/openenv-base:latest
 
 # Push as a private space
 openenv push --private
@@ -253,6 +253,8 @@ __ENV_NAME__/
 ├── uv.lock                # Locked dependencies (generated)
 ├── client.py              # __ENV_CLASS_NAME__Env client
 ├── models.py              # Action and Observation models
+├── validation/
+│   └── runtime.json       # Replay plan for `openenv validate --level runtime`
 └── server/
     ├── __init__.py        # Server module exports
     ├── __ENV_NAME___environment.py  # Core environment logic

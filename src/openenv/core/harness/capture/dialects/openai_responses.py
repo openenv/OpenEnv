@@ -7,6 +7,7 @@ Aligned with agent-harness-proxy/src/harness_proxy/transform/openai_responses.py
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from dataclasses import dataclass
@@ -399,6 +400,22 @@ class ResponsesStreamState:
         ]
 
 
+def _thinking_override() -> bool | None:
+    """`OPENENV_CAPTURE_RESPONSES_THINKING`: `on` or `off` for every Responses request, else None.
+
+    Some clients always send a `reasoning` object (Hermes does, whatever it is configured with), and
+    any such object turns thinking on, overriding the engine's own default. For a model whose
+    non-thinking mode is the one being trained or evaluated, that doubles tokens and time per
+    rollout. Unset, the request decides, as before.
+    """
+    value = os.environ.get("OPENENV_CAPTURE_RESPONSES_THINKING", "").strip().lower()
+    if value in {"on", "1", "true"}:
+        return True
+    if value in {"off", "0", "false"}:
+        return False
+    return None
+
+
 class OpenAIResponsesTransformer(BaseTransformer):
     """Transform OpenAI Responses API to/from SGLang chat completions."""
 
@@ -446,13 +463,17 @@ class OpenAIResponsesTransformer(BaseTransformer):
             if response_format is not None:
                 result["response_format"] = response_format
 
-        # Responses `reasoning` request param → enable_thinking.
-        reasoning_cfg = body.get("reasoning")
-        if isinstance(reasoning_cfg, dict) and self._reasoning_config_enables_thinking(
-            reasoning_cfg
-        ):
+        # Responses `reasoning` request param → enable_thinking, unless the deployment decides.
+        enable_thinking = _thinking_override()
+        if enable_thinking is None:
+            reasoning_cfg = body.get("reasoning")
+            if isinstance(
+                reasoning_cfg, dict
+            ) and self._reasoning_config_enables_thinking(reasoning_cfg):
+                enable_thinking = True
+        if enable_thinking is not None:
             chat_template_kwargs = dict(result.get("chat_template_kwargs") or {})
-            chat_template_kwargs["enable_thinking"] = True
+            chat_template_kwargs["enable_thinking"] = enable_thinking
             result["chat_template_kwargs"] = chat_template_kwargs
 
         # SGLang rejects tool_choice without a non-empty tools list; bind
@@ -780,7 +801,7 @@ class OpenAIResponsesTransformer(BaseTransformer):
                 }
             )
 
-        return messages
+        return _merge_split_assistant_turns(messages)
 
     def _function_call_output_messages(
         self, item: dict[str, Any]
@@ -1099,6 +1120,8 @@ class OpenAIResponsesTransformer(BaseTransformer):
     def _reasoning_config_enables_thinking(self, reasoning_cfg: dict[str, Any]) -> bool:
         if not reasoning_cfg:
             return False
+        if reasoning_cfg.get("enabled") is False:
+            return False
         effort = reasoning_cfg.get("effort")
         if isinstance(effort, str) and effort.lower() == "none":
             return False
@@ -1123,3 +1146,45 @@ class OpenAIResponsesTransformer(BaseTransformer):
                 "error": {"code": "internal_error", "message": message},
             },
         }
+
+
+def _merge_split_assistant_turns(
+    messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Join a past turn's text and its tool calls into one assistant message, as it was generated.
+
+    A Responses client sends back a turn that said something and called tools as a `message` item
+    followed by its `function_call` items. Converted one item at a time, that is two chat messages:
+    the text alone, then a content-less message holding the calls. Each prompt then shows the model
+    a history of assistant turns that only talk, and it copies them: on SWE-bench Pro, 25 of 49
+    Hermes runs ended on a turn such as "Now let me implement the changes:" with no tool call, which
+    ends the run. One message per turn is also what the model sampled, so the rendered prompt keeps
+    extending the previous call's tokens.
+
+    Only a text-only assistant message directly followed by a content-less assistant message with
+    tool calls is merged; everything else is left as it was.
+    """
+    merged: list[dict[str, Any]] = []
+    for message in messages:
+        previous = merged[-1] if merged else None
+        if (
+            previous is not None
+            and message.get("role") == "assistant"
+            and message.get("tool_calls")
+            and not message.get("content")
+            and previous.get("role") == "assistant"
+            and not previous.get("tool_calls")
+            and previous.get("content")
+        ):
+            merged[-1] = {**previous, "tool_calls": message["tool_calls"]}
+            reasoning = message.get("reasoning_content")
+            if reasoning:
+                previous_reasoning = previous.get("reasoning_content")
+                merged[-1]["reasoning_content"] = (
+                    f"{previous_reasoning}\n{reasoning}"
+                    if previous_reasoning
+                    else reasoning
+                )
+            continue
+        merged.append(message)
+    return merged
