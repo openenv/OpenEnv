@@ -305,7 +305,7 @@ def test_tools_list_does_not_count_as_a_step() -> None:
         assert instances[-1].state.step_count == 0
 
 
-def test_tool_errors_keep_existing_json_rpc_mapping() -> None:
+def test_tool_errors_map_to_json_rpc_codes() -> None:
     clock = FakeClock()
 
     with TestClient(make_app(lambda: LifecycleMCPEnvironment(clock))) as client:
@@ -385,3 +385,31 @@ def test_environment_with_only_sync_step_override_keeps_direct_dispatch() -> Non
         assert "result" in response
         assert instances[-1].tool_calls == 1
         assert instances[-1].step_calls == 0
+
+
+def test_http_mcp_call_without_session_runs_one_step_on_a_fresh_environment() -> None:
+    clock = FakeClock()
+    instances: list[LifecycleMCPEnvironment] = []
+
+    def factory() -> LifecycleMCPEnvironment:
+        env = LifecycleMCPEnvironment(clock, max_steps=1)
+        instances.append(env)
+        return env
+
+    with TestClient(make_app(factory)) as client:
+        responses = [
+            client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "params": {"name": "record"},
+                    "id": request_id,
+                },
+            ).json()
+            for request_id in (1, 2)
+        ]
+
+        assert all("result" in response for response in responses)
+        assert all(response["result"] is not None for response in responses)
+        assert [env.state.step_count for env in instances[-2:]] == [1, 1]
