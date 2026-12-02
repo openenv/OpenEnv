@@ -358,6 +358,19 @@ def test_classify_dockerfile_copy_only_vs_run():
     assert len(copy_only.copy_ops) == 1
     assert copy_only.copy_ops[0].sources == ("source/",)
 
+    env_paths = classify_dockerfile(
+        """
+        FROM python:3.12-slim
+        ENV APP=/app SOURCE=source
+        WORKDIR $APP
+        COPY $SOURCE/ ${APP}/
+        """
+    )
+    assert env_paths.is_copy_only is True
+    assert env_paths.workdir == "/app"
+    assert env_paths.copy_ops[0].sources == ("source/",)
+    assert env_paths.copy_ops[0].destination == "/app/"
+
     with_run = classify_dockerfile(
         """
         FROM python:3.12-slim
@@ -465,6 +478,26 @@ def test_build_copy_layer_tar_matches_docker_copy_semantics(tmp_path: Path):
     assert "testbed/sub/run.sh" in names
     assert "testbed/source/a.go" not in names
     assert names["testbed/sub/run.sh"].mode == 0o755
+
+
+def test_build_copy_layer_tar_applies_dockerignore(tmp_path: Path):
+    env_dir = tmp_path / "environment"
+    (env_dir / "source" / "cache").mkdir(parents=True)
+    (env_dir / "source" / "app.py").write_text("print('ok')\n", encoding="utf-8")
+    (env_dir / "source" / "app.pyc").write_bytes(b"compiled")
+    (env_dir / "source" / "cache" / "state.json").write_text("{}", encoding="utf-8")
+    (env_dir / ".dockerignore").write_text("*.pyc\nsource/cache/\n", encoding="utf-8")
+    parsed = classify_dockerfile("FROM python:3.12-slim\nCOPY source/ /app/\n")
+
+    gz, _ = build_copy_layer_tar(env_dir, parsed.copy_ops)
+    assert gz is not None
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(gz)), mode="r:") as tar:
+        names = {member.name for member in tar.getmembers()}
+
+    assert "app/app.py" in names
+    assert "app/app.pyc" not in names
+    assert "app/cache" not in names
+    assert "app/cache/state.json" not in names
 
 
 def test_build_copy_layer_tar_copies_file_into_explicit_workdir(tmp_path: Path):
@@ -768,6 +801,28 @@ def test_build_harbor_images_deduplicates_routes_and_resumes(tmp_path: Path):
         assert resumed["total_tasks"] == 2
         assert resumed["resolved"] == 2
         assert run_calls == []
+
+        # A receipt from any member resumes the full deduplicated group.
+        sibling_receipts = tmp_path / "sibling-receipts"
+        build_harbor_images(
+            tmp_path / "src",
+            registry="ghcr.io/harness-hub/corpus",
+            task_ids=["go-b"],
+            per_task_receipts_dir=sibling_receipts,
+            registry_client=reg,
+            public_client=pub,
+        )
+        messages: list[str] = []
+        build_harbor_images(
+            tmp_path / "src",
+            registry="ghcr.io/harness-hub/corpus",
+            task_ids=["go-a", "go-b"],
+            per_task_receipts_dir=sibling_receipts,
+            registry_client=reg,
+            public_client=pub,
+            progress=messages.append,
+        )
+        assert any(message.startswith("reuse   go-a") for message in messages)
 
 
 def test_environment_hash_ignores_files_the_dockerfile_never_copies(tmp_path: Path):
@@ -1074,3 +1129,33 @@ def test_explicit_credentials_are_only_sent_to_the_push_registry(monkeypatch):
     finally:
         client.close()
     assert resolve_registry_credentials("other.example", registry_scoped=False) is None
+
+
+def test_blob_upload_does_not_send_registry_auth_to_cross_host_location():
+    seen_upload_auth: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "registry.example":
+            if request.method == "HEAD":
+                return httpx.Response(404)
+            assert request.headers.get("Authorization") == "Bearer push-secret"
+            return httpx.Response(
+                202,
+                headers={"Location": "https://storage.example/upload?signature=valid"},
+            )
+        seen_upload_auth.append(request.headers.get("Authorization"))
+        return httpx.Response(201)
+
+    client = OCIRegistryClient(
+        http=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    client._tokens[("registry.example", "push:org/repo")] = "Bearer push-secret"
+    try:
+        data = b"layer"
+        client._upload_blob(
+            parse_image_ref("registry.example/org/repo:v1"), _sha(data), data
+        )
+    finally:
+        client.close()
+
+    assert seen_upload_auth == [None]

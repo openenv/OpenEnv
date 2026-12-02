@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import fnmatch
 import gzip
 import hashlib
 import io
@@ -470,19 +471,20 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
                 reasons.append(f"contains {op}")
             continue
 
+        variables = {**args, **env}
         if op == "WORKDIR":
-            raw_wd = _expand_args(shlex.split(rest)[0], args) if rest else "/"
+            raw_wd = _expand_args(shlex.split(rest)[0], variables) if rest else "/"
             workdir = _normalize_container_path(raw_wd, workdir).rstrip("/") or "/"
             explicit_workdir = workdir
         elif op == "ENV":
             try:
-                env.update(_parse_kv_pairs(rest, args))
+                env.update(_parse_kv_pairs(rest, variables))
             except ValueError:
                 is_copy_only = False
                 reasons.append("complex ENV")
         elif op == "LABEL":
             try:
-                labels.update(_parse_kv_pairs(rest, args))
+                labels.update(_parse_kv_pairs(rest, variables))
             except ValueError:
                 is_copy_only = False
                 reasons.append("complex LABEL")
@@ -526,9 +528,9 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
                     ) from exc
                 if not isinstance(items, list) or len(items) < 2:
                     raise HarborImageError(f"Malformed COPY instruction: {line!r}")
-                items = [_expand_args(str(item), args) for item in items]
+                items = [_expand_args(str(item), variables) for item in items]
             else:
-                items = [_expand_args(tok, args) for tok in shlex.split(copy_rest)]
+                items = [_expand_args(tok, variables) for tok in shlex.split(copy_rest)]
                 if len(items) < 2:
                     raise HarborImageError(f"Malformed COPY instruction: {line!r}")
 
@@ -979,14 +981,16 @@ class OCIRegistryClient:
         )
         req_headers = dict(headers or {})
         token_cache_key = (registry, scope_key)
-        cached = self._tokens.get(token_cache_key)
-        if cached:
-            req_headers["Authorization"] = cached
+        is_registry_url = urlsplit(url).netloc.lower() == registry.lower()
+        if is_registry_url:
+            cached = self._tokens.get(token_cache_key)
+            if cached:
+                req_headers["Authorization"] = cached
 
         resp = self._send_with_redirects(
             method, url, headers=req_headers, content=content, params=params
         )
-        if resp.status_code != 401:
+        if resp.status_code != 401 or not is_registry_url:
             return resp
 
         challenge = resp.headers.get("WWW-Authenticate", "")
@@ -1382,6 +1386,73 @@ def _resolve_copy_sources(context_dir: Path, pattern: str) -> list[Path]:
     return [candidate]
 
 
+def _match_dockerignore_path(path: str, pattern: str) -> bool:
+    path_parts = PurePosixPath(path).parts
+    pattern_parts = PurePosixPath(pattern).parts
+
+    def match(path_idx: int, pattern_idx: int) -> bool:
+        if pattern_idx == len(pattern_parts):
+            return path_idx == len(path_parts)
+        if pattern_parts[pattern_idx] == "**":
+            return match(path_idx, pattern_idx + 1) or (
+                path_idx < len(path_parts) and match(path_idx + 1, pattern_idx)
+            )
+        return (
+            path_idx < len(path_parts)
+            and fnmatch.fnmatchcase(path_parts[path_idx], pattern_parts[pattern_idx])
+            and match(path_idx + 1, pattern_idx + 1)
+        )
+
+    return match(0, 0)
+
+
+def _dockerignore_patterns(context_dir: Path) -> list[tuple[str, bool]]:
+    ignore_path = context_dir / "Dockerfile.dockerignore"
+    if not ignore_path.is_file():
+        ignore_path = context_dir / ".dockerignore"
+    if not ignore_path.is_file():
+        return []
+
+    patterns: list[tuple[str, bool]] = []
+    for raw in ignore_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        negated = line.startswith("!")
+        if negated:
+            line = line[1:].strip()
+        pattern = line.strip("/")
+        if pattern and pattern != ".":
+            patterns.append((pattern, negated))
+    return patterns
+
+
+def _is_dockerignored(
+    path: Path,
+    context_dir: Path,
+    patterns: list[tuple[str, bool]],
+) -> bool:
+    rel = path.relative_to(context_dir).as_posix()
+    if rel == ".":
+        return False
+
+    parts = PurePosixPath(rel).parts
+    for idx in range(1, len(parts) + 1):
+        candidate = "/".join(parts[:idx])
+        ignored = False
+        for pattern, negated in patterns:
+            matches = (
+                fnmatch.fnmatchcase(parts[idx - 1], pattern)
+                if "/" not in pattern
+                else _match_dockerignore_path(candidate, pattern)
+            )
+            if matches:
+                ignored = not negated
+        if ignored:
+            return True
+    return False
+
+
 def _copy_destination_is_dir(op: CopyOp, dest_norm: str) -> bool:
     raw = op.destination.strip()
     if (
@@ -1409,6 +1480,7 @@ def build_copy_layer_tar(
     if not copy_ops:
         return None, None
 
+    ignore_patterns = _dockerignore_patterns(context_dir)
     entries: dict[str, tuple[str, bytes | None, int, int, int]] = {}
     # path -> ("dir"|"file", bytes|None, mode, uid, gid)
 
@@ -1426,7 +1498,13 @@ def build_copy_layer_tar(
 
         resolved_sources: list[Path] = []
         for src in op.sources:
-            resolved_sources.extend(_resolve_copy_sources(context_dir, src))
+            resolved_sources.extend(
+                path
+                for path in _resolve_copy_sources(context_dir, src)
+                if not _is_dockerignored(path, context_dir, ignore_patterns)
+            )
+        if not resolved_sources:
+            raise HarborImageError("COPY sources are excluded by .dockerignore")
 
         if len(resolved_sources) > 1:
             dest_is_dir = True
@@ -1436,6 +1514,8 @@ def build_copy_layer_tar(
                 if dest_rel:
                     ensure_parents(dest_rel + "/_", op.uid, op.gid)
                 for child in sorted(src_path.rglob("*")):
+                    if _is_dockerignored(child, context_dir, ignore_patterns):
+                        continue
                     if child.is_symlink():
                         raise HarborImageError(
                             f"Symlink not allowed in COPY source: {child}"
@@ -2259,21 +2339,24 @@ def build_harbor_images(
         action, env_hash = key
         rep = members[0]
 
-        # Check resumable cache on representative task.
-        cached = prior_receipts.get(rep.task_id)
-        if (
-            not no_push
-            and isinstance(cached, dict)
-            and cached.get("status") == "resolved"
-            and cached.get("env_hash") == env_hash
-            and cached.get("image")
-            and (
-                action in {"keep_pinned", "verify_shared"}
-                or cached["image"].startswith(
-                    parse_image_ref(effective_registry).canonical_repo + "@"
+        # Any member receipt represents the shared environment for this group.
+        cached = None
+        expected_repo = parse_image_ref(effective_registry).canonical_repo + "@"
+        for member in members:
+            candidate = prior_receipts.get(member.task_id)
+            if (
+                isinstance(candidate, dict)
+                and candidate.get("status") == "resolved"
+                and candidate.get("env_hash") == env_hash
+                and candidate.get("image")
+                and (
+                    action in {"keep_pinned", "verify_shared"}
+                    or candidate["image"].startswith(expected_repo)
                 )
-            )
-        ):
+            ):
+                cached = candidate
+                break
+        if not no_push and cached is not None:
             if progress:
                 progress(
                     f"reuse   {rep.task_id} ({len(members)} task(s)) -> {cached['image']}"
