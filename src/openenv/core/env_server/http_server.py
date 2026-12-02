@@ -1486,13 +1486,14 @@ class HTTPEnvServer:
                     uses_step_lifecycle = isinstance(
                         _env, MCPEnvironment
                     ) and overrides_method(_env.step_async, MCPEnvironment.step_async)
+                    is_mode_tool = hasattr(_env, "_mode_tools") and any(
+                        m is not None for m in _env._mode_tools.get(tool_name, {})
+                    )
                     if uses_step_lifecycle:
                         obs = await call_mcp_style_step(
                             CallToolAction(tool_name=tool_name, arguments=arguments)
                         )
-                    elif hasattr(_env, "_mode_tools") and any(
-                        m is not None for m in _env._mode_tools.get(tool_name, {})
-                    ):
+                    elif is_mode_tool:
                         obs = await _env._async_handle_call_tool(
                             CallToolAction(tool_name=tool_name, arguments=arguments)
                         )
@@ -1520,10 +1521,13 @@ class HTTPEnvServer:
                         result = obs.result
                         if (
                             uses_step_lifecycle
+                            and not is_mode_tool
                             and isinstance(result, CallToolResult)
                             and not result.is_error
                         ):
-                            if result.data is not None:
+                            if None in _env._mode_tools.get(tool_name, {}):
+                                result = result.data
+                            elif result.data is not None:
                                 result = result.data
                             elif result.structured_content is not None:
                                 structured_content = result.structured_content

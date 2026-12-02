@@ -68,6 +68,22 @@ class LifecycleMCPEnvironment(MCPEnvironment):
 
         super().__init__(server)
 
+        @self.tool()
+        def decorated_string() -> str:
+            return "decorated tool result"
+
+        @self.tool()
+        def decorated_none() -> None:
+            return None
+
+        @self.tool(mode="production")
+        def mode_string() -> str:
+            return "mode tool result"
+
+        @self.tool(mode="production")
+        def mode_none() -> None:
+            return None
+
     def reset(self, **_: Any) -> Observation:
         self.started_at = self.clock()
         self.done = False
@@ -119,6 +135,14 @@ class DirectMCPEnvironment(MCPEnvironment):
 
         super().__init__(server)
 
+        @self.tool(mode="production")
+        def mode_string() -> str:
+            return "mode tool result"
+
+        @self.tool(mode="production")
+        def mode_none() -> None:
+            return None
+
     def reset(self, **_: Any) -> Observation:
         return Observation()
 
@@ -160,6 +184,14 @@ class DirectToolEnvironment(Environment):
 
         @server.tool
         def return_none() -> None:
+            return None
+
+        @server.tool
+        def decorated_string() -> str:
+            return "decorated tool result"
+
+        @server.tool
+        def decorated_none() -> None:
             return None
 
         self.mcp_server = server
@@ -442,6 +474,60 @@ def test_step_lifecycle_keeps_direct_tool_result_shape() -> None:
             None,
         ]
     )
+
+
+def test_step_lifecycle_keeps_mode_tool_result_shape() -> None:
+    clock = FakeClock()
+
+    def call_results(factory: Callable[[], Environment]) -> list[object]:
+        with TestClient(make_app(factory)) as client:
+            session_id = create_session(client)
+            return [
+                client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "method": "tools/call",
+                        "params": {"name": tool_name, "session_id": session_id},
+                        "id": request_id,
+                    },
+                ).json()["result"]
+                for request_id, tool_name in enumerate(
+                    ("mode_string", "mode_none"), start=2
+                )
+            ]
+
+    direct_results = call_results(DirectMCPEnvironment)
+    lifecycle_results = call_results(lambda: LifecycleMCPEnvironment(clock))
+
+    assert lifecycle_results == direct_results
+
+
+def test_step_lifecycle_keeps_decorated_tool_result_shape() -> None:
+    clock = FakeClock()
+
+    def call_results(factory: Callable[[], Environment]) -> list[object]:
+        with TestClient(make_app(factory)) as client:
+            session_id = create_session(client)
+            return [
+                client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "method": "tools/call",
+                        "params": {"name": tool_name, "session_id": session_id},
+                        "id": request_id,
+                    },
+                ).json()["result"]
+                for request_id, tool_name in enumerate(
+                    ("decorated_string", "decorated_none"), start=2
+                )
+            ]
+
+    direct_results = call_results(DirectToolEnvironment)
+    lifecycle_results = call_results(lambda: LifecycleMCPEnvironment(clock))
+
+    assert lifecycle_results == direct_results == ["decorated tool result", None]
 
 
 def test_step_lifecycle_falls_back_to_wrapped_structured_content() -> None:
