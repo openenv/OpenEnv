@@ -45,7 +45,7 @@ pytestmark = [
 ]
 
 _IMAGE = os.environ.get(
-    "OPENENV_KOSA8_IMAGE", "registry.hf.space/openenv-echo-env:latest"
+    "OPENENV_KOSA8_IMAGE", "ghcr.io/openenv/openenv-echo-env:latest"
 )
 _METADATA_PROBE = (
     'python -c "import urllib.request as u\n'

@@ -24,7 +24,7 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     provider = Kosa8Provider(
-        image="registry.hf.space/openenv-echo-env:latest",
+        image="ghcr.io/openenv/openenv-echo-env:latest",
         ttl_s=900,
         egress={"internet": False},
     )

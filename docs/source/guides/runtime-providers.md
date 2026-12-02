@@ -247,7 +247,7 @@ process and never enters the sandbox.
 from echo_env import EchoEnv
 from openenv.core.containers.runtime.kosa8_provider import Kosa8Provider
 
-provider = Kosa8Provider(image="registry.hf.space/openenv-echo-env:latest")
+provider = Kosa8Provider(image="ghcr.io/openenv/openenv-echo-env:latest")
 base_url = provider.start_container()
 provider.wait_for_ready(base_url)
 
@@ -258,8 +258,9 @@ with EchoEnv(base_url=base_url, provider=provider).sync() as env:
 ```
 
 **Source.** `image` is an OCI registry image, which kosa8 Cloud pulls and
-boots as the sandbox's root filesystem. Images built by `openenv build` (and
-Hugging Face Space images such as the one above) work as they are. The image's
+boots as the sandbox's root filesystem. Images built by `openenv build`, such
+as the one above, and Hugging Face Space images
+(`registry.hf.space/<owner>-<space>:latest`) work as they are. The image's
 `CMD` is not run: the provider builds the server command from `openenv.yaml`
 (`/app/env/openenv.yaml`, or the first one under `/app`), or takes `cmd=`.
 Dockerfiles are not built by the provider; build and push the image first.

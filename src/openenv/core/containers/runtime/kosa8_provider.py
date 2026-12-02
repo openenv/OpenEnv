@@ -345,7 +345,7 @@ class Kosa8Provider(ContainerProvider):
     Container provider that runs environments in kosa8 Cloud sandboxes.
 
     ``start_container``'s ``image`` is an OCI registry image (for example
-    ``"registry.hf.space/openenv-echo-env:latest"``) that kosa8 Cloud pulls and
+    ``"ghcr.io/openenv/openenv-echo-env:latest"``) that kosa8 Cloud pulls and
     boots as a microVM. The image's ``CMD`` is not run: the provider starts the
     server itself, from ``openenv.yaml`` (``/app/env/openenv.yaml`` or found
     under ``/app``) unless ``cmd`` is given, and opens the server port as a
@@ -366,7 +366,7 @@ class Kosa8Provider(ContainerProvider):
         from echo_env import EchoEnv
         from openenv.core.containers.runtime.kosa8_provider import Kosa8Provider
 
-        provider = Kosa8Provider(image="registry.hf.space/openenv-echo-env:latest")
+        provider = Kosa8Provider(image="ghcr.io/openenv/openenv-echo-env:latest")
         base_url = provider.start_container()
         provider.wait_for_ready(base_url)
         with EchoEnv(base_url=base_url, provider=provider).sync() as env:
