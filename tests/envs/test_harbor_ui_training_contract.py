@@ -1818,3 +1818,53 @@ def test_the_reward_key_is_a_serve_and_push_setting():
     assert "OPENENV_HARBOR_REWARD_KEY" in harbor._UI_VARIABLES, (
         "a re-push without it resets it"
     )
+
+
+def test_a_repository_copied_into_the_image_does_not_count_as_compose(
+    monkeypatch, tmp_path
+):
+    """A task's `environment/source/` is often a whole repository the Dockerfile copies in, CI configs included.
+    Their `${{ secrets.X }}` and `$VAR` are never expanded by Harbor or Compose; flagging them kept 57 of
+    989 SWE-smith/tasksmith tasks out of every `llm_url` (training) rollout."""
+    from openenv.harbor import ui_data
+
+    task = tmp_path / "t"
+    src = task / "environment" / "source"
+    (src / ".github" / "workflows").mkdir(parents=True)
+    (task / "environment" / "Dockerfile").write_text(
+        "FROM python:3.12\nCOPY source /app\n"
+    )
+    (task / "task.toml").write_text("[verifier]\ntimeout_sec = 60\n")
+    monkeypatch.setattr(
+        "openenv.harbor.tasks.HarborTaskProvider.task_dir", lambda *a: task
+    )
+    monkeypatch.setattr(
+        "openenv.harbor.tasks._dataset_folder",
+        lambda spec, task_dir: tmp_path.resolve(),
+    )
+    (src / ".github" / "workflows" / "pypi.yml").write_text(
+        "name: PyPI\non: push\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - run: poetry publish\n        env:\n          TOKEN: ${{ secrets.pypi_token }}\n"
+    )
+    (src / ".travis.yml").write_text(
+        "language: go\nbefore_install:\n  - git config github.token ${GH_TOKEN}\n"
+    )
+    (src / ".github" / "release-drafter.yml").write_text(
+        'name-template: "v$NEXT_PATCH_VERSION"\n'
+    )
+    (src / "chart.yaml").write_text(
+        "a: {{ .Values.x }\n"
+    )  # a template that does not parse
+    assert not ui_data.reads_environment("org/x", 0)
+
+    # deeper down, a file with a compose file's shape is still checked
+    (src / "compose.yml").write_text("services:\n  a:\n    env_file: /home/me/.env\n")
+    assert ui_data.reads_environment("org/x", 0)
+    (src / "compose.yml").unlink()
+
+    # at the top of environment/, every YAML file is checked whatever its shape
+    top = task / "environment" / "docker-compose.yaml"
+    top.write_text("x-note: ${HF_TOKEN}\n")
+    assert ui_data.reads_environment("org/x", 0)
+    top.write_text("services: [\n")  # unparseable at the top: not vouched for
+    assert ui_data.reads_environment("org/x", 0)

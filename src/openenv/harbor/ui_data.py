@@ -500,13 +500,28 @@ def reads_environment(spec: str, index: int) -> bool:
             return True
         if path.suffix not in (".yml", ".yaml") or not path.is_file():
             continue
+        # Compose reads the files at the top of `environment/` and whatever they include, so those are
+        # checked whatever they hold. Deeper down, `environment/` is mostly the image's build context:
+        # a repository copied in by the Dockerfile brings its CI configs (`.github/workflows`,
+        # `.travis.yml`, release-drafter), full of `${{ secrets.X }}` and `$VAR` that neither Harbor
+        # nor Compose ever expands. Those count only when they have a compose file's shape; one that
+        # does not parse cannot be used by Compose either (an `include` of it is flagged above).
+        top = path.parent == env_dir
         try:
             if path.stat().st_size > _MAX_COMPOSE_BYTES:
-                return True
+                if top:
+                    return True
+                continue
             text = path.read_text()
             docs = list(yaml.safe_load_all(text))
         except (OSError, UnicodeDecodeError, yaml.YAMLError):
-            return True
+            if top:
+                return True
+            continue
+        if not top and not any(
+            isinstance(doc, dict) and _COMPOSE_TOP_KEYS & set(doc) for doc in docs
+        ):
+            continue
         if any(p.search(text) for p in _COMPOSE_READS):
             return True
         seen: set[int] = set()
@@ -526,6 +541,16 @@ _COMPOSE_READS = (
     re.compile(r"^\s*-\s*[\"']?(/|~|\.\.)[^:\n]*:", re.M),
     re.compile(r"^\s*source\s*:\s*[\"']?(/|~|\.\.)", re.M),
 )
+# Top-level keys only a compose file has (`version` and `name` are shared with CI configs, so they don't count)
+_COMPOSE_TOP_KEYS = {
+    "services",
+    "networks",
+    "volumes",
+    "configs",
+    "secrets",
+    "include",
+    "models",
+}
 _MAX_COMPOSE_BYTES = (
     1_000_000  # compose files are small; a huge one is not worth parsing
 )
