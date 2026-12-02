@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import dataclasses
 import gzip
 import hashlib
 import io
@@ -472,6 +473,9 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
 
         if op == "WORKDIR":
             raw_wd = _expand_args(shlex.split(rest)[0], args) if rest else "/"
+            if "$" in raw_wd:
+                is_copy_only = False
+                reasons.append("unresolved variable in WORKDIR")
             workdir = _normalize_container_path(raw_wd, workdir).rstrip("/") or "/"
             explicit_workdir = workdir
         elif op == "ENV":
@@ -531,6 +535,11 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
                 items = [_expand_args(tok, args) for tok in shlex.split(copy_rest)]
                 if len(items) < 2:
                     raise HarborImageError(f"Malformed COPY instruction: {line!r}")
+
+            if any("$" in item for item in items):
+                is_copy_only = False
+                unsupported_flag = True
+                reasons.append("unresolved variable in COPY")
 
             if any(
                 "**" in PurePosixPath(source.lstrip("/")).parts for source in items[:-1]
@@ -978,6 +987,10 @@ class OCIRegistryClient:
             else f"{self._base_url(registry)}{path_or_url}"
         )
         req_headers = dict(headers or {})
+        if urlsplit(url).netloc != registry:
+            return self._send_with_redirects(
+                method, url, headers=req_headers, content=content, params=params
+            )
         token_cache_key = (registry, scope_key)
         cached = self._tokens.get(token_cache_key)
         if cached:
@@ -2020,6 +2033,16 @@ def plan_harbor_images(
         if extra_dockerfile:
             df_text = df_text.rstrip() + "\n" + extra_dockerfile.strip() + "\n"
         parsed = classify_dockerfile(df_text)
+        env_dir = task_dir / "environment"
+        if parsed.is_copy_only and any(
+            (env_dir / name).exists()
+            for name in (".dockerignore", "Dockerfile.dockerignore")
+        ):
+            parsed = dataclasses.replace(
+                parsed,
+                is_copy_only=False,
+                reason=".dockerignore is not applied by OCI append",
+            )
         action = "oci_append" if (allow_oci_append and parsed.is_copy_only) else "build"
         target_tag = sanitize_tag(task_id, prefix=tag_prefix)
         if registry is not None:
@@ -2208,7 +2231,7 @@ def build_harbor_images(
         if builder == "oci-append":
             run_tasks = [p.task_id for p in plans if p.action == "build"]
             raise HarborImageError(
-                f"Tasks require RUN instructions (cannot use --builder oci-append): {run_tasks[:5]}"
+                f"Tasks cannot use the OCI append path (RUN, multi-stage or unsupported COPY): {run_tasks[:5]}"
             )
         chosen = builder
         if chosen == "auto":
@@ -2259,8 +2282,15 @@ def build_harbor_images(
         action, env_hash = key
         rep = members[0]
 
-        # Check resumable cache on representative task.
-        cached = prior_receipts.get(rep.task_id)
+        cached = next(
+            (
+                prior_receipts[m.task_id]
+                for m in members
+                if isinstance(prior_receipts.get(m.task_id), dict)
+                and prior_receipts[m.task_id].get("env_hash") == env_hash
+            ),
+            None,
+        )
         if (
             not no_push
             and isinstance(cached, dict)

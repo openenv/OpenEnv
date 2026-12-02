@@ -27,6 +27,7 @@ from openenv.harbor.images import (
     OCIRegistryClient,
     parse_image_ref,
     parse_kaniko_digest,
+    plan_harbor_images,
     resolve_registry_credentials,
     sanitize_tag,
     update_task_toml,
@@ -769,6 +770,23 @@ def test_build_harbor_images_deduplicates_routes_and_resumes(tmp_path: Path):
         assert resumed["resolved"] == 2
         assert run_calls == []
 
+        # A receipt for any member of a deduplicated group is enough to resume it.
+        (per_task_dir / "go-a.json").unlink()
+        progress: list[str] = []
+        build_harbor_images(
+            tmp_path / "src",
+            registry="ghcr.io/harness-hub/corpus",
+            builder="kaniko",
+            per_task_receipts_dir=per_task_dir,
+            task_ids=["go-a", "go-b"],
+            run_builder=StubRunBuilder(),
+            registry_client=reg,
+            public_client=pub,
+            progress=progress.append,
+        )
+        assert any(line.startswith("reuse") for line in progress)
+        assert not any(line.startswith("append") for line in progress)
+
 
 def test_environment_hash_ignores_files_the_dockerfile_never_copies(tmp_path: Path):
     run_df = "FROM python:3.12-slim\nWORKDIR /testbed\nRUN pip install pytest\n"
@@ -1074,3 +1092,56 @@ def test_explicit_credentials_are_only_sent_to_the_push_registry(monkeypatch):
     finally:
         client.close()
     assert resolve_registry_credentials("other.example", registry_scoped=False) is None
+
+
+def test_unresolved_variables_and_dockerignore_disable_oci_append(tmp_path: Path):
+    assert (
+        classify_dockerfile(
+            "FROM base\nENV APP=/app\nWORKDIR $APP\nCOPY a.txt .\n"
+        ).is_copy_only
+        is False
+    )
+    assert (
+        classify_dockerfile("FROM base\nENV APP=/app\nCOPY a.txt $APP/\n").is_copy_only
+        is False
+    )
+    assert (
+        classify_dockerfile(
+            "FROM base\nARG APP=/app\nWORKDIR $APP\nCOPY a.txt .\n"
+        ).is_copy_only
+        is True
+    )
+
+    dockerfile = "FROM ghcr.io/harness-hub/base:v1\nCOPY a.txt /a.txt\n"
+    _write_task(tmp_path, "plain", dockerfile=dockerfile, env_files={"a.txt": "a"})
+    _write_task(
+        tmp_path,
+        "ignored",
+        dockerfile=dockerfile,
+        env_files={"a.txt": "a", ".dockerignore": "b.txt\n"},
+    )
+    actions = {p.task_id: p.action for p in plan_harbor_images(tmp_path, registry=None)}
+    assert actions == {"plain": "oci_append", "ignored": "build"}
+
+
+def test_registry_auth_is_not_sent_to_other_hosts():
+    seen: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.host, request.headers.get("Authorization")))
+        return httpx.Response(201)
+
+    client = OCIRegistryClient(
+        http=httpx.Client(transport=httpx.MockTransport(handler)),
+        username="user",
+        password="secret",
+    )
+    client._tokens[("ghcr.io", "push:org/repo")] = "Bearer cached"
+    for url in (
+        "https://ghcr.io/v2/org/repo/blobs/uploads/x",
+        "https://storage.example/x",
+    ):
+        client._request(
+            "PUT", "ghcr.io", url, scope_key="push:org/repo", content=b"data"
+        )
+    assert seen == [("ghcr.io", "Bearer cached"), ("storage.example", None)]
