@@ -6,8 +6,9 @@
 
 """The upstream Harbor defect that cost `openclaw` its ATIF trajectory.
 
-The sibling `hermes` fix went away with the seam itself: hermes-agent fails to install
-(`exit 127`, 5/5 attempts), so there is nothing left to intercept.
+A sibling `hermes` defect (a session that never reached ATIF) went away with that seam, removed
+after hermes-agent failed to install under Harbor 0.22. The seam is back with its own install fix
+(`InterceptHermes`, tested in `test_harbor_hermes.py`).
 
 Both failed the same way: no error, no exception, no missing file -- just an agent that quietly
 produced no trace, so every rollout reported `atif=none` and the cross-check silently did not exist.
