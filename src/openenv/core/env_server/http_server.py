@@ -43,6 +43,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastmcp.client.client import CallToolResult
 from pydantic import ValidationError
 
 from ._utils import overrides_method
@@ -1482,9 +1483,10 @@ class HTTPEnvServer:
                         )
 
                     obs: Observation | None = None
-                    if isinstance(_env, MCPEnvironment) and overrides_method(
-                        _env.step_async, MCPEnvironment.step_async
-                    ):
+                    uses_step_lifecycle = isinstance(
+                        _env, MCPEnvironment
+                    ) and overrides_method(_env.step_async, MCPEnvironment.step_async)
+                    if uses_step_lifecycle:
                         obs = await call_mcp_style_step(
                             CallToolAction(tool_name=tool_name, arguments=arguments)
                         )
@@ -1515,8 +1517,27 @@ class HTTPEnvServer:
                                 obs.error.message,
                                 request_id=request_id,
                             )
+                        result = obs.result
+                        if (
+                            uses_step_lifecycle
+                            and isinstance(result, CallToolResult)
+                            and not result.is_error
+                        ):
+                            if result.data is not None:
+                                result = result.data
+                            elif result.structured_content is not None:
+                                structured_content = result.structured_content
+                                fastmcp_meta = (result.meta or {}).get("fastmcp")
+                                if (
+                                    isinstance(fastmcp_meta, dict)
+                                    and fastmcp_meta.get("wrap_result") is True
+                                ):
+                                    structured_content = structured_content.get(
+                                        "result"
+                                    )
+                                result = structured_content
                         return JsonRpcResponse.success(
-                            result=_make_json_serializable(obs.result),
+                            result=_make_json_serializable(result),
                             request_id=request_id,
                         )
 

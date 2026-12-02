@@ -6,7 +6,10 @@ from typing import Any, Callable
 
 from fastapi.testclient import TestClient
 from fastmcp import FastMCP
+from fastmcp.client.client import CallToolResult
+from mcp.types import TextContent
 from openenv.core.env_server.http_server import create_app
+from openenv.core.env_server.interfaces import Environment
 from openenv.core.env_server.mcp_environment import MCPEnvironment
 from openenv.core.env_server.mcp_types import CallToolAction, CallToolObservation
 from openenv.core.env_server.types import Action, Observation, State
@@ -50,6 +53,18 @@ class LifecycleMCPEnvironment(MCPEnvironment):
         @server.tool
         def fail() -> None:
             raise RuntimeError("tool failed")
+
+        @server.tool
+        def return_string() -> str:
+            return "tool result"
+
+        @server.tool
+        def return_dict() -> dict[str, object]:
+            return {"value": 7, "nested": {"ok": True}}
+
+        @server.tool
+        def return_none() -> None:
+            return None
 
         super().__init__(server)
 
@@ -127,7 +142,40 @@ class SyncOnlyMCPEnvironment(DirectMCPEnvironment):
         return super().step(action, **kwargs)
 
 
-def make_app(factory: Callable[[], MCPEnvironment]):
+class DirectToolEnvironment(Environment):
+    """Environment exposing a FastMCP server without an async step override."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._state = State(episode_id="direct-tool", step_count=0)
+        server = FastMCP("direct-tool-test")
+
+        @server.tool
+        def return_string() -> str:
+            return "tool result"
+
+        @server.tool
+        def return_dict() -> dict[str, object]:
+            return {"value": 7, "nested": {"ok": True}}
+
+        @server.tool
+        def return_none() -> None:
+            return None
+
+        self.mcp_server = server
+
+    def reset(self, **_: Any) -> Observation:
+        return Observation()
+
+    def step(self, action: Action, **_: Any) -> Observation:
+        return Observation(metadata={"action": str(action)})
+
+    @property
+    def state(self) -> State:
+        return self._state
+
+
+def make_app(factory: Callable[[], Environment]):
     return create_app(
         env=factory,
         action_cls=CallToolAction,
@@ -359,6 +407,75 @@ def test_environment_without_step_override_keeps_direct_dispatch() -> None:
         assert "result" in response
         assert instances[-1].tool_calls == 1
         assert instances[-1].state.step_count == 0
+
+
+def test_step_lifecycle_keeps_direct_tool_result_shape() -> None:
+    clock = FakeClock()
+
+    def call_results(factory: Callable[[], Environment]) -> list[object]:
+        with TestClient(make_app(factory)) as client:
+            session_id = create_session(client)
+            return [
+                client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "method": "tools/call",
+                        "params": {"name": tool_name, "session_id": session_id},
+                        "id": request_id,
+                    },
+                ).json()["result"]
+                for request_id, tool_name in enumerate(
+                    ("return_string", "return_dict", "return_none"), start=2
+                )
+            ]
+
+    direct_results = call_results(DirectToolEnvironment)
+    lifecycle_results = call_results(lambda: LifecycleMCPEnvironment(clock))
+
+    assert (
+        lifecycle_results
+        == direct_results
+        == [
+            "tool result",
+            {"value": 7, "nested": {"ok": True}},
+            None,
+        ]
+    )
+
+
+def test_step_lifecycle_falls_back_to_wrapped_structured_content() -> None:
+    clock = FakeClock()
+
+    async def return_hydration_failure(
+        _tool_name: str, _arguments: dict
+    ) -> CallToolResult:
+        return CallToolResult(
+            content=[TextContent(type="text", text="tool result")],
+            structured_content={"result": "tool result"},
+            meta={"fastmcp": {"wrap_result": True}},
+            data=None,
+            is_error=False,
+        )
+
+    def factory() -> LifecycleMCPEnvironment:
+        env = LifecycleMCPEnvironment(clock)
+        env._async_call_tool = return_hydration_failure
+        return env
+
+    with TestClient(make_app(factory)) as client:
+        session_id = create_session(client)
+        response = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "method": "tools/call",
+                "params": {"name": "return_string", "session_id": session_id},
+                "id": 2,
+            },
+        ).json()
+
+    assert response["result"] == "tool result"
 
 
 def test_environment_with_only_sync_step_override_keeps_direct_dispatch() -> None:
