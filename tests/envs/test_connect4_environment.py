@@ -48,3 +48,14 @@ class TestResetSeed:
         env = Connect4Environment()
         asyncio.run(env.reset_async(seed=3, episode_id="async-1"))
         assert env.state.episode_id == "async-1"
+
+
+def test_winning_move_leaves_no_legal_actions():
+    env = Connect4Environment()
+    for col in [0, 1, 0, 1, 0, 1]:
+        obs = env.step(Connect4Action(column=col))
+        assert not obs.done and 0 in obs.legal_actions
+    obs = env.step(Connect4Action(column=0))
+    assert obs.done and obs.reward == 1.0
+    assert obs.legal_actions == []
+    assert env.reset().legal_actions == list(range(7))
