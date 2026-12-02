@@ -141,6 +141,35 @@ def atif_turn_lengths(atif: dict[str, Any]) -> list[int]:
     ]
 
 
+def _with_reasoning_tokens(
+    theirs: list[int], atif: dict[str, Any], ours: list[int]
+) -> list[int]:
+    """`theirs` with each step's `extra.reasoning_tokens` added, when only that lines up.
+
+    Some converters count only the visible answer as `completion_tokens` and log thinking apart:
+    Harbor's opencode trace puts it in `metrics.extra.reasoning_tokens`. The engine samples both, so
+    every call of a thinking model differs by its reasoning and the rollout fails as a mismatch. The
+    sums replace the counts only if they then equal the capture or are a subsequence of it, so a
+    disagreement that reasoning does not explain still fails.
+
+    Harbor's pi trace uses the same key for thinking already counted in `completion_tokens`. So
+    counts that already line up are kept as they are: the sums could fit a different set of
+    auxiliary calls and mask a real agent turn instead.
+    """
+    if theirs == ours or _subsequence_gap(theirs, ours) is not None:
+        return theirs
+    summed = [
+        n
+        + int(
+            ((s.get("metrics") or {}).get("extra") or {}).get("reasoning_tokens") or 0
+        )
+        for n, s in zip(theirs, agent_steps(atif))
+    ]
+    if summed == ours or _subsequence_gap(summed, ours) is not None:
+        return summed
+    return theirs
+
+
 def _subsequence_gap(needle: list[int], haystack: list[int]) -> list[int] | None:
     """Indices of `haystack` skipped when `needle` is matched as a subsequence, else None.
 
@@ -248,6 +277,54 @@ def _partial_usage_matches_by_call_id(turns, steps) -> bool:
             return False
         seen.update(ours)
     return True
+
+
+def _drop_steps_of_aux_calls(
+    document: dict[str, Any],
+    agent_roots: set[Any],
+    theirs: list[int],
+    ours_agent: list[int],
+    report: Report,
+) -> list[int]:
+    """Remove the ATIF steps that are calls the capture itself labelled auxiliary.
+
+    The opposite shape of `atif_aux_calls` below, where the harness leaves an auxiliary call out of its
+    trace. Codex logs its context compaction as an ordinary agent step, though the request carries no
+    tool manifest (codex-rs `compact.rs` builds it with `..Default::default()`), so the capture puts it
+    in a tool-less root of its own and labels that root auxiliary. ATIF then holds one call the agent
+    roots do not, every compacted rollout failed `turn_mismatch`, and training dropped it: 1,219 Codex
+    rollouts in one run, mostly long ones.
+
+    Matched in arrival order across ALL captured calls, by completion tokens as everywhere here. Only
+    when ATIF embeds in the full capture and the steps left over are exactly the agent calls are the
+    auxiliary ones dropped; otherwise ATIF is returned unchanged and the checks below judge it. A
+    partial fit is not enough: a step that fits an auxiliary call by coincidence would leave a real
+    agent call for the subsequence check below to mask. The dropped calls stay auxiliary, so nothing
+    gains the rollout's reward.
+    """
+    if theirs == ours_agent:
+        return theirs
+    roles = {seq["root_id"]: seq["role"] for seq in document.get("sequences") or []}
+    j, kept, dropped = 0, [], []
+    for turn in document.get("turns") or []:
+        if j < len(theirs) and turn["n_sampled"] == theirs[j]:
+            if turn["root_id"] in agent_roots:
+                kept.append(theirs[j])
+            elif roles.get(turn["root_id"]) == "auxiliary":
+                dropped.append(theirs[j])
+            else:
+                return theirs  # a discarded root: not this case
+            j += 1
+    if j != len(theirs) or kept != ours_agent:
+        return theirs
+    report.add(
+        WARN,
+        "atif_steps_aux_calls",
+        f"{len(dropped)} ATIF agent step(s) are calls the capture labelled auxiliary (a tool-less request, "
+        f"such as codex's context compaction). Compared without them; they stay out of training. "
+        f"Sizes: {dropped}.",
+    )
+    return kept
 
 
 def reconcile(document: dict[str, Any], atif: dict[str, Any] | None) -> Report:
@@ -378,7 +455,8 @@ def reconcile(document: dict[str, Any], atif: dict[str, Any] | None) -> Report:
     agent_roots = {r["root_id"] for r in agent_rows}
     turns = [t for t in document.get("turns", []) if t["root_id"] in agent_roots]
     ours_all = [t["n_sampled"] for t in turns]
-    theirs = atif_turn_lengths(atif)
+    theirs = _with_reasoning_tokens(atif_turn_lengths(atif), atif, ours_all)
+    theirs = _drop_steps_of_aux_calls(document, agent_roots, theirs, ours_all, report)
 
     if _partial_usage_matches_by_call_id(turns, agent_steps(atif)):
         report.add(

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 from typing import Any
 
 import httpx
@@ -31,24 +32,33 @@ from .models import HarborRolloutResult, HarborTaskRef
 _DEFAULT_MESSAGE_TIMEOUT_S = 1800.0
 
 
+def _default_message_timeout_s() -> float:
+    """`OPENENV_HARBOR_ROLLOUT_TIMEOUT_S` when set (the server's limit too), else 1800s."""
+    raw = os.environ.get("OPENENV_HARBOR_ROLLOUT_TIMEOUT_S", "").strip()
+    return float(raw) if raw else _DEFAULT_MESSAGE_TIMEOUT_S
+
+
 class HarborEnv(MCPToolClient):
     """Client for `harbor_env`.
 
     Args:
         base_url (`str`):
             Server root, e.g. `http://localhost:8000`.
-        message_timeout_s (`float`, *optional*, defaults to `1800.0`):
-            Websocket message timeout. Raised well above the base client's 60s because a single
-            rollout runs for minutes and the default would time out mid-call.
+        message_timeout_s (`float`, *optional*):
+            Websocket message timeout. Defaults to `OPENENV_HARBOR_ROLLOUT_TIMEOUT_S` when set, else
+            1800s: well above the base client's 60s because a single rollout runs for minutes and that
+            default would time out mid-call.
     """
 
     def __init__(
         self,
         base_url: str,
         *,
-        message_timeout_s: float = _DEFAULT_MESSAGE_TIMEOUT_S,
+        message_timeout_s: float | None = None,
         **kwargs: Any,
     ) -> None:
+        if message_timeout_s is None:
+            message_timeout_s = _default_message_timeout_s()
         super().__init__(
             base_url=base_url, message_timeout_s=message_timeout_s, **kwargs
         )
