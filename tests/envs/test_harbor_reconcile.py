@@ -488,9 +488,20 @@ def test_compaction_not_logged_by_the_harness_still_reconciles():
         [10, 20, 30, 8, 40, 50],  # a step matching no captured call
         [10, 21, 30, 7, 40, 50],  # an agent call that disagrees
         [10, 20, 30, 7, 40, 50, 60],  # a call the capture never saw
+        [10, 20, 7, 40, 50],  # an agent call ATIF does not log
     ],
 )
 def test_aux_step_allowance_cannot_hide_a_real_disagreement(steps):
     report = reconcile(compacted_document([10, 20, 30], 7, [40, 50]), trace(steps))
     assert not report.ok
     assert "turn_mismatch" in fatal_codes(report)
+
+
+def test_aux_step_allowance_keeps_counts_that_already_reconcile():
+    """The harness logs neither the compaction (20 tokens) nor the agent's last call. The compaction
+    fits ATIF's second step before the agent call of the same size does, so dropping it would leave
+    that agent call for the subsequence check to mask beside the real extra call."""
+    report = reconcile(compacted_document([10], 20, [20, 30, 5]), trace([10, 20, 30]))
+    assert report.ok
+    assert "atif_steps_aux_calls" not in codes(report)
+    assert report.aux_node_ids == ["n4"]

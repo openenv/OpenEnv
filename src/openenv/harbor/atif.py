@@ -296,9 +296,11 @@ def _drop_steps_of_aux_calls(
     rollouts in one run, mostly long ones.
 
     Matched in arrival order across ALL captured calls, by completion tokens as everywhere here. Only
-    when ATIF embeds in the full capture and every step left over lines up with an agent call are the
-    auxiliary ones dropped; otherwise ATIF is returned unchanged and the checks below judge it. The
-    dropped calls stay auxiliary, so nothing gains the rollout's reward.
+    when ATIF embeds in the full capture and the steps left over are exactly the agent calls are the
+    auxiliary ones dropped; otherwise ATIF is returned unchanged and the checks below judge it. A
+    partial fit is not enough: a step that fits an auxiliary call by coincidence would leave a real
+    agent call for the subsequence check below to mask. The dropped calls stay auxiliary, so nothing
+    gains the rollout's reward.
     """
     if theirs == ours_agent:
         return theirs
@@ -313,7 +315,7 @@ def _drop_steps_of_aux_calls(
             else:
                 return theirs  # a discarded root: not this case
             j += 1
-    if j != len(theirs) or not dropped:
+    if j != len(theirs) or kept != ours_agent:
         return theirs
     report.add(
         WARN,
