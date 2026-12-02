@@ -803,19 +803,27 @@ def resolve_registry_credentials(
     *,
     username: str | None = None,
     password: str | None = None,
+    registry_scoped: bool = True,
 ) -> tuple[str, str] | None:
-    """Resolve registry credentials from explicit args, env vars, or Docker config."""
+    """Resolve registry credentials from explicit args, env vars, or Docker config.
+
+    Explicit arguments and the registry-agnostic ``REGISTRY_*`` variables are only
+    used when ``registry_scoped`` is true, i.e. when ``registry`` is the push target.
+    """
+    if not registry_scoped:
+        username = password = None
     if username and password:
         return username, password
 
-    env_user = os.environ.get("OPENENV_REGISTRY_USERNAME") or os.environ.get(
-        "REGISTRY_USERNAME"
-    )
-    env_pass = os.environ.get("OPENENV_REGISTRY_PASSWORD") or os.environ.get(
-        "REGISTRY_PASSWORD"
-    )
-    if env_user and env_pass:
-        return env_user, env_pass
+    if registry_scoped:
+        env_user = os.environ.get("OPENENV_REGISTRY_USERNAME") or os.environ.get(
+            "REGISTRY_USERNAME"
+        )
+        env_pass = os.environ.get("OPENENV_REGISTRY_PASSWORD") or os.environ.get(
+            "REGISTRY_PASSWORD"
+        )
+        if env_user and env_pass:
+            return env_user, env_pass
 
     if registry == "ghcr.io":
         token = (
@@ -877,8 +885,10 @@ class OCIRegistryClient:
         username: str | None = None,
         password: str | None = None,
         anonymous: bool = False,
+        credential_registry: str | None = None,
         timeout: float = 60.0,
     ) -> None:
+        self._credential_registry = credential_registry
         self._owns_http = http is None
         self._http = http or httpx.Client(timeout=timeout, follow_redirects=False)
         self._username = None if anonymous else username
@@ -904,7 +914,10 @@ class OCIRegistryClient:
         if self._anonymous:
             return None
         return resolve_registry_credentials(
-            registry, username=self._username, password=self._password
+            registry,
+            username=self._username,
+            password=self._password,
+            registry_scoped=self._credential_registry in {None, registry},
         )
 
     def _send_with_redirects(
@@ -2227,7 +2240,9 @@ def build_harbor_images(
     own_reg = registry_client is None
     own_pub = public_client is None
     reg_client = registry_client or OCIRegistryClient(
-        username=registry_username, password=registry_password
+        username=registry_username,
+        password=registry_password,
+        credential_registry=parse_image_ref(effective_registry).registry,
     )
     pub_client = public_client or OCIRegistryClient(anonymous=True)
 

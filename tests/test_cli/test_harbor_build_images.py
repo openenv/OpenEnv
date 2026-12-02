@@ -27,6 +27,7 @@ from openenv.harbor.images import (
     OCIRegistryClient,
     parse_image_ref,
     parse_kaniko_digest,
+    resolve_registry_credentials,
     sanitize_tag,
     update_task_toml,
     verify_harbor_images,
@@ -1055,3 +1056,21 @@ def test_output_dir_overlap_rejected_and_verify_only_honors_task_filter(
             registry_client=pub,
         )
         assert res["total"] == 1 and res["ok"] == 1 and res["failed"] == 0
+
+
+def test_explicit_credentials_are_only_sent_to_the_push_registry(monkeypatch):
+    for var in ("GHCR_TOKEN", "CR_PAT", "GITHUB_TOKEN", "DOCKER_PASSWORD"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("DOCKER_CONFIG", "/nonexistent")
+    monkeypatch.setenv("REGISTRY_USERNAME", "env-user")
+    monkeypatch.setenv("REGISTRY_PASSWORD", "env-pass")
+
+    client = OCIRegistryClient(
+        username="user", password="secret", credential_registry="ghcr.io"
+    )
+    try:
+        assert client._credentials_for("ghcr.io") == ("user", "secret")
+        assert client._credentials_for("untrusted.example") is None
+    finally:
+        client.close()
+    assert resolve_registry_credentials("other.example", registry_scoped=False) is None
