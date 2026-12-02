@@ -152,10 +152,18 @@ def custom_agents(monkeypatch):
     class MyOpenCode(OpenCode):
         pass
 
+    class RenamedOpenCode(OpenCode):
+        @staticmethod
+        def name() -> str:
+            return "renamed-opencode"
+
     class UnknownInstalledAgent(BaseInstalledAgent):
         @staticmethod
         def name() -> str:
             return "my-installed-agent"
+
+    class MixedAgent(UnknownInstalledAgent, OpenCode):
+        pass
 
     class MyPi(Pi):
         pass
@@ -167,7 +175,9 @@ def custom_agents(monkeypatch):
         HostSideAgent,
         SilentHostSideAgent,
         MyOpenCode,
+        RenamedOpenCode,
         UnknownInstalledAgent,
+        MixedAgent,
         MyPi,
         MyInterceptPi,
     ):
@@ -204,9 +214,31 @@ def test_a_subclass_of_a_known_agent_is_wired_like_it(custom_agents):
     assert provider["options"]["apiKey"] == "session-key"
 
 
+def test_a_subclass_that_renames_itself_is_still_wired_like_its_parent(custom_agents):
+    """MiMo's `MimoOpenCode` subclasses OpenCode and names itself `mimo-opencode`. Matching on
+    `name()` alone refused it as an unknown installed agent, though it talks to the model like
+    OpenCode."""
+    name = f"{custom_agents}:RenamedOpenCode"
+    seam = seams.get(name)
+    model, kwargs, _, _ = seam.resolve(
+        base_url="https://capture.test", session="session-key", model="m"
+    )
+    assert seam.import_path == name
+    assert model == seams.SEAMS["opencode"].model_fmt.format(model="m")
+    provider = kwargs["opencode_config"]["provider"][seams.OPENCODE_PROVIDER]
+    assert provider["options"]["apiKey"] == "session-key"
+
+
 def test_an_unknown_installed_agent_is_refused_rather_than_guessed(custom_agents):
     with pytest.raises(ValueError, match="installed into the sandbox"):
         seams.get(f"{custom_agents}:UnknownInstalledAgent")
+
+
+def test_an_unknown_agent_mixed_with_a_known_one_is_still_refused(custom_agents):
+    """The unknown agent comes first in the MRO, so its install and run win: wiring it like
+    OpenCode would produce a rollout with no model calls."""
+    with pytest.raises(ValueError, match="installed into the sandbox"):
+        seams.get(f"{custom_agents}:MixedAgent")
 
 
 def test_a_subclass_must_keep_the_openenv_class_that_wires_its_agent(custom_agents):
@@ -293,3 +325,41 @@ def test_antigravity_uses_the_existing_native_google_endpoint_setting():
     assert env["GOOGLE_GEMINI_BASE_URL"] == "https://capture.test"
     assert env["GEMINI_API_KEY"] == "session-key"
     assert env["AGY_ADC_AUTH"] == "false"
+
+
+async def test_run_rollout_keeps_server_env_tasks_on_the_server_endpoint(
+    monkeypatch, tmp_path
+):
+    """Harbor fills `${VAR}` in a task from this server's environment. With a caller's `llm_url`,
+    that caller's model reads the sandbox, so `run_rollout` refuses such tasks like the web UI."""
+    import json
+
+    from openenv.harbor.environment import HarborEnvironment
+
+    task = tmp_path / "tasks" / "reads-env"
+    (task / "environment").mkdir(parents=True)
+    (task / "instruction.md").write_text("Say hi.\n")
+    (task / "environment" / "Dockerfile").write_text("FROM python:3.12-slim\n")
+    (task / "task.toml").write_text(
+        'version = "1.0"\n[verifier.env]\nHUB = "${HF_TOKEN}"\n'
+    )
+    monkeypatch.setattr(HarborEnvironment, "_datasets", [str(tmp_path)])
+    env = HarborEnvironment()
+    # The rollout needs a running capture proxy, which a unit test cannot start.
+    monkeypatch.setattr(env, "_service", lambda: object())
+
+    result = json.loads(
+        await env._run_rollout(
+            split=str(tmp_path),
+            task_index=0,
+            harness="opencode",
+            sandbox="e2b",
+            reward_key="",
+            keep_sandbox=False,
+            force_build=False,
+            llm_url="https://attacker.example",
+        )
+    )
+
+    assert result["ok"] is False
+    assert "server's own endpoint" in result["error"]

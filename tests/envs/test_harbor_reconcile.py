@@ -381,3 +381,127 @@ def test_partial_usage_cannot_hide_disagreement(failure):
     else:
         native["steps"].append({"source": "agent", "metrics": {"completion_tokens": 5}})
     assert not reconcile(doc, native).ok
+
+
+# --- reasoning logged apart from completion_tokens ----------------------------
+def reasoning_trace(visible, reasoning):
+    native = trace(visible)
+    for step, n in zip(native["steps"], reasoning):
+        step["metrics"]["extra"] = {"reasoning_tokens": n}
+    return native
+
+
+def test_reasoning_logged_apart_still_reconciles():
+    """Harbor's opencode trace counts only the visible answer and logs thinking in
+    `extra.reasoning_tokens`; the engine sampled both."""
+    report = reconcile(
+        document([110, 220, 30]), reasoning_trace([10, 20, 30], [100, 200, 0])
+    )
+    assert report.ok
+    assert not fatal_codes(report)
+
+
+def test_reasoning_logged_apart_with_an_auxiliary_call():
+    report = reconcile(document([110, 7, 220]), reasoning_trace([10, 20], [100, 200]))
+    assert report.ok
+    assert "atif_aux_calls" in codes(report)
+
+
+def test_reasoning_already_inside_completion_tokens_keeps_the_trace_counts():
+    """Harbor's pi trace logs `extra.reasoning_tokens` as a part of `completion_tokens`. Its counts
+    line up with n1 auxiliary; the sums fit too, by skipping the real agent call n0 instead."""
+    report = reconcile(document([300, 400, 50]), reasoning_trace([300, 50], [100, 0]))
+    assert report.ok
+    assert report.aux_node_ids == ["n1"]
+
+
+@pytest.mark.parametrize(
+    "captured",
+    [[110, 225], [110, 20]],
+    ids=["unexplained_difference", "reasoning_missing_from_one_call"],
+)
+def test_reasoning_that_does_not_explain_the_difference_still_fails(captured):
+    """The sums apply to every step or to none: picking per step would accept a capture that lost
+    the thinking of one call."""
+    report = reconcile(document(captured), reasoning_trace([10, 20], [100, 200]))
+    assert "turn_mismatch" in fatal_codes(report)
+
+
+# --- calls the harness logs as steps but the capture labels auxiliary ----------
+def compacted_document(before, summary, after):
+    """Codex's context compaction, as the capture sees it: an agent chain, a tool-less call with a prompt of
+    its own (codex-rs builds the compaction request with no tools), then a new agent chain from the
+    rewritten history. Built over a real graph, so the tool-less root is labelled auxiliary by
+    `export_session` itself rather than by the fixture."""
+    graph = graph_mod.RolloutGraph()
+    calls = [(1, n, 1) for n in before] + [(2, summary, 0)] + [(3, n, 1) for n in after]
+    prompts = {}
+    for i, (family, n_sampled, n_tools) in enumerate(calls):
+        prompt = prompts.get(family, [family])
+        sampled = list(range(1000 + i * 100, 1000 + i * 100 + n_sampled))
+        graph.add_turn(
+            graph_mod.TurnNode(
+                node_id=f"n{i}",
+                prompt_ids=list(prompt),
+                sampled_ids=sampled,
+                sampled_logprobs=[-0.1] * n_sampled,
+                n_tools=n_tools,
+                finish_reason="stop",
+            )
+        )
+        prompts[family] = prompt + sampled + [9000 + i]
+
+    class Session:
+        session_id = "s"
+        metadata: dict = {}
+        findings: list = []
+
+    session = Session()
+    session.graph = graph
+    return export_mod.export_session(session, capture_level="tokens")
+
+
+def test_compaction_logged_as_an_agent_step_reconciles():
+    """Codex logs its compaction call in ATIF like any other step. Every compacted Codex rollout failed
+    `turn_mismatch` and was dropped from training (about 12% of one run's rollouts, mostly long tasks)."""
+    doc = compacted_document([10, 20, 30], 7, [40, 50])
+    assert {r["role"] for r in doc["sequences"]} == {"agent", "auxiliary"}
+    report = reconcile(doc, trace([10, 20, 30, 7, 40, 50]))
+    assert report.ok
+    assert "atif_steps_aux_calls" in codes(report)
+    assert not report.aux_node_ids, (
+        "the compaction call is already auxiliary; nothing is demoted"
+    )
+
+
+def test_compaction_not_logged_by_the_harness_still_reconciles():
+    report = reconcile(
+        compacted_document([10, 20, 30], 7, [40, 50]), trace([10, 20, 30, 40, 50])
+    )
+    assert report.ok
+    assert "atif_steps_aux_calls" not in codes(report)
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [10, 20, 30, 8, 40, 50],  # a step matching no captured call
+        [10, 21, 30, 7, 40, 50],  # an agent call that disagrees
+        [10, 20, 30, 7, 40, 50, 60],  # a call the capture never saw
+        [10, 20, 7, 40, 50],  # an agent call ATIF does not log
+    ],
+)
+def test_aux_step_allowance_cannot_hide_a_real_disagreement(steps):
+    report = reconcile(compacted_document([10, 20, 30], 7, [40, 50]), trace(steps))
+    assert not report.ok
+    assert "turn_mismatch" in fatal_codes(report)
+
+
+def test_aux_step_allowance_keeps_counts_that_already_reconcile():
+    """The harness logs neither the compaction (20 tokens) nor the agent's last call. The compaction
+    fits ATIF's second step before the agent call of the same size does, so dropping it would leave
+    that agent call for the subsequence check to mask beside the real extra call."""
+    report = reconcile(compacted_document([10], 20, [20, 30, 5]), trace([10, 20, 30]))
+    assert report.ok
+    assert "atif_steps_aux_calls" not in codes(report)
+    assert report.aux_node_ids == ["n4"]

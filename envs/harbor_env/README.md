@@ -27,7 +27,7 @@ The usual cost of supporting several is one integration per agent. Here it is on
 
 | | |
 |---|---|
-| **16 harnesses** | validated end to end, across 4 wire dialects |
+| **15 harnesses** | validated end to end, across 4 wire dialects |
 | **23 sandbox backends** | from Harbor, 4 with credential checks wired in |
 | **any Harbor dataset** | HF repo, local directory, or Harbor registry name |
 
@@ -160,6 +160,11 @@ Responses, Anthropic Messages and Google `generateContent` are all translated to
 shape and replayed in the dialect the agent expects, streaming included. That is what makes codex,
 claude-code and gemini-cli work rather than only the chat-completions agents.
 
+A Responses request's `reasoning` object turns the engine's thinking mode on (`enable_thinking`),
+unless it says `effort: "none"` or `enabled: false`. Some agents send one whatever they are configured
+with; set `OPENENV_CAPTURE_RESPONSES_THINKING=off` (or `on`) where the proxy runs to decide for every
+Responses request instead.
+
 **The API key is the session id.** One proxy serves many concurrent rollouts with no port each, and
 a caller without a registered session is rejected, so the proxy is safe to expose to a sandbox.
 
@@ -274,9 +279,11 @@ consecutive calls from different replicas; comparing values directly misread one
 
 ## Training with TRL
 
-TRL trains a policy on these rollouts with `AsyncGRPOTrainer` (`trl.experimental`, TRL 1.15 or
-later): you pass a `HarborSessionFactory` (a `functools.partial` with the server URL), and a
-`HarnessRolloutWorker` calls it with its sampling policy, opens one session per rollout and trains on each session's validated `TrainingTrace`.
+TRL trains a policy on these rollouts with `HarnessAsyncGRPOTrainer`
+(`trl.experimental.async_grpo.openenv_harness`, TRL 1.18 or later), an `AsyncGRPOTrainer` whose
+rollouts are harness sessions: you pass a
+`HarborSessionFactory` (a `functools.partial` with the server URL), and the trainer calls it with its
+sampling policy, opens one session per rollout and trains on each session's validated `TrainingTrace`.
 
 - [`examples/async_grpo_harbor`](https://github.com/huggingface/trl/tree/main/examples/async_grpo_harbor):
   a complete training script, with local setup and a Hugging Face Jobs launcher.
@@ -550,7 +557,7 @@ send. Use it only to park a deployment.
 
 ## Supported harnesses
 
-16 of the 30 known agents are validated end to end. "Validated" means a real rollout produced token
+15 of the 32 known agents are validated end to end. "Validated" means a real rollout produced token
 ids and logprobs, and where the agent emits a trajectory, its own record agreed with the capture.
 
 | harness | dialect | runs |
@@ -562,7 +569,6 @@ ids and logprobs, and where the agent emits a trajectory, its own record agreed 
 | `mini-swe-agent` | chat-completions | in sandbox |
 | `openhands-sdk` | chat-completions | in sandbox |
 | `openclaw` | chat-completions | in sandbox |
-| `hermes` | chat-completions | in sandbox |
 | `kimi-cli` | chat-completions | in sandbox |
 | `pi` | chat-completions | in sandbox |
 | `vibe` | chat-completions | in sandbox |
@@ -577,7 +583,7 @@ Supporting four dialects rather than chat-completions alone is what makes the la
 `terminus-2` and host-side agents of your own run in the server process rather than inside the
 sandbox, so they are handed the proxy's localhost URL and need no public one.
 
-The other 14 known agents have a seam but are untested; run `openenv harbor info --verbose` to list
+The other 17 known agents have a seam but are untested; run `openenv harbor info --verbose` to list
 them.
 
 ### Your own agent
@@ -642,6 +648,19 @@ Two different things share the word "sandbox", and mixing them up is a common ea
 A backend counts as usable only if its class imports **and** Harbor's own preflight passes.
 Credentials alone are not enough: a provider with valid keys but no SDK installed would otherwise
 report available and fail at rollout time.
+
+Set `OPENENV_HARBOR_MAX_SANDBOX_STARTS` to cap how many sandboxes may be starting at once when a
+backend throttles creation. It does not limit how many rollouts run (`MAX_CONCURRENT_ENVS` does).
+On SIGINT or SIGTERM the process stops the sandboxes it started before exiting.
+
+For blocking sandbox SDK calls, the MCP server allows four worker threads per admitted rollout
+(`4 × MAX_CONCURRENT_ENVS`). Set `OPENENV_SANDBOX_THREADS` to override that count. Python's
+default executor size is the minimum in either case.
+
+A `run_rollout` call is limited to 1800 seconds, counted over sandbox setup, the agent and the
+verifier. Set `OPENENV_HARBOR_ROLLOUT_TIMEOUT_S`, for the server and the client alike, when agent
+timeouts approach that (an hour on Terminal-Bench 2.1, three on DeepSWE); otherwise those rollouts
+end with a timeout and no result.
 
 ### Rewards
 
