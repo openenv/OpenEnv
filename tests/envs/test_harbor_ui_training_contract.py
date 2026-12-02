@@ -1847,7 +1847,13 @@ def test_a_repository_copied_into_the_image_does_not_count_as_compose(
         "      - run: poetry publish\n        env:\n          TOKEN: ${{ secrets.pypi_token }}\n"
     )
     (src / ".travis.yml").write_text(
-        "language: go\nbefore_install:\n  - git config github.token ${GH_TOKEN}\n"
+        "language: go\nservices:\n  - docker\nbefore_install:\n  - git config github.token ${GH_TOKEN}\n"
+    )
+    (src / ".gitlab-ci.yml").write_text(
+        "include:\n  - local: .gitlab/ci.yml\nstages:\n  - test\nvariables:\n  K: $CI_JOB_TOKEN\n"
+    )
+    (src / "schema.yml").write_text(
+        'version: 2\nmodels:\n  - name: orders\n    description: "$DOC_VAR"\n'
     )
     (src / ".github" / "release-drafter.yml").write_text(
         'name-template: "v$NEXT_PATCH_VERSION"\n'
@@ -1855,6 +1861,9 @@ def test_a_repository_copied_into_the_image_does_not_count_as_compose(
     (src / "chart.yaml").write_text(
         "a: {{ .Values.x }\n"
     )  # a template that does not parse
+    (src / "pnpm-lock.yaml").write_text(
+        "lockfileVersion: '9.0'\n# $LOCK_VAR\n" + "a: 1\n" * 250_000
+    )  # > _MAX_COMPOSE_BYTES
     assert not ui_data.reads_environment("org/x", 0)
 
     # deeper down, a file with a compose file's shape is still checked
@@ -1862,9 +1871,13 @@ def test_a_repository_copied_into_the_image_does_not_count_as_compose(
     assert ui_data.reads_environment("org/x", 0)
     (src / "compose.yml").unlink()
 
-    # at the top of environment/, every YAML file is checked whatever its shape
+    # at the top of environment/, every YAML file is checked whatever its shape or size
     top = task / "environment" / "docker-compose.yaml"
     top.write_text("x-note: ${HF_TOKEN}\n")
     assert ui_data.reads_environment("org/x", 0)
     top.write_text("services: [\n")  # unparseable at the top: not vouched for
+    assert ui_data.reads_environment("org/x", 0)
+    top.write_text("include:\n  - source/pnpm-lock.yaml\n")  # include flagged at top
+    assert ui_data.reads_environment("org/x", 0)
+    top.write_text("a: 1\n" * 250_000)  # oversized at the top: not vouched for
     assert ui_data.reads_environment("org/x", 0)

@@ -473,9 +473,10 @@ def reads_environment(spec: str, index: int) -> bool:
     settings (the local driver binds any path), or the host's SSH agent during a build.
 
     Both formats are checked as parsed, since that is what Harbor and Compose act on: an escape such
-    as `"\\u0024{HF_TOKEN}"` has no `${` on disk. A file that doesn't parse can't be vouched for and
-    counts as reading. The text patterns stay as a second net. Every YAML file under `environment/`
-    is checked, since one compose file can include another.
+    as `"\\u0024{HF_TOKEN}"` has no `${` on disk. The text patterns stay as a second net. Every YAML
+    file at the top of `environment/` is checked, and one too large or unparseable counts as reading
+    (`include`, `extends` and `env_file` are flagged right there); deeper down is mostly the image's
+    build context, so only parseable compose-shaped YAML files are checked as a second net.
     """
     import yaml
 
@@ -500,12 +501,11 @@ def reads_environment(spec: str, index: int) -> bool:
             return True
         if path.suffix not in (".yml", ".yaml") or not path.is_file():
             continue
-        # Compose reads the files at the top of `environment/` and whatever they include, so those are
-        # checked whatever they hold. Deeper down, `environment/` is mostly the image's build context:
-        # a repository copied in by the Dockerfile brings its CI configs (`.github/workflows`,
-        # `.travis.yml`, release-drafter), full of `${{ secrets.X }}` and `$VAR` that neither Harbor
-        # nor Compose ever expands. Those count only when they have a compose file's shape; one that
-        # does not parse cannot be used by Compose either (an `include` of it is flagged above).
+        # Harbor passes only compose files at the top of `environment/`, and any `include`, `extends`
+        # or `env_file` in them is flagged below. Deeper down is mostly the image's build context: a
+        # vendored repository brings CI configs (`.github/workflows`, `.travis.yml`, `.gitlab-ci.yml`,
+        # release-drafter), lockfiles and templates full of `${{ secrets.X }}` and `$VAR` that neither
+        # Harbor nor Compose ever expands. Those count only when they parse with a compose file's shape.
         top = path.parent == env_dir
         try:
             if path.stat().st_size > _MAX_COMPOSE_BYTES:
@@ -519,7 +519,18 @@ def reads_environment(spec: str, index: int) -> bool:
                 return True
             continue
         if not top and not any(
-            isinstance(doc, dict) and _COMPOSE_TOP_KEYS & set(doc) for doc in docs
+            isinstance(doc, dict)
+            and any(isinstance(doc.get(k), t) for k, t in _COMPOSE_TOP_KEYS.items())
+            and all(
+                isinstance(k, str)
+                and (
+                    k in _COMPOSE_TOP_KEYS
+                    or k in ("version", "name")
+                    or k.startswith("x-")
+                )
+                for k in doc
+            )
+            for doc in docs
         ):
             continue
         if any(p.search(text) for p in _COMPOSE_READS):
@@ -541,15 +552,16 @@ _COMPOSE_READS = (
     re.compile(r"^\s*-\s*[\"']?(/|~|\.\.)[^:\n]*:", re.M),
     re.compile(r"^\s*source\s*:\s*[\"']?(/|~|\.\.)", re.M),
 )
-# Top-level keys only a compose file has (`version` and `name` are shared with CI configs, so they don't count)
-_COMPOSE_TOP_KEYS = {
-    "services",
-    "networks",
-    "volumes",
-    "configs",
-    "secrets",
-    "include",
-    "models",
+# Top-level sections a compose file declares and the YAML type Compose requires for each (`version`
+# and `name` are shared with CI configs, and `.travis.yml` / dbt use `services:` / `models:` as lists).
+_COMPOSE_TOP_KEYS: dict[str, type] = {
+    "services": dict,
+    "networks": dict,
+    "volumes": dict,
+    "configs": dict,
+    "secrets": dict,
+    "models": dict,
+    "include": list,
 }
 _MAX_COMPOSE_BYTES = (
     1_000_000  # compose files are small; a huge one is not worth parsing
