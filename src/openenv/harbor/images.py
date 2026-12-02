@@ -471,8 +471,9 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
                 reasons.append(f"contains {op}")
             continue
 
+        variables = {**args, **env}
         if op == "WORKDIR":
-            raw_wd = _expand_args(shlex.split(rest)[0], args) if rest else "/"
+            raw_wd = _expand_args(shlex.split(rest)[0], variables) if rest else "/"
             if "$" in raw_wd:
                 is_copy_only = False
                 reasons.append("unresolved variable in WORKDIR")
@@ -480,13 +481,13 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
             explicit_workdir = workdir
         elif op == "ENV":
             try:
-                env.update(_parse_kv_pairs(rest, args))
+                env.update(_parse_kv_pairs(rest, variables))
             except ValueError:
                 is_copy_only = False
                 reasons.append("complex ENV")
         elif op == "LABEL":
             try:
-                labels.update(_parse_kv_pairs(rest, args))
+                labels.update(_parse_kv_pairs(rest, variables))
             except ValueError:
                 is_copy_only = False
                 reasons.append("complex LABEL")
@@ -530,9 +531,9 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
                     ) from exc
                 if not isinstance(items, list) or len(items) < 2:
                     raise HarborImageError(f"Malformed COPY instruction: {line!r}")
-                items = [_expand_args(str(item), args) for item in items]
+                items = [_expand_args(str(item), variables) for item in items]
             else:
-                items = [_expand_args(tok, args) for tok in shlex.split(copy_rest)]
+                items = [_expand_args(tok, variables) for tok in shlex.split(copy_rest)]
                 if len(items) < 2:
                     raise HarborImageError(f"Malformed COPY instruction: {line!r}")
 
@@ -987,19 +988,17 @@ class OCIRegistryClient:
             else f"{self._base_url(registry)}{path_or_url}"
         )
         req_headers = dict(headers or {})
-        if urlsplit(url).netloc != registry:
-            return self._send_with_redirects(
-                method, url, headers=req_headers, content=content, params=params
-            )
         token_cache_key = (registry, scope_key)
-        cached = self._tokens.get(token_cache_key)
-        if cached:
-            req_headers["Authorization"] = cached
+        is_registry_url = urlsplit(url).netloc.lower() == registry.lower()
+        if is_registry_url:
+            cached = self._tokens.get(token_cache_key)
+            if cached:
+                req_headers["Authorization"] = cached
 
         resp = self._send_with_redirects(
             method, url, headers=req_headers, content=content, params=params
         )
-        if resp.status_code != 401:
+        if resp.status_code != 401 or not is_registry_url:
             return resp
 
         challenge = resp.headers.get("WWW-Authenticate", "")
@@ -2282,28 +2281,24 @@ def build_harbor_images(
         action, env_hash = key
         rep = members[0]
 
-        cached = next(
-            (
-                prior_receipts[m.task_id]
-                for m in members
-                if isinstance(prior_receipts.get(m.task_id), dict)
-                and prior_receipts[m.task_id].get("env_hash") == env_hash
-            ),
-            None,
-        )
-        if (
-            not no_push
-            and isinstance(cached, dict)
-            and cached.get("status") == "resolved"
-            and cached.get("env_hash") == env_hash
-            and cached.get("image")
-            and (
-                action in {"keep_pinned", "verify_shared"}
-                or cached["image"].startswith(
-                    parse_image_ref(effective_registry).canonical_repo + "@"
+        # Any member receipt represents the shared environment for this group.
+        cached = None
+        expected_repo = parse_image_ref(effective_registry).canonical_repo + "@"
+        for member in members:
+            candidate = prior_receipts.get(member.task_id)
+            if (
+                isinstance(candidate, dict)
+                and candidate.get("status") == "resolved"
+                and candidate.get("env_hash") == env_hash
+                and candidate.get("image")
+                and (
+                    action in {"keep_pinned", "verify_shared"}
+                    or candidate["image"].startswith(expected_repo)
                 )
-            )
-        ):
+            ):
+                cached = candidate
+                break
+        if not no_push and cached is not None:
             if progress:
                 progress(
                     f"reuse   {rep.task_id} ({len(members)} task(s)) -> {cached['image']}"

@@ -359,6 +359,19 @@ def test_classify_dockerfile_copy_only_vs_run():
     assert len(copy_only.copy_ops) == 1
     assert copy_only.copy_ops[0].sources == ("source/",)
 
+    env_paths = classify_dockerfile(
+        """
+        FROM python:3.12-slim
+        ENV APP=/app SOURCE=source
+        WORKDIR $APP
+        COPY $SOURCE/ ${APP}/
+        """
+    )
+    assert env_paths.is_copy_only is True
+    assert env_paths.workdir == "/app"
+    assert env_paths.copy_ops[0].sources == ("source/",)
+    assert env_paths.copy_ops[0].destination == "/app/"
+
     with_run = classify_dockerfile(
         """
         FROM python:3.12-slim
@@ -770,22 +783,27 @@ def test_build_harbor_images_deduplicates_routes_and_resumes(tmp_path: Path):
         assert resumed["resolved"] == 2
         assert run_calls == []
 
-        # A receipt for any member of a deduplicated group is enough to resume it.
-        (per_task_dir / "go-a.json").unlink()
-        progress: list[str] = []
+        # A receipt from any member resumes the full deduplicated group.
+        sibling_receipts = tmp_path / "sibling-receipts"
         build_harbor_images(
             tmp_path / "src",
             registry="ghcr.io/harness-hub/corpus",
-            builder="kaniko",
-            per_task_receipts_dir=per_task_dir,
-            task_ids=["go-a", "go-b"],
-            run_builder=StubRunBuilder(),
+            task_ids=["go-b"],
+            per_task_receipts_dir=sibling_receipts,
             registry_client=reg,
             public_client=pub,
-            progress=progress.append,
         )
-        assert any(line.startswith("reuse") for line in progress)
-        assert not any(line.startswith("append") for line in progress)
+        messages: list[str] = []
+        build_harbor_images(
+            tmp_path / "src",
+            registry="ghcr.io/harness-hub/corpus",
+            task_ids=["go-a", "go-b"],
+            per_task_receipts_dir=sibling_receipts,
+            registry_client=reg,
+            public_client=pub,
+            progress=messages.append,
+        )
+        assert any(message.startswith("reuse   go-a") for message in messages)
 
 
 def test_environment_hash_ignores_files_the_dockerfile_never_copies(tmp_path: Path):
@@ -1094,23 +1112,45 @@ def test_explicit_credentials_are_only_sent_to_the_push_registry(monkeypatch):
     assert resolve_registry_credentials("other.example", registry_scoped=False) is None
 
 
+def test_blob_upload_does_not_send_registry_auth_to_cross_host_location():
+    seen_upload_auth: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "registry.example":
+            if request.method == "HEAD":
+                return httpx.Response(404)
+            assert request.headers.get("Authorization") == "Bearer push-secret"
+            return httpx.Response(
+                202,
+                headers={"Location": "https://storage.example/upload?signature=valid"},
+            )
+        seen_upload_auth.append(request.headers.get("Authorization"))
+        return httpx.Response(201)
+
+    client = OCIRegistryClient(
+        http=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    client._tokens[("registry.example", "push:org/repo")] = "Bearer push-secret"
+    try:
+        data = b"layer"
+        client._upload_blob(
+            parse_image_ref("registry.example/org/repo:v1"), _sha(data), data
+        )
+    finally:
+        client.close()
+
+    assert seen_upload_auth == [None]
+
+
 def test_unresolved_variables_and_dockerignore_disable_oci_append(tmp_path: Path):
-    assert (
-        classify_dockerfile(
-            "FROM base\nENV APP=/app\nWORKDIR $APP\nCOPY a.txt .\n"
-        ).is_copy_only
-        is False
+    resolved = classify_dockerfile(
+        "FROM base\nENV APP=/app\nWORKDIR $APP\nCOPY a.txt $APP/\n"
     )
-    assert (
-        classify_dockerfile("FROM base\nENV APP=/app\nCOPY a.txt $APP/\n").is_copy_only
-        is False
-    )
-    assert (
-        classify_dockerfile(
-            "FROM base\nARG APP=/app\nWORKDIR $APP\nCOPY a.txt .\n"
-        ).is_copy_only
-        is True
-    )
+    assert resolved.is_copy_only
+    assert resolved.workdir == "/app"
+    assert resolved.copy_ops[0].destination == "/app/"
+    assert not classify_dockerfile("FROM base\nWORKDIR $MISSING\n").is_copy_only
+    assert not classify_dockerfile("FROM base\nCOPY a.txt $MISSING/\n").is_copy_only
 
     dockerfile = "FROM ghcr.io/harness-hub/base:v1\nCOPY a.txt /a.txt\n"
     _write_task(tmp_path, "plain", dockerfile=dockerfile, env_files={"a.txt": "a"})
@@ -1122,26 +1162,3 @@ def test_unresolved_variables_and_dockerignore_disable_oci_append(tmp_path: Path
     )
     actions = {p.task_id: p.action for p in plan_harbor_images(tmp_path, registry=None)}
     assert actions == {"plain": "oci_append", "ignored": "build"}
-
-
-def test_registry_auth_is_not_sent_to_other_hosts():
-    seen: list[tuple[str, str | None]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append((request.url.host, request.headers.get("Authorization")))
-        return httpx.Response(201)
-
-    client = OCIRegistryClient(
-        http=httpx.Client(transport=httpx.MockTransport(handler)),
-        username="user",
-        password="secret",
-    )
-    client._tokens[("ghcr.io", "push:org/repo")] = "Bearer cached"
-    for url in (
-        "https://ghcr.io/v2/org/repo/blobs/uploads/x",
-        "https://storage.example/x",
-    ):
-        client._request(
-            "PUT", "ghcr.io", url, scope_key="push:org/repo", content=b"data"
-        )
-    assert seen == [("ghcr.io", "Bearer cached"), ("storage.example", None)]
