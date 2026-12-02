@@ -383,7 +383,7 @@ What the UI guarantees whatever the settings:
 
 ## CLI reference
 
-Four commands. Every flag below is the complete set, with its type and default.
+Five commands. Every flag below is the complete set, with its type and default.
 `openenv harbor <command> --help` prints the same thing.
 
 Exit codes:
@@ -530,6 +530,60 @@ openenv harbor push --llm-url $LLM --dataset org/train,org/eval \
 `--private` is supported but rollouts will not work on a private Space: the capture proxy is served
 at `<space-url>/capture`, and a private Space requires an auth header the sandboxed agent does not
 send. Use it only to park a deployment.
+
+### `openenv harbor build-images`
+
+Turn Harbor task directories into tasks whose `task.toml` pins a public, digest-pinned
+`linux/amd64` image (`[environment].docker_image = "<repo>@sha256:<digest>"`), as required by
+prebuilt-image sandboxes such as HF Sandbox. It pushes to any OCI registry (GHCR, Docker Hub, a
+local `registry:2`) and does not need the `harbor` extra.
+
+`PATH` is a single task directory (with `task.toml`) or a dataset directory of tasks. Each task's
+`environment/` is audited first (symlinks, `COPY`/`ADD` of `tests/` or `solution/`, files that
+duplicate verifier or solution bytes, embedded tokens or private keys), then tasks with the same
+build context are deduplicated and routed:
+
+| `environment/Dockerfile` | what runs |
+|---|---|
+| none, existing `docker_image` | the image is verified and digest-pinned |
+| only `FROM`, `COPY`, `WORKDIR`, `ENV`, `LABEL`, `ARG`, `EXPOSE` | pure-Python OCI layer append, no Docker daemon |
+| has `RUN` or multiple stages | `--builder kaniko` (Kaniko on HF Jobs) or `--builder docker` (local `docker buildx`) |
+
+| flag | type | default | meaning |
+|---|---|---|---|
+| `--registry` | str | `""` | Target OCI repository, e.g. `ghcr.io/org/tasks`. Required unless nothing needs pushing |
+| `--builder` | str | `auto` | `auto`, `kaniko`, `docker` or `oci-append`. `auto` picks Kaniko when `--namespace` is set or Docker is missing |
+| `--plan` | flag | off | Audit, classify and deduplicate only; build and push nothing |
+| `--verify-only` | flag | off | Check that every `task.toml` points to a pullable `linux/amd64` image |
+| `--require-digest-pin` | flag | off | With `--verify-only`, fail on mutable tags |
+| `--output-dir` / `--in-place` | path / flag | none | Write pinned copies of the tasks to a new directory, or rewrite each `task.toml`. Mutually exclusive; without either, only receipts are written |
+| `--receipts` | path | none | JSON manifest of resolved digests, also used to resume |
+| `--per-task-receipts-dir` | path | none | One `<task_id>.json` receipt per task, written as each finishes |
+| `--task` | str | all | Only this task id. Repeatable |
+| `--extra-dockerfile` | path | none | Fragment appended to every task's Dockerfile |
+| `--tag-prefix` | str | `""` | Prefix for pushed tags |
+| `--concurrency` | int | `4` | Parallel builds, appends and registry checks |
+| `--namespace`, `--flavor`, `--timeout`, `--kaniko-image`, `--bucket`, `--cache-repo` | str | see `--help` | Kaniko on HF Jobs: namespace, hardware flavor, job timeout, Kaniko image, private bucket holding the temporary build context, optional layer-cache repository |
+| `--no-oci-append` | flag | off | Send `COPY`-only Dockerfiles through `--builder` too |
+| `--rebuild-pinned` | flag | off | Rebuild tasks that already pin a digest |
+| `--strip-dockerfile` | flag | off | Remove `environment/Dockerfile` from shared-image tasks |
+| `--assume-static-context` | flag | off | Hash only the files the Dockerfile copies. Use when base images have no `ONBUILD` triggers |
+| `--verify-public/--no-verify-public` | flag | on | Verify the pushed image pulls anonymously |
+| `--no-push` | flag | off | Build without pushing |
+| `--registry-user`, `--registry-password` | str | `""` | Push credentials. Prefer `GHCR_TOKEN`, `DOCKER_PASSWORD` or `REGISTRY_USERNAME`/`REGISTRY_PASSWORD`, or `~/.docker/config.json`. Explicit and `REGISTRY_*` credentials are only sent to the `--registry` host |
+| `--json` | flag | off | Machine-readable output |
+
+Kaniko builds authenticate to the Hub with your usual `HF_TOKEN` / `hf auth login`. The push
+credential is passed to the job as an HF Jobs secret and written to `/kaniko/.docker/config.json`
+inside it. Kaniko is not a sandbox: `RUN` steps can read that file, so only build Dockerfiles you
+trust, and use a push token scoped to the target repository.
+
+```bash
+openenv harbor build-images tasks/ --plan --registry ghcr.io/org/tasks
+openenv harbor build-images tasks/ --registry ghcr.io/org/tasks --builder kaniko \
+  --namespace org --output-dir tasks-pinned/ --receipts receipts.json
+openenv harbor build-images tasks-pinned/ --verify-only --require-digest-pin
+```
 
 ### Migration notes for the new UI
 
