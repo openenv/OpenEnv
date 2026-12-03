@@ -99,6 +99,12 @@ def profile_patch(
             "id": "tool-web",
             "config": {"search": False, "fetch": web_fetch, "searchTimeoutMs": 60000},
         },
+        # dsh compacts at min(0.8 x window, window - maxTokens - headroomTokens), headroom 65536 by default (sized
+        # for DeepSeek's 1M window). At 131072 / 32768 that is 32768 tokens while it keeps 0.16 x 98304 after a
+        # summary, so it compacted again on nearly every step (~72% of a TB 2.1 attempt). Headroom 0: compact only
+        # when the next full-length reply would no longer fit (98304 at 131072 / 32768; 32768 at 65536 / 32768,
+        # where the default leaves no budget and dsh compacts only after an overflow)
+        {"id": "compaction-basic", "config": {"headroomTokens": 0}},
     ]
 
 
