@@ -78,13 +78,17 @@ def test_profile_routes_the_model_to_the_proxy():
     assert by_id["tool-web"]["search"] is False
 
 
-def test_compaction_waits_for_the_window():
-    # dsh compacts at min(0.8 x window, window - maxTokens - headroomTokens); its default headroom (65536) put that at
-    # 32768 of a 131072 window, so it compacted on nearly every step. Headroom 0: only when a full reply no longer fits.
-    for window, max_tokens in ((131072, 32768), (65536, 32768)):
-        patch = dsh.profile_patch("m", "http://proxy", "high", window, max_tokens)
-        by_id = {entry["id"]: entry["config"] for entry in patch}
-        assert by_id["compaction-basic"] == {"headroomTokens": 0}
+@pytest.mark.parametrize(
+    "window,max_tokens,summary_limit",
+    [(65_536, 32_768, 32_768), (131_072, 32_768, 32_768), (1_048_576, 131_072, 65_536)],
+)
+def test_profile_removes_extra_compaction_headroom(window, max_tokens, summary_limit):
+    patch = dsh.profile_patch("m", "http://proxy", "high", window, max_tokens)
+    by_id = {entry["id"]: entry["config"] for entry in patch}
+    assert by_id["compaction-basic"] == {
+        "headroomTokens": 0,
+        "maxTokens": summary_limit,
+    }
 
 
 def test_effort_none_is_dsh_off():
