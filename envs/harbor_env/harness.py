@@ -361,7 +361,9 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
 
     Args:
         server_url (`str`):
-            Root of a running `harbor_env` server, e.g. `http://localhost:8000`.
+            Root of a running `harbor_env` server, e.g. `http://localhost:8000`. Several roots,
+            comma-separated, spread rollouts over several servers of the same dataset, one after
+            the other; task metadata comes from the first.
         split (`str`, *optional*):
             Which dataset the server should draw tasks from. Defaults to the server's first.
         llm_url (`str`, *optional*):
@@ -422,7 +424,11 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
         indices: list[int] | None = None,
         max_message_size_mb: float = 4096.0,
     ) -> None:
-        self.server_url = server_url.rstrip("/")
+        # A session is an HTTP MCP session plus a websocket attached to it by id, two connections that
+        # must reach the same server, so the spreading happens here, per client, not in a TCP balancer.
+        self.server_urls = [url.strip().rstrip("/") for url in server_url.split(",")]
+        self.server_url = self.server_urls[0]
+        self._sessions_created = 0
         self.harness = harness
         self.sandbox = sandbox
         self.llm_url = llm_url
@@ -497,9 +503,9 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
 
         Separate from `_client()`, which is the factory's own long-lived connection for task metadata.
         """
-        return HarborEnv(
-            base_url=self.server_url, max_message_size_mb=self._max_message_size_mb
-        )
+        url = self.server_urls[self._sessions_created % len(self.server_urls)]
+        self._sessions_created += 1
+        return HarborEnv(base_url=url, max_message_size_mb=self._max_message_size_mb)
 
     def tasks(self) -> list[dict[str, Any]]:
         """The tasks this factory can run, fetched once from the server."""
