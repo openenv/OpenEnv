@@ -279,6 +279,54 @@ def _partial_usage_matches_by_call_id(turns, steps) -> bool:
     return True
 
 
+def _drop_steps_of_aux_calls(
+    document: dict[str, Any],
+    agent_roots: set[Any],
+    theirs: list[int],
+    ours_agent: list[int],
+    report: Report,
+) -> list[int]:
+    """Remove the ATIF steps that are calls the capture itself labelled auxiliary.
+
+    The opposite shape of `atif_aux_calls` below, where the harness leaves an auxiliary call out of its
+    trace. Codex logs its context compaction as an ordinary agent step, though the request carries no
+    tool manifest (codex-rs `compact.rs` builds it with `..Default::default()`), so the capture puts it
+    in a tool-less root of its own and labels that root auxiliary. ATIF then holds one call the agent
+    roots do not, every compacted rollout failed `turn_mismatch`, and training dropped it: 1,219 Codex
+    rollouts in one run, mostly long ones.
+
+    Matched in arrival order across ALL captured calls, by completion tokens as everywhere here. Only
+    when ATIF embeds in the full capture and the steps left over are exactly the agent calls are the
+    auxiliary ones dropped; otherwise ATIF is returned unchanged and the checks below judge it. A
+    partial fit is not enough: a step that fits an auxiliary call by coincidence would leave a real
+    agent call for the subsequence check below to mask. The dropped calls stay auxiliary, so nothing
+    gains the rollout's reward.
+    """
+    if theirs == ours_agent:
+        return theirs
+    roles = {seq["root_id"]: seq["role"] for seq in document.get("sequences") or []}
+    j, kept, dropped = 0, [], []
+    for turn in document.get("turns") or []:
+        if j < len(theirs) and turn["n_sampled"] == theirs[j]:
+            if turn["root_id"] in agent_roots:
+                kept.append(theirs[j])
+            elif roles.get(turn["root_id"]) == "auxiliary":
+                dropped.append(theirs[j])
+            else:
+                return theirs  # a discarded root: not this case
+            j += 1
+    if j != len(theirs) or kept != ours_agent:
+        return theirs
+    report.add(
+        WARN,
+        "atif_steps_aux_calls",
+        f"{len(dropped)} ATIF agent step(s) are calls the capture labelled auxiliary (a tool-less request, "
+        f"such as codex's context compaction). Compared without them; they stay out of training. "
+        f"Sizes: {dropped}.",
+    )
+    return kept
+
+
 def reconcile(document: dict[str, Any], atif: dict[str, Any] | None) -> Report:
     """Compare the exported rollout against ATIF. Disagreement is the signal.
 
@@ -408,6 +456,7 @@ def reconcile(document: dict[str, Any], atif: dict[str, Any] | None) -> Report:
     turns = [t for t in document.get("turns", []) if t["root_id"] in agent_roots]
     ours_all = [t["n_sampled"] for t in turns]
     theirs = _with_reasoning_tokens(atif_turn_lengths(atif), atif, ours_all)
+    theirs = _drop_steps_of_aux_calls(document, agent_roots, theirs, ours_all, report)
 
     if _partial_usage_matches_by_call_id(turns, agent_steps(atif)):
         report.add(
