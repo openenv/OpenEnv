@@ -408,7 +408,17 @@ def check_upstream_response(payload: dict[str, Any]) -> Report:
                 "logprob_misalign",
                 f"{len(content)} logprobs vs {len(choice['token_ids'])} token ids",
             )
-        token = (content[0] or {}).get("token", "")
+        if any(
+            not isinstance(entry, dict) or entry.get("logprob") is None
+            for entry in content
+        ):
+            report.add(
+                FATAL,
+                "missing_sampled_logprob",
+                "At least one logprobs.content entry lacks a sampled token logprob.",
+            )
+            return report
+        token = content[0].get("token", "")
         if not str(token).startswith("token_id:"):
             # This says more than it looks like it says, and the mild reading of it is what makes the
             # failure silent.
