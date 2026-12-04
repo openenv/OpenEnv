@@ -743,6 +743,7 @@ def test_build_harbor_images_deduplicates_routes_and_resumes(tmp_path: Path):
             run_builder=StubRunBuilder(),
             registry_client=reg,
             public_client=pub,
+            private=True,
         )
 
         assert summary["total_tasks"] == 4
@@ -807,6 +808,27 @@ def test_build_harbor_images_deduplicates_routes_and_resumes(tmp_path: Path):
             progress=messages.append,
         )
         assert any(message.startswith("reuse   go-a") for message in messages)
+
+
+def test_private_no_push_does_not_require_disabling_public_verification(
+    tmp_path: Path,
+):
+    _write_task(
+        tmp_path / "tasks",
+        "copy-only",
+        dockerfile="FROM python:3.12\nCOPY app.py /app.py\n",
+        env_files={"app.py": "print('ok')\n"},
+    )
+
+    summary = build_harbor_images(
+        tmp_path,
+        registry="cr.hf.co/org/tasks",
+        private=True,
+        no_push=True,
+    )
+
+    assert summary["built_no_push"] == 1
+    assert summary["failed"] == 0
 
 
 def test_environment_hash_ignores_files_the_dockerfile_never_copies(tmp_path: Path):

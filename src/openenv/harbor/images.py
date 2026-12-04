@@ -2601,11 +2601,6 @@ def build_harbor_images(
         raise ValueError(f"Unsupported builder: {builder!r}")
     if output_dir is not None and in_place:
         raise ValueError("Pass either output_dir or in_place, not both")
-    if private is True and verify_public:
-        raise HarborImageError(
-            "--private repositories cannot be pulled anonymously; "
-            "pass --no-verify-public to skip anonymous pull verification (HF Sandbox requires public images)."
-        )
 
     plans = plan_harbor_images(
         root,
@@ -2731,6 +2726,11 @@ def build_harbor_images(
             for (action, env_hash), members in groups.items()
         )
     ):
+        if private is True and verify_public:
+            raise HarborImageError(
+                "--private repositories cannot be pulled anonymously; "
+                "pass --no-verify-public to skip anonymous pull verification (HF Sandbox requires public images)."
+            )
         hf_creds = resolve_registry_credentials(
             HF_REGISTRY,
             username=registry_username,
