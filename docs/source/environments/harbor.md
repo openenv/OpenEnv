@@ -580,6 +580,12 @@ credential is passed to the job as an HF Jobs secret and written to `/kaniko/.do
 inside it. Kaniko is not a sandbox: `RUN` steps can read that file, so only build Dockerfiles you
 trust, and use a push token scoped to the target repository.
 
+`cr.hf.co` deletes an image a few hours after its last tag is gone
+([garbage collection](https://huggingface.co/docs/hub/containers#garbage-collection)), and a
+rebuild moves the task tags. To keep earlier `@sha256:` pins pullable, every image pushed to
+`cr.hf.co` also gets a tag named after its digest, `sha256-<hex>`. Those images count toward the
+namespace's storage. To drop one, remove its tags with `hf containers remove`.
+
 ```bash
 openenv harbor build-images tasks/ --plan --registry cr.hf.co/org/tasks
 openenv harbor build-images tasks/ --registry cr.hf.co/org/tasks --builder kaniko \

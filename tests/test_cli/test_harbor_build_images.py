@@ -778,6 +778,10 @@ def test_build_harbor_images_deduplicates_routes_and_resumes(tmp_path: Path):
             "office-1.json",
             "py-run.json",
         ]
+        # Digest-named retention tags are for cr.hf.co only.
+        assert not any(
+            ref.startswith("sha256-") for ref in fake.manifests["harness-hub/corpus"]
+        )
 
         # Every emitted task.toml has a pullable pinned linux/amd64 image
         verified = verify_harbor_images(
@@ -2138,7 +2142,6 @@ def test_build_harbor_images_cr_hf_co_creates_repo_and_retains_gc_tags(
     fake = FakeOCIRegistry()
     fake.expected_creds = ("hf", "hf_write_tok")
 
-    # Seed an `hf containers`-style base image with an uncompressed `.tar` layer on cr.hf.co
     tar_buf = io.BytesIO()
     with tarfile.open(fileobj=tar_buf, mode="w", format=tarfile.PAX_FORMAT) as base_tar:
         info = tarfile.TarInfo(name="etc/os-release")
@@ -2146,46 +2149,64 @@ def test_build_harbor_images_cr_hf_co_creates_repo_and_retains_gc_tags(
         base_tar.addfile(info, io.BytesIO(b"ok\n"))
     raw_tar = tar_buf.getvalue()
     raw_digest = _sha(raw_tar)
-    cfg_bytes = json.dumps(
-        {
-            "os": "linux",
-            "architecture": "amd64",
-            "config": {"Env": ["PATH=/usr/bin:/bin"], "WorkingDir": "/"},
-            "rootfs": {"type": "layers", "diff_ids": [raw_digest]},
-            "history": [{"created_by": "hf-containers"}],
-        },
-        sort_keys=True,
-    ).encode()
-    cfg_digest = _sha(cfg_bytes)
-    base_manifest = json.dumps(
-        {
-            "schemaVersion": 2,
-            "mediaType": "application/vnd.oci.image.manifest.v1+json",
-            "config": {
-                "mediaType": "application/vnd.oci.image.config.v1+json",
-                "size": len(cfg_bytes),
-                "digest": cfg_digest,
+
+    def seed_base(created_by: str) -> None:
+        """Point `org/base:v1` at an `hf containers`-style image with an uncompressed `.tar` layer."""
+        cfg_bytes = json.dumps(
+            {
+                "os": "linux",
+                "architecture": "amd64",
+                "config": {"Env": ["PATH=/usr/bin:/bin"], "WorkingDir": "/"},
+                "rootfs": {"type": "layers", "diff_ids": [raw_digest]},
+                "history": [{"created_by": created_by}],
             },
-            "layers": [
-                {
-                    "mediaType": "application/vnd.oci.image.layer.v1.tar",
-                    "size": len(raw_tar),
-                    "digest": raw_digest,
-                }
-            ],
-        },
-        sort_keys=True,
-    ).encode()
-    fake.blobs["org/base"] = {raw_digest: raw_tar, cfg_digest: cfg_bytes}
-    fake.manifests["org/base"] = {
-        "v1": (base_manifest, "application/vnd.oci.image.manifest.v1+json"),
-        _sha(base_manifest): (
-            base_manifest,
-            "application/vnd.oci.image.manifest.v1+json",
-        ),
-    }
-    run_v1_digest = fake.seed_image("org/tasks", "seeded-run-v1")
-    run_v2_digest = fake.seed_image("org/tasks", "seeded-run-v2")
+            sort_keys=True,
+        ).encode()
+        cfg_digest = _sha(cfg_bytes)
+        base_manifest = json.dumps(
+            {
+                "schemaVersion": 2,
+                "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "config": {
+                    "mediaType": "application/vnd.oci.image.config.v1+json",
+                    "size": len(cfg_bytes),
+                    "digest": cfg_digest,
+                },
+                "layers": [
+                    {
+                        "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                        "size": len(raw_tar),
+                        "digest": raw_digest,
+                    }
+                ],
+            },
+            sort_keys=True,
+        ).encode()
+        fake.blobs.setdefault("org/base", {}).update(
+            {raw_digest: raw_tar, cfg_digest: cfg_bytes}
+        )
+        entry = (base_manifest, "application/vnd.oci.image.manifest.v1+json")
+        fake.manifests.setdefault("org/base", {}).update(
+            {"v1": entry, _sha(base_manifest): entry}
+        )
+
+    seed_base("hf-containers")
+
+    # Three distinct images for the stubbed RUN builder to "push", with no tag of their own.
+    run_digests = []
+    for n in (1, 2, 3):
+        run_digests.append(fake.seed_image("org/tasks", f"seed-{n}", workdir=f"/v{n}"))
+        del fake.manifests["org/tasks"][f"seed-{n}"]
+
+    def tags_of(digest: str) -> list[str]:
+        return sorted(
+            ref
+            for ref, (raw, _) in fake.manifests["org/tasks"].items()
+            if not ref.startswith("sha256:") and _sha(raw) == digest
+        )
+
+    def digest_tag(digest: str) -> str:
+        return "p-" + digest.replace(":", "-")
 
     def hf_cdn_handler(request: httpx.Request) -> httpx.Response:
         if (
@@ -2275,7 +2296,7 @@ def test_build_harbor_images_cr_hf_co_creates_repo_and_retains_gc_tags(
         )
     assert created_repos == []
 
-    current_run_digest = {"digest": run_v1_digest}
+    current_run_digest = {"digest": run_digests[0]}
 
     class StubRunBuilder:
         def build(self, **kwargs: Any) -> tuple[str, str]:
@@ -2296,6 +2317,7 @@ def test_build_harbor_images_cr_hf_co_creates_repo_and_retains_gc_tags(
         v1 = build_harbor_images(
             tmp_path / "suite",
             registry="cr.hf.co/org/tasks",
+            tag_prefix="p-",
             in_place=True,
             run_builder=StubRunBuilder(),
             registry_client=reg,
@@ -2306,24 +2328,24 @@ def test_build_harbor_images_cr_hf_co_creates_repo_and_retains_gc_tags(
         assert created_repos == [
             ("https://huggingface.co/api/containers/org/tasks", {})
         ]
-        copy_v1_digest = v1["tasks"]["copy-one"]["registry_digest"]
-        copy_v1_hash = v1["tasks"]["copy-one"]["env_hash"][:12]
-        run_v1_hash = v1["tasks"]["run-one"]["env_hash"][:12]
-        assert f"env-{copy_v1_hash}" in fake.manifests["org/tasks"]
-        assert f"env-{run_v1_hash}" in fake.manifests["org/tasks"]
+        copy_v1 = v1["tasks"]["copy-one"]["registry_digest"]
+        assert v1["tasks"]["run-one"]["registry_digest"] == run_digests[0]
+        assert tags_of(copy_v1) == ["p-copy-one", digest_tag(copy_v1)]
+        assert tags_of(run_digests[0]) == ["p-run-one", digest_tag(run_digests[0])]
 
-        # Modify both single-task Dockerfiles and rebuild into the same cr.hf.co repo:
-        # `:copy-one` and `:run-one` advance to v2, while `:env-<v1_hash>` tags remain
-        # pointing at v1 manifests so cr.hf.co GC does not delete v1 `@sha256:` pins.
+        # Change both tasks and rebuild into the same repository. The task tags move
+        # to the new images. cr.hf.co deletes images that no tag points to, so each
+        # earlier image must keep its digest tag for its `@sha256:` pin to stay pullable.
         (copy_task / "environment" / "app.py").write_text("v = 2\n", encoding="utf-8")
         (run_task / "environment" / "Dockerfile").write_text(
             "FROM cr.hf.co/org/base:v1\nRUN echo v2\n", encoding="utf-8"
         )
-        current_run_digest["digest"] = run_v2_digest
+        current_run_digest["digest"] = run_digests[1]
 
         v2 = build_harbor_images(
             tmp_path / "suite",
             registry="cr.hf.co/org/tasks",
+            tag_prefix="p-",
             in_place=True,
             skip_pinned=False,
             run_builder=StubRunBuilder(),
@@ -2332,14 +2354,34 @@ def test_build_harbor_images_cr_hf_co_creates_repo_and_retains_gc_tags(
             hub_session=FakeHubSession(),
         )
         assert v2["resolved"] == 2
-        assert v2["tasks"]["copy-one"]["registry_digest"] != copy_v1_digest
-        assert (
-            _sha(fake.manifests["org/tasks"][f"env-{copy_v1_hash}"][0])
-            == copy_v1_digest
+        copy_v2 = v2["tasks"]["copy-one"]["registry_digest"]
+        assert copy_v2 != copy_v1
+        assert tags_of(copy_v1) == [digest_tag(copy_v1)]
+        assert tags_of(run_digests[0]) == [digest_tag(run_digests[0])]
+
+        # Rebuild the same sources. The base tag has moved and the RUN build is not
+        # reproducible, so the same environment hash yields new digests.
+        seed_base("hf-containers, rebuilt")
+        current_run_digest["digest"] = run_digests[2]
+
+        v3 = build_harbor_images(
+            tmp_path / "suite",
+            registry="cr.hf.co/org/tasks",
+            tag_prefix="p-",
+            in_place=True,
+            skip_pinned=False,
+            run_builder=StubRunBuilder(),
+            registry_client=reg,
+            public_client=pub,
+            hub_session=FakeHubSession(),
         )
-        assert (
-            _sha(fake.manifests["org/tasks"][f"env-{run_v1_hash}"][0]) == run_v1_digest
-        )
+        assert v3["resolved"] == 2
+        for task_id in ("copy-one", "run-one"):
+            assert v3["tasks"][task_id]["env_hash"] == v2["tasks"][task_id]["env_hash"]
+        assert v3["tasks"]["copy-one"]["registry_digest"] not in {copy_v1, copy_v2}
+        assert v3["tasks"]["run-one"]["registry_digest"] == run_digests[2]
+        assert tags_of(copy_v2) == [digest_tag(copy_v2)]
+        assert tags_of(run_digests[1]) == [digest_tag(run_digests[1])]
 
 
 def test_docker_buildx_builder_injects_isolated_hf_credentials(
