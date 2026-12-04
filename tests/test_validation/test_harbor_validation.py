@@ -87,6 +87,9 @@ def boundary(monkeypatch, task):
         on_start=None,
         on_stop=None,
         start_barrier=None,
+        verifier_rewards={},
+        verifier_failures={},
+        artifact_status={},
     )
 
     class Inspector:
@@ -152,6 +155,7 @@ def boundary(monkeypatch, task):
                 reward_json_path=directory / "verifier/reward.json",
                 reward_text_path=directory / "verifier/reward.txt",
                 agent_dir=directory / "agent",
+                artifacts_dir=directory / "artifacts",
             )
             self.agent_environment = SimpleNamespace(
                 session_id=config.trial_name + "__env",
@@ -161,7 +165,13 @@ def boundary(monkeypatch, task):
             )
             self.hooks = {}
             self._openenv_cancelled_compose = []
-            environment = read_harbor_task(config.task.path).config.environment
+            from harbor.models.trial.paths import EnvironmentPaths
+
+            self.task = read_harbor_task(config.task.path)
+            environment = self.task.config.environment
+            self.agent_env_paths = EnvironmentPaths.for_os(environment.os)
+            self.result = SimpleNamespace(verifier_result=None)
+            self.verifier_calls = 0
             self._environment_build_timeout_sec = environment.build_timeout_sec
             self.docker_image = environment.docker_image
             state.excluded_copied.append(
@@ -249,9 +259,7 @@ def boundary(monkeypatch, task):
                 )
             if state.timeout:
                 raise TimeoutError()
-            raw = state.rewards.get(self.role, state.rewards[self.agent])
-            if raw is not None:
-                self.paths.reward_json_path.write_bytes(raw)
+            self.raw = state.rewards.get(self.role, state.rewards[self.agent])
             if self.agent == "oracle" and state.oracle_exit is not None:
                 (self.paths.agent_dir / "exit-code.txt").write_text(
                     str(state.oracle_exit)
@@ -268,27 +276,81 @@ def boundary(monkeypatch, task):
                 (self.config.task.path / "instruction.md").write_text(
                     "changed execution source"
                 )
-            for hook in self.hooks.get("verification-start", []):
-                await hook(None)
-            try:
-                rewards = json.loads(raw) if raw else None
-            except ValueError:
-                rewards = None
+            from harbor.models.task.verifier_mode import resolve_task_verifier_mode
+
+            if resolve_task_verifier_mode(self.task.config).value == "separate":
+                self.collect_artifacts()
             exception_type = state.exception_type
-            if raw is None:
-                exception_type = "RewardFileNotFoundError"
-            elif raw == b"":
-                exception_type = "RewardFileEmptyError"
-            elif raw in (b'{"reward":NaN}', b'{"reward":Infinity}', b'{"reward":"0"}'):
-                exception_type = "VerifierOutputParseError"
+            try:
+                await self._run_verifier()
+            except Exception as exc:
+                # Harbor records a failed verification as the trial's exception.
+                exception_type = type(exc).__name__
             if state.exception:
                 exception_type = "TestError"
             return SimpleNamespace(
                 exception_info=SimpleNamespace(exception_type=exception_type)
                 if exception_type
                 else None,
-                verifier_result=SimpleNamespace(rewards=rewards),
+                verifier_result=self.result.verifier_result,
             )
+
+        def collect_artifacts(self):
+            # Harbor's manifest: the implicit artifact directory, then each declared one.
+            from harbor.models.task.artifacts import with_convention_entry
+            from harbor.trial.artifact_handler import artifact_host_path
+
+            entries = []
+            for artifact in with_convention_entry(
+                self.task.config.artifacts,
+                convention_source=self.agent_env_paths.artifacts_dir.as_posix(),
+            ):
+                status = state.artifact_status.get(artifact.source, "ok")
+                if status == "unrecorded":
+                    continue
+                host = artifact_host_path(self.paths.artifacts_dir, artifact)
+                if status == "ok":
+                    host.mkdir(parents=True)
+                entries.append(
+                    {
+                        "source": artifact.source,
+                        "destination": host.relative_to(
+                            self.paths.trial_dir
+                        ).as_posix(),
+                        "type": "directory",
+                        # Recorded as collected, but gone from disk.
+                        "status": "ok" if status == "missing" else status,
+                        "exclude": list(artifact.exclude),
+                    }
+                )
+            self.paths.artifacts_dir.mkdir(exist_ok=True)
+            (self.paths.artifacts_dir / "manifest.json").write_text(json.dumps(entries))
+
+        async def _run_verifier(self):
+            for hook in self.hooks.get("verification-start", []):
+                await hook(None)
+            self.verifier_calls += 1
+            call = (self.role, self.verifier_calls)
+            if call in state.verifier_failures:
+                raise _harbor_error(state.verifier_failures[call])
+            raw = state.verifier_rewards.get(call, self.raw)
+            # Like Harbor's verifier, every call first discards earlier rewards.
+            self.paths.reward_json_path.unlink(missing_ok=True)
+            if raw is None:
+                raise _harbor_error("RewardFileNotFoundError")
+            self.paths.reward_json_path.write_bytes(raw)
+            if raw == b"":
+                raise _harbor_error("RewardFileEmptyError")
+            if raw in (b'{"reward":NaN}', b'{"reward":Infinity}', b'{"reward":"0"}'):
+                raise _harbor_error("VerifierOutputParseError")
+            try:
+                rewards = json.loads(raw)
+            except ValueError:
+                rewards = None
+            if isinstance(rewards, (int, float)):
+                # Harbor's VerifierResult rejects a reward that is not a map.
+                raise _harbor_error("ValidationError")
+            self.result.verifier_result = SimpleNamespace(rewards=rewards)
 
     async def create(config, register_job=None):
         return Trial(config)
@@ -399,6 +461,11 @@ def image_docker(boundary, monkeypatch):
     monkeypatch.setattr(DockerInspector, "_docker", docker)
     monkeypatch.setattr(harbor, "DockerInspector", DockerInspector)
     return state
+
+
+def _harbor_error(name):
+    # The binding sees only the type name of a Harbor exception.
+    return type(name, (Exception,), {})()
 
 
 def _role(trial_name):
@@ -1549,6 +1616,153 @@ def test_hf_sandbox_runs_a_separate_verifier_from_the_task_image(
     # Local Docker still refuses both extensions.
     report = run_validation(task)
     assert "outside hf-sandbox" in result(report, "runtime.startup").evidence[0]
+
+
+@pytest.fixture
+def separate(task, boundary, hf_jobs):
+    (task / "task.toml").write_text(SEPARATE_VERIFIER)
+    return boundary
+
+
+def verifier_calls(boundary):
+    return {trial.role: trial.verifier_calls for trial in boundary.trials}
+
+
+def test_shared_verifier_names_why_verifier_determinism_is_skipped(task, boundary):
+    report = run_validation(task)
+    check = result(report, "semantic.verifier_determinism")
+    assert check.status is CheckStatus.SKIP
+    assert check.evidence == [
+        "unsupported by harbor-semantic-v1: a shared verifier runs in the agent "
+        "container, which Harbor stops after one verification"
+    ]
+    assert verifier_calls(boundary) == {"nop": 1, "oracle": 1, "oracle-replay": 1}
+
+
+@pytest.mark.parametrize("app", ["ok", "empty"])
+def test_separate_verifier_grades_three_calls_on_one_final_state(
+    task, separate, tmp_path, app
+):
+    separate.artifact_status["/app"] = app
+    artifacts = tmp_path / "verifier-calls"
+    report = run_validation(task, sandbox="hf-sandbox", artifacts_dir=artifacts)
+    check = result(report, "semantic.verifier_determinism")
+    assert check.status is CheckStatus.PASS
+    assert check.measured == {"verifier_rewards": [{"reward": 1.0}] * 3}
+    # Only the first oracle run verifies its final state again.
+    assert verifier_calls(separate) == {"nop": 1, "oracle": 3, "oracle-replay": 1}
+    native = json.loads((artifacts / "harbor-evidence.json").read_text())
+    oracle = native["trials"][1]
+    assert oracle["verifier_calls"] == [{"rewards": {"reward": 1}}] * 2
+    for call in (1, 2):
+        name = f"verifier-call-{call}/reward.json"
+        raw = (artifacts / "harbor-trials/oracle" / name).read_bytes()
+        assert raw == b'{"reward":1}'
+        assert oracle["raw_rewards"][name]["sha256"] == hashlib.sha256(raw).hexdigest()
+
+
+@pytest.mark.parametrize("call", [1, 2])
+def test_a_differing_verifier_call_fails_while_the_replay_agrees(task, separate, call):
+    separate.verifier_rewards[("oracle", call)] = b'{"reward":1,"partial":0.5}'
+    report = run_validation(task, sandbox="hf-sandbox")
+    assert report.verdict is Verdict.FAIL
+    assert result(report, "runtime.episode_determinism").status is CheckStatus.PASS
+    assert result(report, "semantic.oracle_max").status is CheckStatus.PASS
+    check = result(report, "semantic.verifier_determinism")
+    assert check.status is CheckStatus.FAIL
+    assert check.evidence == [
+        f"verifier call {call} returned different rewards from verifier call 3"
+    ]
+    rewards = [{"reward": 1.0}] * 3
+    rewards[call - 1] = {"reward": 1.0, "partial": 0.5}
+    assert check.measured == {"verifier_rewards": rewards}
+
+
+@pytest.mark.parametrize("raw", [b'{"reward":2}', b"", b"0"])
+def test_a_malformed_verifier_call_fails_the_reward_contract_and_skips_after_it(
+    task, separate, tmp_path, raw
+):
+    separate.verifier_rewards[("oracle", 1)] = raw
+    artifacts = tmp_path / "malformed-call"
+    report = run_validation(task, sandbox="hf-sandbox", artifacts_dir=artifacts)
+    assert result(report, "runtime.reward_well_formed").status is CheckStatus.FAIL
+    episode = result(report, "runtime.episode_determinism")
+    assert episode.status is CheckStatus.SKIP
+    assert episode.evidence == ["unmet dependency: runtime.reward_well_formed"]
+    check = result(report, "semantic.verifier_determinism")
+    assert check.status is CheckStatus.SKIP
+    assert check.evidence == ["unmet dependencies: runtime.episode_determinism"]
+    assert (
+        artifacts / "harbor-trials/oracle/verifier-call-1/reward.json"
+    ).read_bytes() == raw
+
+
+@pytest.mark.parametrize("separate_verifier", [True, False])
+def test_replay_divergence_skips_verifier_determinism(
+    task, boundary, hf_jobs, separate_verifier
+):
+    if separate_verifier:
+        (task / "task.toml").write_text(SEPARATE_VERIFIER)
+    boundary.rewards["oracle-replay"] = b'{"reward":0.5}'
+    report = run_validation(task, sandbox="hf-sandbox")
+    assert result(report, "runtime.episode_determinism").status is CheckStatus.FAIL
+    check = result(report, "semantic.verifier_determinism")
+    assert check.status is CheckStatus.SKIP
+    assert check.evidence == ["unmet dependencies: runtime.episode_determinism"]
+
+
+@pytest.mark.parametrize(
+    "source,status,problem",
+    [
+        ("/app", "failed", "collection failed"),
+        ("/app", "skipped", "skipped in the source trial"),
+        ("/app", "missing", "no longer exists on disk"),
+        ("/logs/artifacts", "unrecorded", "never collected"),
+    ],
+)
+def test_an_incomplete_artifact_record_skips_without_more_verifier_jobs(
+    task, separate, source, status, problem
+):
+    separate.artifact_status[source] = status
+    report = run_validation(task, sandbox="hf-sandbox")
+    assert result(report, "semantic.oracle_max").status is CheckStatus.PASS
+    check = result(report, "semantic.verifier_determinism")
+    assert check.status is CheckStatus.SKIP
+    assert check.evidence == [
+        "unmet dependency: a Harbor artifact record of every verifier input"
+    ]
+    (found,) = check.measured["artifact_problems"]
+    assert found.startswith(source + ":") and problem in found
+    assert verifier_calls(separate)["oracle"] == 1
+
+
+def test_a_failed_verifier_call_is_an_error(task, separate):
+    separate.verifier_failures[("oracle", 2)] = "EnvironmentStartTimeoutError"
+    report = run_validation(task, sandbox="hf-sandbox")
+    assert result(report, "semantic.oracle_max").status is CheckStatus.PASS
+    check = result(report, "semantic.verifier_determinism")
+    assert check.status is CheckStatus.ERROR
+    assert check.evidence == ["verifier call 2 failed (EnvironmentStartTimeoutError)"]
+    assert verifier_calls(separate)["oracle"] == 3
+
+
+@pytest.mark.parametrize("call", [1, 2])
+def test_a_verifier_timeout_on_an_extra_call_fails_the_package(task, separate, call):
+    separate.verifier_failures[("oracle", call)] = "VerifierTimeoutError"
+    report = run_validation(task, sandbox="hf-sandbox")
+    startup = result(report, "runtime.startup")
+    assert startup.status is CheckStatus.FAIL
+    assert startup.evidence[0] == "native Harbor subject failed during verifier"
+    assert startup.measured["failures"] == [
+        f"Harbor subject failed during verifier call {call} (VerifierTimeoutError)"
+    ]
+    assert result(report, "semantic.verifier_determinism").status is CheckStatus.SKIP
+
+
+def test_verifier_calls_repeat_only_at_the_semantic_level(task, separate):
+    report = run_validation(task, sandbox="hf-sandbox", max_level=Level.RUNTIME)
+    assert result(report, "runtime.episode_determinism").status is CheckStatus.PASS
+    assert verifier_calls(separate) == {"nop": 1, "oracle": 1, "oracle-replay": 1}
 
 
 @pytest.mark.parametrize(
