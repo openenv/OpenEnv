@@ -187,6 +187,7 @@ class CopyOp:
     workdir: str
     uid: int = 0
     gid: int = 0
+    explicit_workdir: bool = True
 
 
 @dataclass(frozen=True)
@@ -200,6 +201,8 @@ class ParsedDockerfile:
     workdir: str | None = None
     env: dict[str, str] = field(default_factory=dict)
     labels: dict[str, str] = field(default_factory=dict)
+    exposed_ports: tuple[str, ...] = ()
+    declared_dirs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -452,6 +455,13 @@ def _parse_kv_pairs(rest: str, args: dict[str, str]) -> dict[str, str]:
     kv_parts = rest.strip().split(None, 1)
     key = kv_parts[0]
     val = kv_parts[1].strip() if len(kv_parts) > 1 else ""
+    if val and val[0] in {'"', "'"}:
+        parsed_vals = shlex.split(val)
+        if len(parsed_vals) != 1:
+            raise ValueError(f"Complex quoted legacy value: {rest!r}")
+        val = parsed_vals[0]
+    elif any(ch in val for ch in ('"', "'", "\\")):
+        raise ValueError(f"Complex legacy value: {rest!r}")
     return {key: _expand_args(val, args)}
 
 
@@ -495,6 +505,8 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
     explicit_workdir: str | None = None
     env: dict[str, str] = {}
     labels: dict[str, str] = {}
+    exposed_ports: list[str] = []
+    declared_dirs: list[str] = []
     copy_ops: list[CopyOp] = []
 
     for line in instructions:
@@ -574,8 +586,18 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
             if "$" in raw_wd:
                 is_copy_only = False
                 reasons.append("unresolved variable in WORKDIR")
+            if explicit_workdir is None and not raw_wd.startswith("/"):
+                is_copy_only = False
+                reasons.append("relative WORKDIR before absolute WORKDIR")
             workdir = _normalize_container_path(raw_wd, workdir).rstrip("/") or "/"
             explicit_workdir = workdir
+            cur_dir = ""
+            for part in PurePosixPath(workdir.strip("/")).parts:
+                if part in {"", "."}:
+                    continue
+                cur_dir = f"{cur_dir}/{part}" if cur_dir else part
+                if cur_dir not in declared_dirs:
+                    declared_dirs.append(cur_dir)
         elif op == "ENV":
             try:
                 parsed_env = _parse_kv_pairs(rest, variables)
@@ -599,7 +621,35 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
                 reasons.append("unresolved variable in LABEL")
             labels.update(parsed_labels)
         elif op == "EXPOSE":
-            continue
+            try:
+                expose_tokens = shlex.split(rest)
+            except ValueError:
+                is_copy_only = False
+                reasons.append("complex EXPOSE")
+                continue
+            if not expose_tokens:
+                is_copy_only = False
+                reasons.append("complex EXPOSE")
+                continue
+            for raw_port in expose_tokens:
+                expanded_port = _expand_args(raw_port, variables)
+                if "$" in expanded_port or "-" in expanded_port:
+                    is_copy_only = False
+                    reasons.append("complex EXPOSE")
+                    continue
+                port_num, _, proto = expanded_port.partition("/")
+                proto_norm = (proto or "tcp").lower()
+                if (
+                    not port_num.isdigit()
+                    or not (1 <= int(port_num) <= 65535)
+                    or proto_norm not in {"tcp", "udp", "sctp"}
+                ):
+                    is_copy_only = False
+                    reasons.append("complex EXPOSE")
+                    continue
+                port_key = f"{int(port_num)}/{proto_norm}"
+                if port_key not in exposed_ports:
+                    exposed_ports.append(port_key)
         elif op == "COPY":
             uid, gid = 0, 0
             copy_rest = rest
@@ -675,6 +725,7 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
                         workdir=workdir,
                         uid=uid,
                         gid=gid,
+                        explicit_workdir=explicit_workdir is not None,
                     )
                 )
 
@@ -694,6 +745,8 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
         workdir=explicit_workdir,
         env=env,
         labels=labels,
+        exposed_ports=tuple(exposed_ports),
+        declared_dirs=tuple(declared_dirs),
     )
 
 
@@ -1384,6 +1437,51 @@ class OCIRegistryClient:
             )
         return computed
 
+    def inspect_base_filesystem(
+        self,
+        base_image: str | ImageRef,
+        *,
+        scan_layers: bool = False,
+        base_client: "OCIRegistryClient | None" = None,
+    ) -> tuple[set[str], str]:
+        """Return ``(known_dirs, workdir)`` for ``base_image``."""
+        base_ref = (
+            parse_image_ref(base_image) if isinstance(base_image, str) else base_image
+        )
+        reader = base_client or self
+        try:
+            _, base_manifest, base_config = reader.resolve_linux_amd64(base_ref)
+        except HarborImageError:
+            if reader is self:
+                raise
+            reader = self
+            _, base_manifest, base_config = reader.resolve_linux_amd64(base_ref)
+
+        base_workdir = (
+            _normalize_container_path(
+                (base_config.get("config") or {}).get("WorkingDir") or "/", "/"
+            ).rstrip("/")
+            or "/"
+        )
+        dirs: set[str] = set(_FHS_BASE_DIRS)
+        _add_dir_with_parents(dirs, base_workdir)
+
+        if scan_layers:
+            for layer in list(base_manifest.get("layers") or []):
+                mt = layer.get("mediaType") or ""
+                blob = reader._get_blob(base_ref, layer["digest"])
+                if "gzip" in mt or blob[:2] == b"\x1f\x8b":
+                    raw_tar = gzip.decompress(blob)
+                elif mt.endswith(".tar") or "tar+" not in mt:
+                    raw_tar = blob
+                else:
+                    raise HarborImageError(
+                        f"Unsupported base layer compression for directory check: {mt}"
+                    )
+                _apply_tar_layer_dirs(raw_tar, dirs)
+
+        return dirs, base_workdir
+
     def append_layer(
         self,
         *,
@@ -1395,6 +1493,7 @@ class OCIRegistryClient:
         workdir: str | None = None,
         env: dict[str, str] | None = None,
         labels: dict[str, str] | None = None,
+        exposed_ports: tuple[str, ...] | list[str] | None = None,
         base_client: "OCIRegistryClient | None" = None,
     ) -> ResolvedImage:
         """Append a single deterministic layer + config updates to a base image."""
@@ -1442,6 +1541,11 @@ class OCIRegistryClient:
             existing_labels = dict(cfg.get("Labels") or {})
             existing_labels.update(labels)
             cfg["Labels"] = existing_labels
+        if exposed_ports:
+            existing_ports = dict(cfg.get("ExposedPorts") or {})
+            for port_spec in exposed_ports:
+                existing_ports[port_spec] = {}
+            cfg["ExposedPorts"] = existing_ports
 
         history = list(new_config.get("history") or [])
         if layer_tar_gz is not None and diff_id is not None:
@@ -1542,7 +1646,57 @@ def _resolve_copy_sources(context_dir: Path, pattern: str) -> list[Path]:
     return [candidate]
 
 
-def _copy_destination_is_dir(op: CopyOp, dest_norm: str) -> bool:
+def _add_dir_with_parents(dirs: set[str], rel_posix: str) -> None:
+    clean = rel_posix.strip("/")
+    if not clean or clean == ".":
+        return
+    cur = ""
+    for part in PurePosixPath(clean).parts:
+        if part in {"", "."}:
+            continue
+        cur = f"{cur}/{part}" if cur else part
+        dirs.add(cur)
+
+
+def _apply_tar_layer_dirs(raw_tar: bytes, dirs: set[str]) -> None:
+    with tarfile.open(fileobj=io.BytesIO(raw_tar), mode="r:") as tar:
+        for member in tar:
+            norm = _normalize_container_path(member.name, "/").strip("/")
+            if not norm:
+                continue
+            posix = PurePosixPath(norm)
+            name = posix.name
+            parent = posix.parent.as_posix()
+            parent_prefix = "" if parent == "." else parent
+            if name == ".wh..wh..opq":
+                if parent_prefix:
+                    prefix = f"{parent_prefix}/"
+                    dirs.difference_update({d for d in dirs if d.startswith(prefix)})
+                else:
+                    dirs.clear()
+                continue
+            if name.startswith(".wh."):
+                removed = name[len(".wh.") :]
+                target = f"{parent_prefix}/{removed}" if parent_prefix else removed
+                prefix = f"{target}/"
+                dirs.difference_update(
+                    {d for d in dirs if d == target or d.startswith(prefix)}
+                )
+                continue
+            if parent_prefix:
+                _add_dir_with_parents(dirs, parent_prefix)
+            if member.isdir():
+                _add_dir_with_parents(dirs, norm)
+            else:
+                prefix = f"{norm}/"
+                dirs.difference_update(
+                    {d for d in dirs if d == norm or d.startswith(prefix)}
+                )
+
+
+def _copy_destination_is_dir(
+    op: CopyOp, dest_norm: str, effective_workdir: str | None = None
+) -> bool:
     raw = op.destination.strip()
     if (
         raw in {".", "..", "/"}
@@ -1552,14 +1706,66 @@ def _copy_destination_is_dir(op: CopyOp, dest_norm: str) -> bool:
         or len(op.sources) > 1
     ):
         return True
+    wd = effective_workdir if effective_workdir is not None else op.workdir
     # Destination equal to WORKDIR (e.g. WORKDIR /app + COPY f /app) is an existing directory.
-    if op.workdir and dest_norm.rstrip("/") == op.workdir.rstrip("/"):
+    if wd and dest_norm.rstrip("/") == wd.rstrip("/"):
         return True
     return False
 
 
+def _copy_needs_base_inspection(
+    context_dir: Path, parsed: ParsedDockerfile
+) -> tuple[bool, bool]:
+    """Return ``(needs_base_config, needs_base_layers)`` for ``parsed.copy_ops``."""
+    known_dirs: set[str] = set(_FHS_BASE_DIRS)
+    for d in parsed.declared_dirs:
+        _add_dir_with_parents(known_dirs, d)
+
+    needs_config = False
+    needs_layers = False
+    for op in parsed.copy_ops:
+        if not op.explicit_workdir and not op.destination.startswith("/"):
+            needs_config = True
+        eff_wd = op.workdir if op.explicit_workdir else "/"
+        dest_norm = _normalize_container_path(op.destination, eff_wd)
+        dest_rel = dest_norm.strip("/")
+
+        resolved_sources: list[Path] = []
+        for src in op.sources:
+            resolved_sources.extend(_resolve_copy_sources(context_dir, src))
+
+        definitely_dir = (
+            _copy_destination_is_dir(
+                op, dest_norm, eff_wd if op.explicit_workdir else ""
+            )
+            or len(resolved_sources) > 1
+            or any(p.is_dir() for p in resolved_sources)
+            or dest_rel in known_dirs
+        )
+        if definitely_dir:
+            _add_dir_with_parents(known_dirs, dest_rel)
+            for src_path in resolved_sources:
+                if src_path.is_dir():
+                    for child in sorted(src_path.rglob("*")):
+                        if child.is_dir() and not child.is_symlink():
+                            sub = child.relative_to(src_path).as_posix()
+                            target = f"{dest_rel}/{sub}" if dest_rel else sub
+                            _add_dir_with_parents(known_dirs, target)
+        else:
+            needs_config = True
+            needs_layers = True
+            parent = PurePosixPath(dest_rel).parent.as_posix()
+            if parent != ".":
+                _add_dir_with_parents(known_dirs, parent)
+    return needs_config, needs_layers
+
+
 def build_copy_layer_tar(
-    context_dir: Path, copy_ops: tuple[CopyOp, ...]
+    context_dir: Path,
+    copy_ops: tuple[CopyOp, ...],
+    *,
+    base_dirs: set[str] | None = None,
+    base_workdir: str = "/",
 ) -> tuple[bytes | None, str | None]:
     """Create a deterministic gzipped OCI layer tar for declarative COPY operations.
 
@@ -1571,20 +1777,33 @@ def build_copy_layer_tar(
 
     entries: dict[str, tuple[str, bytes | None, int, int, int]] = {}
     # path -> ("dir"|"file", bytes|None, mode, uid, gid)
+    known_dirs: set[str] = set(_FHS_BASE_DIRS)
+    if base_dirs:
+        for d in base_dirs:
+            _add_dir_with_parents(known_dirs, d)
+    _add_dir_with_parents(known_dirs, base_workdir)
 
     def ensure_parents(rel_posix: str) -> None:
         parts = PurePosixPath(rel_posix).parts[:-1]
         cur = ""
         for part in parts:
             cur = f"{cur}/{part}" if cur else part
-            if cur in _FHS_BASE_DIRS:
+            known_dirs.add(cur)
+            if cur in _FHS_BASE_DIRS or (base_dirs and cur in base_dirs):
                 continue
             entries.setdefault(cur, ("dir", None, 0o755, 0, 0))
 
     for op in copy_ops:
-        dest_norm = _normalize_container_path(op.destination, op.workdir)
-        dest_is_dir = _copy_destination_is_dir(op, dest_norm)
+        effective_wd = op.workdir if op.explicit_workdir else (base_workdir or "/")
+        if op.explicit_workdir:
+            _add_dir_with_parents(known_dirs, op.workdir)
+        dest_norm = _normalize_container_path(op.destination, effective_wd)
         dest_rel = dest_norm.strip("/")
+        dest_is_dir = (
+            _copy_destination_is_dir(op, dest_norm, effective_wd)
+            or dest_rel in known_dirs
+            or entries.get(dest_rel, (None,))[0] == "dir"
+        )
 
         resolved_sources: list[Path] = []
         for src in op.sources:
@@ -1600,6 +1819,7 @@ def build_copy_layer_tar(
                 )
             if src_path.is_dir():
                 if dest_rel:
+                    _add_dir_with_parents(known_dirs, dest_rel)
                     ensure_parents(dest_rel + "/_")
                 for child in sorted(src_path.rglob("*")):
                     if child.is_symlink():
@@ -1609,10 +1829,12 @@ def build_copy_layer_tar(
                     sub = child.relative_to(src_path).as_posix()
                     target = f"{dest_rel}/{sub}" if dest_rel else sub
                     if child.is_dir():
+                        _add_dir_with_parents(known_dirs, target)
                         ensure_parents(target + "/_")
                         entries[target] = ("dir", None, 0o755, op.uid, op.gid)
                     else:
                         ensure_parents(target)
+                        known_dirs.discard(target)
                         mode = 0o755 if (child.stat().st_mode & 0o111) else 0o644
                         entries[target] = (
                             "file",
@@ -1628,6 +1850,7 @@ def build_copy_layer_tar(
                     else (src_path.name if dest_is_dir else dest_rel)
                 )
                 ensure_parents(target)
+                known_dirs.discard(target)
                 mode = 0o755 if (src_path.stat().st_mode & 0o111) else 0o644
                 entries[target] = (
                     "file",
@@ -2540,10 +2763,11 @@ def build_harbor_images(
 
             if action == "oci_append":
                 assert rep.parsed_dockerfile is not None
-                layer_gz, diff_id = build_copy_layer_tar(
-                    rep.task_dir / "environment", rep.parsed_dockerfile.copy_ops
-                )
+                env_dir = rep.task_dir / "environment"
                 if no_push:
+                    layer_gz, diff_id = build_copy_layer_tar(
+                        env_dir, rep.parsed_dockerfile.copy_ops
+                    )
                     if progress:
                         progress(
                             f"dry-oci {rep.task_id} ({len(members)} task(s)) diff={diff_id}"
@@ -2561,6 +2785,23 @@ def build_harbor_images(
                         )
                         for m in members
                     ]
+                needs_cfg, needs_layers = _copy_needs_base_inspection(
+                    env_dir, rep.parsed_dockerfile
+                )
+                base_dirs: set[str] | None = None
+                base_workdir = "/"
+                if needs_cfg or needs_layers:
+                    base_dirs, base_workdir = reg_client.inspect_base_filesystem(
+                        rep.parsed_dockerfile.base_image,
+                        scan_layers=needs_layers,
+                        base_client=pub_client,
+                    )
+                layer_gz, diff_id = build_copy_layer_tar(
+                    env_dir,
+                    rep.parsed_dockerfile.copy_ops,
+                    base_dirs=base_dirs,
+                    base_workdir=base_workdir,
+                )
                 pushed = reg_client.append_layer(
                     base_image=rep.parsed_dockerfile.base_image,
                     target_repo=effective_registry,
@@ -2570,6 +2811,7 @@ def build_harbor_images(
                     workdir=rep.parsed_dockerfile.workdir,
                     env=rep.parsed_dockerfile.env or None,
                     labels=rep.parsed_dockerfile.labels or None,
+                    exposed_ports=rep.parsed_dockerfile.exposed_ports or None,
                     base_client=pub_client,
                 )
                 resolved = verify_pinned(pushed.image)
@@ -2700,13 +2942,15 @@ def build_harbor_images(
             if rec.status != "resolved" or not rec.image:
                 continue
             if output_dir is not None:
+                src_root = root.resolve()
                 dest_dir = (
                     output_dir
-                    if (root.resolve() / "task.toml").is_file()
-                    else output_dir / "tasks" / plan.task_id
+                    if (src_root / "task.toml").is_file()
+                    else output_dir / plan.task_dir.resolve().relative_to(src_root)
                 )
                 if dest_dir.exists():
                     shutil.rmtree(dest_dir)
+                dest_dir.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(plan.task_dir, dest_dir)
                 target_task_dir = dest_dir
             else:
