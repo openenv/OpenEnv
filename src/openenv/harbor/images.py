@@ -1688,7 +1688,6 @@ class OCIRegistryClient:
         env: dict[str, str] | None = None,
         labels: dict[str, str] | None = None,
         exposed_ports: tuple[str, ...] | list[str] | None = None,
-        extra_tags: tuple[str, ...] | None = None,
         base_client: "OCIRegistryClient | None" = None,
     ) -> ResolvedImage:
         """Append a single deterministic layer + config updates to a base image."""
@@ -1800,14 +1799,6 @@ class OCIRegistryClient:
             manifest_bytes,
             new_manifest["mediaType"],
         )
-        for extra_tag in extra_tags or ():
-            if extra_tag != target_tag:
-                self._put_manifest(
-                    target_ref,
-                    extra_tag,
-                    manifest_bytes,
-                    new_manifest["mediaType"],
-                )
         return ResolvedImage(
             image=target_ref.pinned(manifest_digest),
             registry_digest=manifest_digest,
@@ -2997,6 +2988,14 @@ def build_harbor_images(
             raise
         return resolved
 
+    def tag_by_digest(resolved: ResolvedImage) -> None:
+        # cr.hf.co deletes images that no tag points to, and task tags move on
+        # every rebuild. A tag named after the digest keeps each pin pullable.
+        if target_ref.registry == HF_REGISTRY:
+            digest = resolved.registry_digest
+            tag = sanitize_tag(digest.replace(":", "-"), prefix=tag_prefix)
+            reg_client.tag_manifest(target_ref, digest, tag)
+
     def execute_group(
         key: tuple[str, str], members: list[TaskImagePlan]
     ) -> list[TaskImageReceipt]:
@@ -3074,14 +3073,8 @@ def build_harbor_images(
                 ]
 
             tag = rep.target_tag or sanitize_tag(rep.task_id, prefix=tag_prefix)
-            retention_tag = sanitize_tag(f"env-{env_hash[:12]}", prefix=tag_prefix)
             if len(members) > 1:
-                tag = retention_tag
-            extra_tags = (
-                (retention_tag,)
-                if (target_ref.registry == HF_REGISTRY and retention_tag != tag)
-                else None
-            )
+                tag = sanitize_tag(f"env-{env_hash[:12]}", prefix=tag_prefix)
 
             if action == "oci_append":
                 assert rep.parsed_dockerfile is not None
@@ -3134,10 +3127,10 @@ def build_harbor_images(
                     env=rep.parsed_dockerfile.env or None,
                     labels=rep.parsed_dockerfile.labels or None,
                     exposed_ports=rep.parsed_dockerfile.exposed_ports or None,
-                    extra_tags=extra_tags,
                     base_client=pub_client,
                 )
                 resolved = verify_pinned(pushed.image)
+                tag_by_digest(resolved)
                 if progress:
                     progress(
                         f"append  {rep.task_id} ({len(members)} task(s)) -> {resolved.image}"
@@ -3189,11 +3182,9 @@ def build_harbor_images(
                     )
                     for m in members
                 ]
-            if extra_tags:
-                for extra_tag in extra_tags:
-                    reg_client.tag_manifest(target_ref, digest, extra_tag)
             pinned = target_ref.pinned(digest)
             resolved = verify_pinned(pinned)
+            tag_by_digest(resolved)
             if progress:
                 progress(
                     f"built   {rep.task_id} ({len(members)} task(s)) -> {resolved.image}"
