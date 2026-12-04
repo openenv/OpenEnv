@@ -219,6 +219,18 @@ def test_pi_rollout_ended_by_the_proxy_budget_stop_reconciles(tmp_path):
     assert "proxy_budget_stops" in codes(report)
 
 
+@pytest.mark.parametrize("content", ["[]", '"pending"', "false", "1", "null"])
+def test_non_object_atif_uses_the_pi_session(tmp_path, content):
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    (agent_dir / "trajectory.json").write_text(content)
+
+    native = pi_session(tmp_path, [(None, 10), (None, 20)])
+
+    report = reconcile(document([10, 20]), native)
+    assert report.ok, report.findings
+
+
 def test_pi_zero_token_reply_that_is_not_a_budget_stop_still_fails(tmp_path):
     doc = document([10, 20])
     doc["budget_stop_count"] = 1
