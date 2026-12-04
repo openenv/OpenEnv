@@ -762,6 +762,28 @@ class TestModeToolTimeout:
         assert obs.error is not None
         assert obs.error.error_type == ToolErrorType.TIMEOUT
 
+    @pytest.mark.parametrize("is_async", [False, True])
+    def test_timeout_raised_by_tool_is_execution_error(self, is_async):
+        env = MinimalMCPEnv(FastMCP("test-server"))
+
+        if is_async:
+
+            @env.tool()
+            async def fetch() -> str:
+                raise TimeoutError("upstream read timed out")
+
+        else:
+
+            @env.tool()
+            def fetch() -> str:
+                raise TimeoutError("upstream read timed out")
+
+        obs = env.step(CallToolAction(tool_name="fetch", arguments={}), timeout_s=5)
+
+        assert obs.error is not None
+        assert obs.error.error_type == ToolErrorType.EXECUTION_ERROR
+        assert obs.error.message == "upstream read timed out"
+
     def test_timeout_returns_without_waiting_for_slow_async_call(self):
         env = MinimalMCPEnv(FastMCP("test-server"))
 

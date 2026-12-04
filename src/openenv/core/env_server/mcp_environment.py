@@ -84,6 +84,10 @@ MCP_TOOL_CALL_TIMEOUT = 30.0
 VALID_MODES = {"production", "simulation"}
 
 
+class _ToolRaisedTimeout(Exception):
+    """Wraps a TimeoutError raised inside a tool so it isn't read as timeout_s expiring."""
+
+
 def get_server_tools(mcp_server: Any) -> Dict[str, Any]:
     """
     Get tools from a FastMCP server.
@@ -539,12 +543,22 @@ class MCPEnvironment(Environment):
                 func = mode_info[None]
             elif current_mode in mode_info:
                 func = mode_info[current_mode]
-            try:
+
+            async def invoke():
                 if inspect.iscoroutinefunction(func):
                     call = func(**action.arguments)
                 else:
                     call = asyncio.to_thread(func, **action.arguments)
-                result = await asyncio.wait_for(call, timeout=timeout)
+                try:
+                    return await call
+                except (asyncio.TimeoutError, TimeoutError) as e:
+                    # A timeout raised by the tool itself (socket, HTTP client)
+                    # is an execution error, not the MCP timeout_s expiring.
+                    # On Python 3.11+ both are the builtin TimeoutError.
+                    raise _ToolRaisedTimeout() from e
+
+            try:
+                result = await asyncio.wait_for(invoke(), timeout=timeout)
                 return CallToolObservation(
                     tool_name=tool_name,
                     result=CallToolResult(
@@ -565,6 +579,8 @@ class MCPEnvironment(Environment):
                     ),
                 )
             except Exception as e:
+                if isinstance(e, _ToolRaisedTimeout):
+                    e = e.__cause__
                 return CallToolObservation(
                     tool_name=tool_name,
                     result=None,
