@@ -1162,3 +1162,392 @@ def test_unresolved_variables_and_dockerignore_disable_oci_append(tmp_path: Path
     )
     actions = {p.task_id: p.action for p in plan_harbor_images(tmp_path, registry=None)}
     assert actions == {"plain": "oci_append", "ignored": "build"}
+
+
+def test_parse_image_ref_normalizes_explicit_docker_io_official_repos():
+    for raw in (
+        "docker.io/python:3.12-slim",
+        "index.docker.io/python:3.12-slim",
+        "registry-1.docker.io/library/python:3.12-slim",
+    ):
+        ref = parse_image_ref(raw)
+        assert ref.display_registry == "docker.io"
+        assert ref.registry == "registry-1.docker.io"
+        assert ref.repository == "library/python"
+        assert ref.canonical_repo == "docker.io/library/python"
+
+
+def test_audit_and_classify_handle_tab_separated_flags_and_symlink_env_dir(
+    tmp_path: Path,
+):
+    tab_leak = _write_task(
+        tmp_path,
+        "tab-leak",
+        dockerfile="FROM python:3.12-slim\nCOPY --chown=0:0\t../tests\t/tests\n",
+    )
+    with pytest.raises(HarborImageError, match="parent traversal"):
+        audit_environment(tab_leak)
+
+    real_outside = tmp_path / "outside"
+    real_outside.mkdir()
+    (real_outside / "data.txt").write_text("hi\n", encoding="utf-8")
+    sym_env = tmp_path / "sym-env-task"
+    sym_env.mkdir()
+    (sym_env / "task.toml").write_text(
+        'version = "1.0"\n[environment]\ndocker_image = "python:3.12-slim"\n',
+        encoding="utf-8",
+    )
+    (sym_env / "environment").symlink_to(real_outside)
+    with pytest.raises(HarborImageError, match="symlink"):
+        audit_environment(sym_env)
+
+    parsed = classify_dockerfile(
+        "FROM python:3.12-slim\nENV\tFOO\tbar\nCOPY --chown=1000:1000\tsource/ /app/\n"
+    )
+    assert parsed.is_copy_only is True
+    assert parsed.env == {"FOO": "bar"}
+    assert parsed.copy_ops[0].uid == 1000
+    assert parsed.copy_ops[0].sources == ("source/",)
+
+
+def test_classify_dockerfile_env_unresolved_vars_arg_scoping_and_heredocs():
+    # Base-image $PATH in ENV must not be baked literally by oci_append.
+    path_env = classify_dockerfile(
+        'FROM python:3.12-slim\nENV PATH="/app/bin:$PATH"\nCOPY bin/ /app/bin/\n'
+    )
+    assert path_env.is_copy_only is False
+    assert "ENV" in path_env.reason
+
+    assert (
+        classify_dockerfile("FROM python:${UNSET}\nCOPY a.txt /a.txt\n").is_copy_only
+        is False
+    )
+    assert (
+        classify_dockerfile(
+            "FROM python:3.12-slim\nLABEL rev=$GIT_SHA\nCOPY a.txt /a.txt\n"
+        ).is_copy_only
+        is False
+    )
+    assert (
+        classify_dockerfile(
+            'FROM python:3.12-slim\nENV LITERAL="\\$HOME"\nCOPY a.txt /a.txt\n'
+        ).is_copy_only
+        is False
+    )
+
+    # Pre-FROM ARG is out of scope after FROM unless redeclared in the stage.
+    unscoped_arg = classify_dockerfile(
+        "ARG APP=/opt/app\nFROM python:3.12-slim\nCOPY a.txt $APP/a.txt\n"
+    )
+    assert unscoped_arg.is_copy_only is False
+
+    redeclared_arg = classify_dockerfile(
+        "ARG APP=/opt/app\nFROM python:3.12-slim\nARG APP\nCOPY a.txt $APP/a.txt\n"
+    )
+    assert redeclared_arg.is_copy_only is True
+    assert redeclared_arg.copy_ops[0].destination == "/opt/app/a.txt"
+
+    # Heredoc bodies containing arbitrary Python/shell lines must not crash classification.
+    run_heredoc = classify_dockerfile(
+        "FROM python:3.12-slim\n"
+        "RUN <<'EOF'\n"
+        "from pathlib import Path  # don't fail shlex\n"
+        "copy(something)\n"
+        "EOF\n"
+    )
+    assert run_heredoc.is_copy_only is False
+    assert "RUN" in run_heredoc.reason
+
+    copy_heredoc = classify_dockerfile(
+        "FROM python:3.12-slim\nCOPY <<EOF /app/cfg.txt\nENV=1\nEOF\n"
+    )
+    assert copy_heredoc.is_copy_only is False
+
+    escape_directive = classify_dockerfile(
+        "# escape=`\nFROM python:3.12-slim\nCOPY a.txt /a.txt\n"
+    )
+    assert escape_directive.is_copy_only is False
+
+
+def test_build_copy_layer_tar_preserves_fhs_dirs_and_root_parent_ownership(
+    tmp_path: Path,
+):
+    env_dir = tmp_path / "environment"
+    env_dir.mkdir()
+    (env_dir / "cfg.ini").write_text("[x]\n", encoding="utf-8")
+
+    parsed = classify_dockerfile(
+        "FROM python:3.12-slim\n"
+        "COPY --chown=1000:1000 cfg.ini /tmp/work/cfg.ini\n"
+        "COPY --chown=1000:1000 cfg.ini /etc/myapp/cfg.ini\n"
+    )
+    gz, _ = build_copy_layer_tar(env_dir, parsed.copy_ops)
+    assert gz is not None
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(gz)), mode="r:") as tar:
+        names = {m.name: m for m in tar.getmembers()}
+
+    # Must not emit 0755 dir headers that clobber /tmp (01777) or chown /etc.
+    assert "tmp" not in names
+    assert "etc" not in names
+    assert names["tmp/work"].uid == 0 and names["tmp/work"].gid == 0
+    assert names["etc/myapp"].uid == 0 and names["etc/myapp"].gid == 0
+    assert names["tmp/work/cfg.ini"].uid == 1000
+    assert names["etc/myapp/cfg.ini"].uid == 1000
+
+
+def test_oci_client_handles_null_json_fields_and_multi_scope_tokens():
+    seen_scopes: list[list[str]] = []
+    cfg_doc = {
+        "os": "linux",
+        "architecture": "amd64",
+        "config": None,
+        "rootfs": {"type": "layers", "diff_ids": None},
+        "history": None,
+    }
+    cfg_bytes = json.dumps(cfg_doc, sort_keys=True).encode()
+    cfg_digest = _sha(cfg_bytes)
+    manifest_doc = {
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": {
+            "mediaType": "application/vnd.oci.image.config.v1+json",
+            "size": len(cfg_bytes),
+            "digest": cfg_digest,
+        },
+        "layers": None,
+    }
+    manifest_bytes = json.dumps(manifest_doc, sort_keys=True).encode()
+    manifest_digest = _sha(manifest_bytes)
+    index_doc = {
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "manifests": [
+            {
+                "mediaType": manifest_doc["mediaType"],
+                "size": 10,
+                "digest": "sha256:" + "0" * 64,
+                "platform": None,
+                "annotations": None,
+            },
+            {
+                "mediaType": manifest_doc["mediaType"],
+                "size": len(manifest_bytes),
+                "digest": manifest_digest,
+                "platform": {"os": "linux", "architecture": "amd64"},
+                "annotations": None,
+            },
+        ],
+    }
+    index_bytes = json.dumps(index_doc, sort_keys=True).encode()
+
+    blobs: dict[str, bytes] = {cfg_digest: cfg_bytes}
+    manifests: dict[str, bytes] = {
+        "v1": index_bytes,
+        manifest_digest: manifest_bytes,
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/token":
+            seen_scopes.append(request.url.params.get_list("scope"))
+            return httpx.Response(200, json={"token": "tok"})
+        if not request.headers.get("Authorization") and request.method == "POST":
+            return httpx.Response(
+                401,
+                headers={
+                    "WWW-Authenticate": (
+                        'Bearer realm="https://ghcr.io/token",service="ghcr.io",'
+                        'scope="repository:org/target:pull,push repository:org/base:pull"'
+                    )
+                },
+            )
+        if "/manifests/" in path:
+            ref = path.rsplit("/manifests/", 1)[1]
+            if request.method == "PUT":
+                manifests[ref] = request.content
+                return httpx.Response(
+                    201, headers={"Docker-Content-Digest": _sha(request.content)}
+                )
+            raw = manifests[ref]
+            return httpx.Response(
+                200,
+                content=raw,
+                headers={
+                    "Content-Type": "application/vnd.oci.image.manifest.v1+json",
+                    "Docker-Content-Digest": _sha(raw),
+                },
+            )
+        if "/blobs/uploads/" in path:
+            if request.method == "POST":
+                return httpx.Response(
+                    202, headers={"Location": "/v2/org/target/blobs/uploads/u1"}
+                )
+            blobs[request.url.params["digest"]] = request.content
+            return httpx.Response(201)
+        if "/blobs/" in path:
+            d = path.rsplit("/blobs/", 1)[1]
+            if d not in blobs:
+                return httpx.Response(404)
+            return httpx.Response(200, content=blobs[d])
+        return httpx.Response(404)
+
+    with OCIRegistryClient(
+        http=httpx.Client(transport=httpx.MockTransport(handler))
+    ) as client:
+        pushed = client.append_layer(
+            base_image="ghcr.io/org/base:v1",
+            target_repo="ghcr.io/org/target",
+            target_tag="out",
+            layer_tar_gz=gzip.compress(b"tar", mtime=0),
+            diff_id=_sha(b"tar"),
+            workdir="/work",
+            env={"A": "1"},
+        )
+        assert pushed.image.startswith("ghcr.io/org/target@sha256:")
+
+    # Trigger multi-scope mount auth challenge
+    seen_scopes.clear()
+    with OCIRegistryClient(
+        http=httpx.Client(transport=httpx.MockTransport(handler))
+    ) as client2:
+        client2._mount_blob(
+            parse_image_ref("ghcr.io/org/target:v1"),
+            parse_image_ref("ghcr.io/org/base:v1"),
+            "sha256:" + "1" * 64,
+        )
+    assert seen_scopes == [
+        ["repository:org/target:pull,push", "repository:org/base:pull"]
+    ]
+
+
+def test_update_task_toml_stops_before_array_of_tables(tmp_path: Path):
+    toml_path = tmp_path / "task.toml"
+    toml_path.write_text(
+        'version = "1.0"\n'
+        "[environment]\n"
+        "cpus = 1\n"
+        "[[mcp_servers]]\n"
+        'name = "srv"\n'
+        'workdir = "/mcp"\n',
+        encoding="utf-8",
+    )
+    pinned = "ghcr.io/org/repo@sha256:" + "e" * 64
+    update_task_toml(toml_path, docker_image=pinned, workdir="/app")
+    parsed = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+    assert parsed["environment"]["docker_image"] == pinned
+    assert parsed["environment"]["workdir"] == "/app"
+    assert parsed["mcp_servers"][0]["workdir"] == "/mcp"
+
+
+def test_resume_checks_action_and_verifies_public_pull_when_previously_unverified(
+    tmp_path: Path,
+):
+    fake = FakeOCIRegistry()
+    fake.seed_image("harness-hub/base", "v1")
+    built_digest = fake.seed_image("harness-hub/corpus", "built-tag")
+    transport = httpx.MockTransport(fake.handler)
+
+    src = tmp_path / "tasks"
+    _write_task(
+        src,
+        "t1",
+        dockerfile="FROM ghcr.io/harness-hub/base:v1\nCOPY a.txt /a.txt\n",
+        env_files={"a.txt": "hello\n"},
+    )
+    receipts_file = tmp_path / "receipts.json"
+
+    with (
+        OCIRegistryClient(
+            http=httpx.Client(transport=transport),
+            username="testuser",
+            password="testpass",
+        ) as reg,
+        OCIRegistryClient(
+            http=httpx.Client(transport=transport), anonymous=True
+        ) as pub,
+    ):
+        first = build_harbor_images(
+            tmp_path,
+            registry="ghcr.io/harness-hub/corpus",
+            verify_public=False,
+            receipts_path=receipts_file,
+            registry_client=reg,
+            public_client=pub,
+        )
+        assert first["tasks"]["t1"]["public_pull_verified"] is False
+
+        # Re-running with verify_public=True must verify anonymous pullability.
+        second = build_harbor_images(
+            tmp_path,
+            registry="ghcr.io/harness-hub/corpus",
+            verify_public=True,
+            receipts_path=receipts_file,
+            registry_client=reg,
+            public_client=pub,
+        )
+        assert second["tasks"]["t1"]["public_pull_verified"] is True
+
+        # Re-running with allow_oci_append=False changes action to "build" and must not reuse oci_append.
+        build_calls: list[str] = []
+
+        class StubBuilder:
+            def build(self, **kwargs: Any) -> tuple[str, None]:
+                build_calls.append(kwargs["target_tag"])
+                return built_digest, None
+
+        third = build_harbor_images(
+            tmp_path,
+            registry="ghcr.io/harness-hub/corpus",
+            allow_oci_append=False,
+            receipts_path=receipts_file,
+            run_builder=StubBuilder(),
+            registry_client=reg,
+            public_client=pub,
+        )
+        assert build_calls == ["t1"]
+        assert (
+            third["tasks"]["t1"]["image"]
+            == f"ghcr.io/harness-hub/corpus@{built_digest}"
+        )
+
+
+def test_kaniko_builder_cancels_job_on_interrupt(tmp_path: Path):
+    env_dir = tmp_path / "environment"
+    env_dir.mkdir()
+    (env_dir / "Dockerfile").write_text(
+        "FROM python:3.12-slim\nRUN echo ok\n", encoding="utf-8"
+    )
+    canceled: list[tuple[str, str]] = []
+
+    class InterruptingHfApi:
+        def create_bucket(self, bucket_id: str, **kwargs: Any) -> None:
+            pass
+
+        def batch_bucket_files(
+            self, bucket_id: str, *, add: Any = None, delete: Any = None
+        ) -> None:
+            pass
+
+        def run_job(self, **kwargs: Any) -> SimpleNamespace:
+            return SimpleNamespace(id="job-active-99")
+
+        def inspect_job(self, *, job_id: str, namespace: str) -> SimpleNamespace:
+            raise KeyboardInterrupt("user hit ctrl-c")
+
+        def cancel_job(self, *, job_id: str, namespace: str) -> None:
+            canceled.append((job_id, namespace))
+
+    builder = KanikoHFJobsBuilder(
+        namespace="org",
+        no_push=True,
+        poll_interval_s=0.0,
+        api=InterruptingHfApi(),
+    )
+    with pytest.raises(KeyboardInterrupt):
+        builder.build(
+            env_dir=env_dir,
+            env_hash="a" * 64,
+            target_repo="ghcr.io/org/repo",
+            target_tag="t1",
+        )
+    assert canceled == [("job-active-99", "org")]

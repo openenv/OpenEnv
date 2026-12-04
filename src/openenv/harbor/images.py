@@ -85,6 +85,33 @@ _COPY_ONLY_INSTRUCTIONS = frozenset(
     {"FROM", "WORKDIR", "ENV", "COPY", "LABEL", "ARG", "EXPOSE"}
 )
 
+_FHS_BASE_DIRS = frozenset(
+    {
+        "bin",
+        "dev",
+        "etc",
+        "home",
+        "lib",
+        "lib64",
+        "opt",
+        "proc",
+        "root",
+        "run",
+        "sbin",
+        "srv",
+        "sys",
+        "tmp",
+        "usr",
+        "usr/local",
+        "var",
+        "var/tmp",
+    }
+)
+
+_HEREDOC_RE = re.compile(
+    r"<<(-?)\s*(?:\"([A-Za-z_][A-Za-z0-9_-]*)\"|'([A-Za-z_][A-Za-z0-9_-]*)'|([A-Za-z_][A-Za-z0-9_-]*))"
+)
+
 _CREDENTIAL_PATTERNS = (
     ("huggingface token", re.compile(rb"\bhf_[A-Za-z0-9]{20,}\b")),
     ("github classic token", re.compile(rb"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
@@ -264,13 +291,16 @@ def parse_image_ref(raw: str) -> ImageRef:
         registry = "registry-1.docker.io"
         repository = f"library/{value}" if len(parts) == 1 else value
     else:
-        display_registry = first.lower()
-        registry = (
-            "registry-1.docker.io"
-            if display_registry in {"docker.io", "index.docker.io"}
-            else display_registry
-        )
+        raw_registry = first.lower()
         repository = "/".join(parts[1:])
+        if raw_registry in {"docker.io", "index.docker.io", "registry-1.docker.io"}:
+            display_registry = "docker.io"
+            registry = "registry-1.docker.io"
+            if repository and "/" not in repository:
+                repository = f"library/{repository}"
+        else:
+            display_registry = raw_registry
+            registry = raw_registry
 
     if not repository or repository.startswith("/") or "//" in repository:
         raise ValueError(f"Invalid repository path in image reference: {raw!r}")
@@ -327,11 +357,42 @@ def discover_task_dirs(root: Path) -> list[tuple[str, Path]]:
     return out
 
 
+def _heredoc_end_index(raw_lines: list[str], start_idx: int, line: str) -> int | None:
+    """Return the line index closing all heredocs on ``line``, or ``None`` if unmatched."""
+    op = line.split(None, 1)[0].upper()
+    if op not in {"RUN", "COPY", "ADD"} or "<<" not in line:
+        return None
+    specs = [
+        (m.group(1) == "-", m.group(2) or m.group(3) or m.group(4))
+        for m in _HEREDOC_RE.finditer(line)
+    ]
+    if not specs or not all(delim for _, delim in specs):
+        return None
+    idx = start_idx
+    for strip_tabs, delim in specs:
+        found = False
+        while idx < len(raw_lines):
+            candidate = raw_lines[idx].rstrip("\r\n")
+            if strip_tabs:
+                candidate = candidate.lstrip("\t")
+            idx += 1
+            if candidate == delim:
+                found = True
+                break
+        if not found:
+            return None
+    return idx
+
+
 def _join_dockerfile_lines(text: str) -> list[str]:
-    """Join backslash-continued Dockerfile lines and strip comments/blanks."""
+    """Join backslash-continued Dockerfile lines and strip comments, blanks, and heredoc bodies."""
+    raw_lines = text.splitlines()
     logical: list[str] = []
     buf = ""
-    for raw_line in text.splitlines():
+    idx = 0
+    while idx < len(raw_lines):
+        raw_line = raw_lines[idx]
+        idx += 1
         stripped = raw_line.strip()
         if not buf and (not stripped or stripped.startswith("#")):
             continue
@@ -342,9 +403,13 @@ def _join_dockerfile_lines(text: str) -> list[str]:
             buf += raw_line.rstrip()[:-1] + " "
         else:
             buf += raw_line
-            if buf.strip():
-                logical.append(buf.strip())
+            joined = buf.strip()
             buf = ""
+            if joined:
+                logical.append(joined)
+                after_heredoc = _heredoc_end_index(raw_lines, idx, joined)
+                if after_heredoc is not None:
+                    idx = after_heredoc
     if buf.strip():
         logical.append(buf.strip())
     return logical
@@ -356,7 +421,9 @@ def _expand_args(value: str, args: dict[str, str]) -> str:
         return args.get(name, match.group(0))
 
     return re.sub(
-        r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", replace, value
+        r"(?<!\\)(?:\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*))",
+        replace,
+        value,
     )
 
 
@@ -381,9 +448,11 @@ def _parse_kv_pairs(rest: str, args: dict[str, str]) -> dict[str, str]:
             key, val = token.split("=", 1)
             out[key] = _expand_args(val, args)
         return out
-    # Legacy single-pair syntax: ENV KEY value with spaces
-    key, _, val = rest.strip().partition(" ")
-    return {key: _expand_args(val.strip(), args)}
+    # Legacy single-pair syntax: ENV KEY value with whitespace
+    kv_parts = rest.strip().split(None, 1)
+    key = kv_parts[0]
+    val = kv_parts[1].strip() if len(kv_parts) > 1 else ""
+    return {key: _expand_args(val, args)}
 
 
 def _normalize_container_path(path: str, workdir: str) -> str:
@@ -412,11 +481,16 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
     if not instructions:
         raise HarborImageError("Dockerfile is empty")
 
+    global_args: dict[str, str] = {}
     args: dict[str, str] = {}
     from_count = 0
     base_image: str | None = None
     is_copy_only = True
     reasons: list[str] = []
+    escape_match = re.search(r"(?im)^\s*#\s*escape\s*=\s*(\S+)", text)
+    if escape_match and escape_match.group(1) != "\\":
+        is_copy_only = False
+        reasons.append("custom escape directive")
     workdir = "/"
     explicit_workdir: str | None = None
     env: dict[str, str] = {}
@@ -429,11 +503,20 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
         rest = parts[1].strip() if len(parts) > 1 else ""
 
         if op == "ARG":
-            if "=" in rest:
-                key, val = rest.split("=", 1)
-                args[key.strip()] = _expand_args(
-                    val.strip().strip('"').strip("'"), args
-                )
+            target_args = global_args if from_count == 0 else args
+            try:
+                arg_tokens = shlex.split(rest)
+            except ValueError:
+                is_copy_only = False
+                reasons.append("complex ARG")
+                continue
+            for tok in arg_tokens:
+                if "=" in tok:
+                    key, val = tok.split("=", 1)
+                    scope = global_args if from_count == 0 else {**args, **env}
+                    target_args[key] = _expand_args(val, scope)
+                elif from_count > 0 and tok in global_args:
+                    args[tok] = global_args[tok]
             continue
 
         if op == "FROM":
@@ -454,7 +537,11 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
                 idx += 1
             if not filtered:
                 raise HarborImageError(f"Malformed FROM instruction: {line!r}")
-            expanded = _expand_args(filtered[0], args)
+            expanded = _expand_args(filtered[0], global_args)
+            args = {}
+            if "$" in expanded:
+                is_copy_only = False
+                reasons.append("unresolved variable in FROM")
             if from_count == 1:
                 base_image = expanded
             else:
@@ -473,7 +560,17 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
 
         variables = {**args, **env}
         if op == "WORKDIR":
-            raw_wd = _expand_args(shlex.split(rest)[0], variables) if rest else "/"
+            try:
+                wd_tokens = shlex.split(rest) if rest else []
+            except ValueError:
+                is_copy_only = False
+                reasons.append("complex WORKDIR")
+                continue
+            if len(wd_tokens) > 1:
+                is_copy_only = False
+                reasons.append("complex WORKDIR")
+                continue
+            raw_wd = _expand_args(wd_tokens[0], variables) if wd_tokens else "/"
             if "$" in raw_wd:
                 is_copy_only = False
                 reasons.append("unresolved variable in WORKDIR")
@@ -481,16 +578,26 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
             explicit_workdir = workdir
         elif op == "ENV":
             try:
-                env.update(_parse_kv_pairs(rest, variables))
+                parsed_env = _parse_kv_pairs(rest, variables)
             except ValueError:
                 is_copy_only = False
                 reasons.append("complex ENV")
+                continue
+            if any("$" in val for val in parsed_env.values()):
+                is_copy_only = False
+                reasons.append("unresolved variable in ENV")
+            env.update(parsed_env)
         elif op == "LABEL":
             try:
-                labels.update(_parse_kv_pairs(rest, variables))
+                parsed_labels = _parse_kv_pairs(rest, variables)
             except ValueError:
                 is_copy_only = False
                 reasons.append("complex LABEL")
+                continue
+            if any("$" in val for val in parsed_labels.values()):
+                is_copy_only = False
+                reasons.append("unresolved variable in LABEL")
+            labels.update(parsed_labels)
         elif op == "EXPOSE":
             continue
         elif op == "COPY":
@@ -499,9 +606,9 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
             # Strip leading COPY flags like --chown=... or --from=...
             flag_tokens: list[str] = []
             while copy_rest.startswith("--"):
-                tok, _, tail = copy_rest.partition(" ")
-                flag_tokens.append(tok)
-                copy_rest = tail.lstrip()
+                flag_parts = copy_rest.split(None, 1)
+                flag_tokens.append(flag_parts[0])
+                copy_rest = flag_parts[1].lstrip() if len(flag_parts) > 1 else ""
 
             unsupported_flag = False
             for flag in flag_tokens:
@@ -533,9 +640,20 @@ def classify_dockerfile(text: str) -> ParsedDockerfile:
                     raise HarborImageError(f"Malformed COPY instruction: {line!r}")
                 items = [_expand_args(str(item), variables) for item in items]
             else:
-                items = [_expand_args(tok, variables) for tok in shlex.split(copy_rest)]
+                try:
+                    raw_items = shlex.split(copy_rest)
+                except ValueError as exc:
+                    raise HarborImageError(
+                        f"Malformed COPY instruction: {line!r}"
+                    ) from exc
+                items = [_expand_args(tok, variables) for tok in raw_items]
                 if len(items) < 2:
                     raise HarborImageError(f"Malformed COPY instruction: {line!r}")
+
+            if any(source.startswith("<<") for source in items[:-1]):
+                is_copy_only = False
+                unsupported_flag = True
+                reasons.append("COPY heredoc")
 
             if any("$" in item for item in items):
                 is_copy_only = False
@@ -590,6 +708,10 @@ def audit_environment(
     hex digests. Raises ``HarborImageError`` on any safety or leakage violation.
     """
     env_dir = task_dir / "environment"
+    if env_dir.is_symlink():
+        raise HarborImageError(
+            f"{task_dir.name}: environment audit failed: symlink in environment/: ."
+        )
     if not env_dir.is_dir():
         return {}
 
@@ -622,21 +744,30 @@ def audit_environment(
             if op not in {"COPY", "ADD"} or len(parts) < 2:
                 continue
             rest = parts[1].strip()
+            flags: list[str] = []
             while rest.startswith("--"):
-                _, _, rest = rest.partition(" ")
-                rest = rest.lstrip()
+                flag_parts = rest.split(None, 1)
+                flags.append(flag_parts[0])
+                rest = flag_parts[1].lstrip() if len(flag_parts) > 1 else ""
+            has_from_stage = any(f.startswith("--from=") for f in flags)
             try:
                 items = json.loads(rest) if rest.startswith("[") else shlex.split(rest)
             except (json.JSONDecodeError, ValueError):
                 items = rest.split()
             for src in items[:-1]:
                 src_str = str(src)
+                if src_str.startswith("<<"):
+                    continue
                 if op == "ADD" and src_str.startswith(("http://", "https://")):
                     problems.append(f"remote URL in ADD instruction: {src_str}")
                 posix = PurePosixPath(src_str)
                 if ".." in posix.parts:
                     problems.append(f"parent traversal in {op}: {src_str}")
-                if posix.parts and posix.parts[0] in {"tests", "solution"}:
+                if (
+                    not has_from_stage
+                    and posix.parts
+                    and posix.parts[0] in {"tests", "solution"}
+                ):
                     problems.append(f"Dockerfile {op} references {posix.parts[0]}/")
 
     # Check against hidden verifier/solution files if present alongside environment/.
@@ -905,6 +1036,7 @@ class OCIRegistryClient:
         self._password = None if anonymous else password
         self._anonymous = anonymous
         self._tokens: dict[tuple[str, str], str] = {}
+        self._token_lock = threading.Lock()
 
     def close(self) -> None:
         if self._owns_http:
@@ -937,11 +1069,13 @@ class OCIRegistryClient:
         *,
         headers: dict[str, str] | None = None,
         content: bytes | None = None,
-        params: dict[str, str] | None = None,
+        params: dict[str, str] | list[tuple[str, str]] | None = None,
         auth: httpx.Auth | None = None,
     ) -> httpx.Response:
+        cur_method = method
         cur_url = url
         cur_headers = dict(headers or {})
+        cur_content = content
         cur_params = params
         cur_auth = auth
         for _ in range(8):
@@ -951,10 +1085,10 @@ class OCIRegistryClient:
             ):
                 raise HarborImageError(f"Refusing insecure registry URL: {cur_url}")
             req = self._http.build_request(
-                method,
+                cur_method,
                 cur_url,
                 headers=cur_headers,
-                content=content,
+                content=cur_content,
                 params=cur_params,
             )
             resp = self._http.send(req, auth=cur_auth, follow_redirects=False)
@@ -967,6 +1101,9 @@ class OCIRegistryClient:
             if urlsplit(dest).netloc != parsed.netloc:
                 cur_headers.pop("Authorization", None)
                 cur_auth = None
+            if resp.status_code == 303 and cur_method not in {"GET", "HEAD"}:
+                cur_method = "GET"
+                cur_content = None
             cur_url = dest
             cur_params = None
         raise HarborImageError(f"Too many redirects requesting {url}")
@@ -980,7 +1117,7 @@ class OCIRegistryClient:
         scope_key: str,
         headers: dict[str, str] | None = None,
         content: bytes | None = None,
-        params: dict[str, str] | None = None,
+        params: dict[str, str] | list[tuple[str, str]] | None = None,
     ) -> httpx.Response:
         url = (
             path_or_url
@@ -991,7 +1128,8 @@ class OCIRegistryClient:
         token_cache_key = (registry, scope_key)
         is_registry_url = urlsplit(url).netloc.lower() == registry.lower()
         if is_registry_url:
-            cached = self._tokens.get(token_cache_key)
+            with self._token_lock:
+                cached = self._tokens.get(token_cache_key)
             if cached:
                 req_headers["Authorization"] = cached
 
@@ -1012,7 +1150,8 @@ class OCIRegistryClient:
                 "ascii"
             )
             auth_header = f"Basic {encoded}"
-            self._tokens[token_cache_key] = auth_header
+            with self._token_lock:
+                self._tokens[token_cache_key] = auth_header
             req_headers["Authorization"] = auth_header
             return self._send_with_redirects(
                 method, url, headers=req_headers, content=content, params=params
@@ -1021,11 +1160,12 @@ class OCIRegistryClient:
         if scheme != "bearer" or "realm" not in fields:
             return resp
 
-        token_params: dict[str, str] = {}
+        token_params: list[tuple[str, str]] = []
         if "service" in fields:
-            token_params["service"] = fields["service"]
+            token_params.append(("service", fields["service"]))
         if "scope" in fields:
-            token_params["scope"] = fields["scope"]
+            for scope_item in fields["scope"].split():
+                token_params.append(("scope", scope_item))
 
         auth_resp = self._send_with_redirects(
             "GET",
@@ -1040,7 +1180,8 @@ class OCIRegistryClient:
         if not bearer:
             return resp
         auth_header = f"Bearer {bearer}"
-        self._tokens[token_cache_key] = auth_header
+        with self._token_lock:
+            self._tokens[token_cache_key] = auth_header
         req_headers["Authorization"] = auth_header
         return self._send_with_redirects(
             method, url, headers=req_headers, content=content, params=params
@@ -1109,10 +1250,12 @@ class OCIRegistryClient:
             index_digest = digest
             matches = [
                 child
-                for child in document["manifests"]
-                if child.get("platform", {}).get("os") == "linux"
-                and child.get("platform", {}).get("architecture") == "amd64"
-                and not child.get("annotations", {}).get("vnd.docker.reference.type")
+                for child in (document.get("manifests") or [])
+                if (child.get("platform") or {}).get("os") == "linux"
+                and (child.get("platform") or {}).get("architecture") == "amd64"
+                and not (child.get("annotations") or {}).get(
+                    "vnd.docker.reference.type"
+                )
             ]
             if not matches:
                 raise HarborImageError(
@@ -1272,7 +1415,7 @@ class OCIRegistryClient:
         layer_mt = _DOCKER_LAYER_GZIP if is_docker else _OCI_LAYER_GZIP
 
         # Ensure every base layer exists in target_repo (skipping already-present blobs).
-        layers = list(base_manifest.get("layers", []))
+        layers = list(base_manifest.get("layers") or [])
         for layer in layers:
             digest = layer["digest"]
             if self._blob_exists(target_ref, digest):
@@ -1284,7 +1427,8 @@ class OCIRegistryClient:
 
         new_config = copy.deepcopy(base_config)
         new_config["created"] = "1970-01-01T00:00:00Z"
-        cfg = new_config.setdefault("config", {})
+        cfg = dict(new_config.get("config") or {})
+        new_config["config"] = cfg
         if workdir:
             cfg["WorkingDir"] = workdir
         if env:
@@ -1310,8 +1454,12 @@ class OCIRegistryClient:
                     "digest": layer_digest,
                 }
             )
-            new_config.setdefault("rootfs", {"type": "layers", "diff_ids": []})
-            new_config["rootfs"]["diff_ids"].append(diff_id)
+            rootfs = dict(
+                new_config.get("rootfs") or {"type": "layers", "diff_ids": []}
+            )
+            rootfs.setdefault("type", "layers")
+            rootfs["diff_ids"] = list(rootfs.get("diff_ids") or []) + [diff_id]
+            new_config["rootfs"] = rootfs
             history.append(
                 {
                     "created": "1970-01-01T00:00:00Z",
@@ -1424,12 +1572,14 @@ def build_copy_layer_tar(
     entries: dict[str, tuple[str, bytes | None, int, int, int]] = {}
     # path -> ("dir"|"file", bytes|None, mode, uid, gid)
 
-    def ensure_parents(rel_posix: str, uid: int, gid: int) -> None:
+    def ensure_parents(rel_posix: str) -> None:
         parts = PurePosixPath(rel_posix).parts[:-1]
         cur = ""
         for part in parts:
             cur = f"{cur}/{part}" if cur else part
-            entries.setdefault(cur, ("dir", None, 0o755, uid, gid))
+            if cur in _FHS_BASE_DIRS:
+                continue
+            entries.setdefault(cur, ("dir", None, 0o755, 0, 0))
 
     for op in copy_ops:
         dest_norm = _normalize_container_path(op.destination, op.workdir)
@@ -1444,9 +1594,13 @@ def build_copy_layer_tar(
             dest_is_dir = True
 
         for src_path in resolved_sources:
+            if src_path.is_symlink():
+                raise HarborImageError(
+                    f"Symlink not allowed in COPY source: {src_path}"
+                )
             if src_path.is_dir():
                 if dest_rel:
-                    ensure_parents(dest_rel + "/_", op.uid, op.gid)
+                    ensure_parents(dest_rel + "/_")
                 for child in sorted(src_path.rglob("*")):
                     if child.is_symlink():
                         raise HarborImageError(
@@ -1455,10 +1609,10 @@ def build_copy_layer_tar(
                     sub = child.relative_to(src_path).as_posix()
                     target = f"{dest_rel}/{sub}" if dest_rel else sub
                     if child.is_dir():
-                        ensure_parents(target + "/_", op.uid, op.gid)
+                        ensure_parents(target + "/_")
                         entries[target] = ("dir", None, 0o755, op.uid, op.gid)
                     else:
-                        ensure_parents(target, op.uid, op.gid)
+                        ensure_parents(target)
                         mode = 0o755 if (child.stat().st_mode & 0o111) else 0o644
                         entries[target] = (
                             "file",
@@ -1473,7 +1627,7 @@ def build_copy_layer_tar(
                     if (dest_is_dir and dest_rel)
                     else (src_path.name if dest_is_dir else dest_rel)
                 )
-                ensure_parents(target, op.uid, op.gid)
+                ensure_parents(target)
                 mode = 0o755 if (src_path.stat().st_mode & 0o111) else 0o644
                 entries[target] = (
                     "file",
@@ -1600,9 +1754,7 @@ class KanikoHFJobsBuilder:
             if self.namespace:
                 return self.namespace
             who = self._get_api().whoami()
-            name = (
-                who.get("name") if isinstance(who, dict) else getattr(who, "name", None)
-            )
+            name = who.get("name") if isinstance(who, dict) else who.name
             if not name:
                 raise HarborImageError(
                     "Could not determine Hugging Face namespace; pass --namespace"
@@ -1712,6 +1864,7 @@ class KanikoHFJobsBuilder:
         api.batch_bucket_files(bucket_id, add=[(tar_bytes, bucket_path)])
 
         job_id = ""
+        job_finished = False
         try:
             command = self.build_command(
                 context_filename=context_filename,
@@ -1752,10 +1905,12 @@ class KanikoHFJobsBuilder:
                         raise
                     time.sleep(min(30.0, self.poll_interval_s * transient_errors))
                     continue
-                stage = getattr(getattr(info, "status", None), "stage", None)
+                stage = info.status.stage if info.status else None
                 if stage == "COMPLETED":
+                    job_finished = True
                     break
                 if stage in {"ERROR", "CANCELED", "CANCELLED", "TIMEOUT", "FAILED"}:
+                    job_finished = True
                     tail = "\n".join(
                         list(
                             api.fetch_job_logs(
@@ -1774,6 +1929,11 @@ class KanikoHFJobsBuilder:
             digest = parse_kaniko_digest(logs)
             return digest, job_id
         finally:
+            if job_id and not job_finished:
+                try:
+                    api.cancel_job(job_id=job_id, namespace=namespace)
+                except Exception:  # noqa: BLE001 - best-effort cancel of interrupted job
+                    pass
             try:
                 api.batch_bucket_files(bucket_id, delete=[bucket_path])
             except Exception:  # noqa: BLE001 - best-effort cleanup of temp context
@@ -1849,13 +2009,20 @@ class DockerBuildxBuilder:
                 cmd.append("--push")
             cmd.append(str(stage_dir))
 
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout_s,
-                check=False,
-            )
+            try:
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.timeout_s,
+                    check=False,
+                )
+            except FileNotFoundError as exc:
+                raise HarborImageError("docker CLI not found on PATH") from exc
+            except subprocess.TimeoutExpired as exc:
+                raise HarborImageError(
+                    f"docker buildx build timed out after {self.timeout_s}s for {destination}"
+                ) from exc
             if result.returncode != 0:
                 tail = (result.stderr or result.stdout)[-1200:]
                 raise HarborImageError(
@@ -1889,14 +2056,14 @@ def update_task_toml(
     lines = original.splitlines(keepends=True)
     env_start: int | None = None
     env_end = len(lines)
-    section_re = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
+    header_re = re.compile(r"^\s*(\[\[?[^\[\]]+\]?\])\s*(?:#.*)?$")
     key_re = re.compile(r"^(\s*)([A-Za-z0-9_-]+)\s*=")
 
     for idx, line in enumerate(lines):
-        m = section_re.match(line)
+        m = header_re.match(line)
         if m:
-            section = m.group(1).strip()
-            if section == "environment" and env_start is None:
+            raw_header = re.sub(r"\s+", "", m.group(1))
+            if raw_header == "[environment]" and env_start is None:
                 env_start = idx
             elif env_start is not None:
                 env_end = idx
@@ -2289,6 +2456,7 @@ def build_harbor_images(
             if (
                 isinstance(candidate, dict)
                 and candidate.get("status") == "resolved"
+                and candidate.get("action") == action
                 and candidate.get("env_hash") == env_hash
                 and candidate.get("image")
                 and (
@@ -2299,6 +2467,26 @@ def build_harbor_images(
                 cached = candidate
                 break
         if not no_push and cached is not None:
+            public_verified = bool(cached.get("public_pull_verified"))
+            if verify_public and not public_verified:
+                try:
+                    verified = verify_pinned(cached["image"])
+                    public_verified = verified.public_pull_verified
+                except Exception as exc:  # noqa: BLE001
+                    if progress:
+                        progress(f"FAIL    {rep.task_id}: {exc}")
+                    return [
+                        TaskImageReceipt(
+                            task_id=m.task_id,
+                            status="failed",
+                            action=m.action,
+                            builder=cached.get("builder", "cached"),
+                            env_hash=m.env_hash,
+                            context_files=m.context_files,
+                            error=str(exc),
+                        )
+                        for m in members
+                    ]
             if progress:
                 progress(
                     f"reuse   {rep.task_id} ({len(members)} task(s)) -> {cached['image']}"
@@ -2314,7 +2502,7 @@ def build_harbor_images(
                     registry_digest=cached.get("registry_digest"),
                     tag=cached.get("tag"),
                     config=cached.get("config"),
-                    public_pull_verified=bool(cached.get("public_pull_verified")),
+                    public_pull_verified=public_verified,
                     context_files=m.context_files,
                     job_id=cached.get("job_id"),
                 )
