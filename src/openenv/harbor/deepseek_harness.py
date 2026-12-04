@@ -7,13 +7,13 @@ a rollout here runs the harness the board ranks:
 - the same package and pin (npm `@deepseek-ai/dsh` 0.2.2-rc.1, every release a prerelease), on Node 24 through nvm;
 - the same command, `dsh headless --patch <profile patch> --json --permission-mode danger-full-access -- <task>` (no
   sandbox, no approvals, as every harness runs), with a fresh `DSH_HOME` per trial;
-- the same three-entry profile patch: the route model as a custom `openai-completions` provider of its pi-ai adapter
-  (the model's context window and longest reply, the run's effort, the system prompt as role `system`), that model as
-  the agent's default, and its web search off (it needs a DeepSeek platform key the sandbox does not hold).
+- the same model routing and web search settings: a custom `openai-completions` provider in the pi-ai adapter sets
+  the model's context window, longest reply, reasoning effort and system role. The profile selects that model as
+  the default and disables web search (it needs a DeepSeek platform key the sandbox does not hold).
 
 What differs from the board: the provider's base URL is the capture proxy and its key the capture session; the input is
 text only (vLLM serves the language model alone); the model's limits are the run's (`--max-model-len`,
-`--max-output-tokens`), not the model's own.
+`--max-output-tokens`), not the model's own. The compaction policy drops extra headroom for smaller context windows.
 
 The `deepseek-harness` seam (`seams.py`) points its `import_path` here. The run's effort and limits come from
 `OPENENV_DSH_EFFORT`, `OPENENV_DSH_CONTEXT_WINDOW` and `OPENENV_DSH_MAX_TOKENS` where the server runs (read in
@@ -98,6 +98,11 @@ def profile_patch(
         {
             "id": "tool-web",
             "config": {"search": False, "fetch": web_fetch, "searchTimeoutMs": 60000},
+        },
+        # Zero headroom requires an explicit summary limit. Bound dsh's default by the route's reply budget.
+        {
+            "id": "compaction-basic",
+            "config": {"headroomTokens": 0, "maxTokens": min(65_536, max_tokens)},
         },
     ]
 
