@@ -572,13 +572,20 @@ build context are deduplicated and routed:
 | `--private/--public` | flag | none | Visibility when creating a `cr.hf.co` container repository. Unset, the namespace's default visibility applies |
 | `--verify-public/--no-verify-public` | flag | on | Verify the pushed image pulls anonymously |
 | `--no-push` | flag | off | Build without pushing |
-| `--registry-user`, `--registry-password` | str | `""` | Push credentials. `cr.hf.co` uses `HF_TOKEN` / `hf auth login` automatically (sent only to the Hub's token endpoint); otherwise prefer `GHCR_TOKEN`, `DOCKER_PASSWORD`, `REGISTRY_USERNAME`/`REGISTRY_PASSWORD`, or `~/.docker/config.json`. Explicit and `REGISTRY_*` credentials are only sent to the `--registry` host |
+| `--registry-user`, `--registry-password` | str | `""` | Push credentials. `cr.hf.co` uses `HF_TOKEN` / `hf auth login` automatically; otherwise prefer `GHCR_TOKEN`, `DOCKER_PASSWORD`, `REGISTRY_USERNAME`/`REGISTRY_PASSWORD`, or `~/.docker/config.json`. Explicit and `REGISTRY_*` credentials are only sent to the `--registry` host |
 | `--json` | flag | off | Machine-readable output |
 
 Kaniko builds authenticate to the Hub with your usual `HF_TOKEN` / `hf auth login`. The push
 credential is passed to the job as an HF Jobs secret and written to `/kaniko/.docker/config.json`
 inside it. Kaniko is not a sandbox: `RUN` steps can read that file, so only build Dockerfiles you
 trust, and use a push token scoped to the target repository.
+
+On `cr.hf.co` the push credential is your Hugging Face token, unless you pass
+`--registry-password`. The layer append and the verification send it only to the Hub: to the
+registry's token endpoint, and to the API call that creates the repository. `--builder kaniko`
+also puts it in the job secret described above, where `RUN` steps can read it. `--builder docker`
+also writes it to a temporary Docker config that only your user can read, and removes it after
+the build.
 
 `cr.hf.co` deletes an image a few hours after its last tag is gone
 ([garbage collection](https://huggingface.co/docs/hub/containers#garbage-collection)), and a
