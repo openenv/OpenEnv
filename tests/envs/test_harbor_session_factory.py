@@ -479,6 +479,38 @@ def test_each_session_gets_its_own_client():
     assert a._env is not f._env, "nor share the factory's metadata client"
 
 
+def test_a_new_session_goes_to_the_server_with_the_fewest_open(monkeypatch):
+    """Rollouts on a slower server last longer. Handed out in turn, sessions piled up there until it
+    ran out of env slots while the other servers had room."""
+    f = harness.HarborSessionFactory(
+        "http://a:8000, http://b:8000", split="train-split"
+    )
+    f._env = FakeEnv(result())
+
+    class Recording(harness.HarborEnv):
+        def __init__(self, base_url, **kw):  # no super().__init__: nothing here connects
+            self.url = base_url
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(harness, "HarborEnv", Recording)
+    prompt = [{"role": "user", "content": "first task"}]
+    s1, s2, s3 = f.create(prompt), f.create(prompt), f.create(prompt)
+    assert [s._env.url for s in (s1, s2, s3)] == [
+        "http://a:8000",
+        "http://b:8000",
+        "http://a:8000",
+    ], "with equal counts, servers are taken in turn"
+    s2.close()
+    s2.close()  # TRL can close a session twice (stop path and the rollout's own finally)
+    # a has two open, b none: b gets the next two, where taking turns would give b then a.
+    s4, s5 = f.create(prompt), f.create(prompt)
+    assert [s4._env.url, s5._env.url] == ["http://b:8000", "http://b:8000"]
+    # Two each now, and a is next in turn. Had the double close counted twice, b would look emptier.
+    assert f.create(prompt)._env.url == "http://a:8000"
+
+
 def test_a_session_closes_the_client_it_owns():
     """Left open, each rollout holds an env session until `max_concurrent_envs` is exhausted."""
     closed = []
