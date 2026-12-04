@@ -26,6 +26,9 @@ from .._cli_utils import console
 app = typer.Typer(no_args_is_help=True)
 
 _SCOPES = "sandboxes:read sandboxes:write"
+# OpenEnv's public OAuth client on Groundbox (PKCE, no secret). Override with
+# GROUNDBOX_OAUTH_CLIENT_ID; set it empty to register a client for each login.
+_CLIENT_ID = "gbc_N9uJ9s2zobxBqPp8mDOsfsMW"
 _PAGE = "<!doctype html><title>OpenEnv</title><p style='font-family:sans-serif'>{}</p>"
 
 
@@ -94,16 +97,18 @@ def login(
     server = HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
     redirect_uri = f"http://127.0.0.1:{server.server_port}/callback"
     try:
-        registered = requests.post(
-            f"{origin}/oauth/register",
-            json={
-                "client_name": "OpenEnv",
-                "redirect_uris": ["http://127.0.0.1/callback"],
-            },
-            timeout=30,
-        )
-        registered.raise_for_status()
-        client_id = registered.json()["client_id"]
+        client_id = os.environ.get("GROUNDBOX_OAUTH_CLIENT_ID", _CLIENT_ID)
+        if not client_id:
+            registered = requests.post(
+                f"{origin}/oauth/register",
+                json={
+                    "client_name": "OpenEnv",
+                    "redirect_uris": ["http://127.0.0.1/callback"],
+                },
+                timeout=30,
+            )
+            registered.raise_for_status()
+            client_id = registered.json()["client_id"]
 
         verifier = secrets.token_urlsafe(48)
         challenge = (
