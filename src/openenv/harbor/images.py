@@ -1082,7 +1082,9 @@ def ensure_hf_container_repo(
 
     Matches `hf containers create --exist-ok`: posts to `/api/containers/<namespace>/<name>`,
     leaves visibility unset when `private` is `None` so the namespace default applies, and
-    accepts HTTP 409 when the repository already exists.
+    accepts HTTP 409 when the repository already exists. Like `HfApi.create_repo(exist_ok=True)`,
+    it also accepts HTTP 401, 402 and 403 when the repository exists, so a token that can push
+    but cannot create repositories still works.
 
     Args:
         repository (`str`):
@@ -1120,12 +1122,14 @@ def ensure_hf_container_repo(
         body["private"] = private
     hub_endpoint = (endpoint or constants.ENDPOINT).rstrip("/")
     http_session = session or get_session()
+    api_url = f"{hub_endpoint}/api/containers/{repository}"
+    headers = build_hf_headers(token=resolved_token)
     try:
-        resp = http_session.post(
-            f"{hub_endpoint}/api/containers/{repository}",
-            headers=build_hf_headers(token=resolved_token),
-            json=body,
-        )
+        resp = http_session.post(api_url, headers=headers, json=body)
+        if resp.status_code in {401, 402, 403}:
+            existing = http_session.get(api_url, headers=headers)
+            if existing.status_code == 200:
+                return f"{hub_endpoint}/containers/{repository}"
     except Exception as exc:
         raise HarborImageError(
             f"Could not reach Hugging Face Hub to create {HF_REGISTRY}/{repository} "

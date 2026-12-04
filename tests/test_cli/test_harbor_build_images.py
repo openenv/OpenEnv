@@ -1941,7 +1941,9 @@ def test_resolve_hf_container_registry_credentials_and_realm_guard(
 
 def test_ensure_hf_container_repo_visibility_and_exist_ok():
     calls: list[tuple[str, dict[str, Any], dict[str, str]]] = []
+    lookups: list[tuple[str, dict[str, str]]] = []
     next_status = 200
+    lookup_status = 404
 
     class FakeResp:
         def __init__(
@@ -1970,6 +1972,10 @@ def test_ensure_hf_container_repo_visibility_and_exist_ok():
             return FakeResp(
                 next_status, {"url": "https://huggingface.co/containers/org/tasks"}
             )
+
+        def get(self, url: str, *, headers: dict[str, str]) -> FakeResp:
+            lookups.append((url, headers))
+            return FakeResp(lookup_status)
 
     session = FakeSession()
     url = ensure_hf_container_repo(
@@ -2016,8 +2022,31 @@ def test_ensure_hf_container_repo_visibility_and_exist_ok():
         == "https://huggingface.co/containers/org/tasks"
     )
 
-    # 403 Forbidden explains write access / Container Repos setting and never leaks the token
-    next_status = 403
+    assert lookups == []
+
+    # 401, 402 and 403 mean the token cannot create repositories. It may still push to
+    # one that exists, so those are accepted then, like `HfApi.create_repo(exist_ok=True)`.
+    lookup_status = 200
+    for next_status in (401, 402, 403):
+        lookups.clear()
+        assert (
+            ensure_hf_container_repo(
+                "org/tasks",
+                token="hf_secret_write_token",
+                session=session,
+                endpoint="https://huggingface.co",
+            )
+            == "https://huggingface.co/containers/org/tasks"
+        )
+        assert [url for url, _ in lookups] == [
+            "https://huggingface.co/api/containers/org/tasks"
+        ]
+        lookup_headers = {k.lower(): v for k, v in lookups[0][1].items()}
+        assert lookup_headers["authorization"] == "Bearer hf_secret_write_token"
+
+    # A missing repository still fails. The error explains write access and the
+    # Container Repos setting, and never leaks the token.
+    next_status, lookup_status = 403, 404
     with pytest.raises(HarborImageError, match="Container Repos") as exc_info:
         ensure_hf_container_repo(
             "org/tasks",
@@ -2026,6 +2055,18 @@ def test_ensure_hf_container_repo_visibility_and_exist_ok():
             endpoint="https://huggingface.co",
         )
     assert "hf_secret_write_token" not in str(exc_info.value)
+
+    # Any other failure is reported without looking for an existing repository.
+    next_status, lookup_status = 500, 200
+    lookups.clear()
+    with pytest.raises(HarborImageError, match="HTTP 500"):
+        ensure_hf_container_repo(
+            "org/tasks",
+            token="hf_secret_write_token",
+            session=session,
+            endpoint="https://huggingface.co",
+        )
+    assert lookups == []
 
 
 def test_head_blob_pull_challenge_does_not_poison_push_token_and_retries_429(
