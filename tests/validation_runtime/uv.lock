@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = "==3.12.*"
 resolution-markers = [
     "sys_platform == 'win32'",
@@ -754,8 +754,8 @@ name = "httpcore2"
 version = "2.13.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "h11" },
-    { name = "truststore" },
+    { name = "h11", marker = "sys_platform != 'emscripten'" },
+    { name = "truststore", marker = "sys_platform != 'emscripten'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/15/8c/e925b1c92018abb3a1863ce1549d76d2381e334d21d65d4ac8f65dabd78a/httpcore2-2.13.0.tar.gz", hash = "sha256:2adc8be4fb285fbcd6d894298db3b52c177e74b6674eda3a76bd36be3292a3db", size = 67740, upload-time = "2026-09-14T14:18:04.717Z" }
 wheels = [
@@ -1276,6 +1276,7 @@ requires-dist = [
     { name = "huggingface-hub", specifier = ">=1.29.0" },
     { name = "inspect-ai", marker = "extra == 'inspect'", specifier = ">=0.3.0" },
     { name = "jsonschema", specifier = ">=4.20.0" },
+    { name = "k8s-agent-sandbox", marker = "python_full_version >= '3.11' and extra == 'agent-sandbox'", specifier = ">=1.0.6,<2" },
     { name = "kubernetes", marker = "extra == 'kubernetes'", specifier = ">=29.0.0" },
     { name = "modal", marker = "extra == 'modal'", specifier = ">=1.6.3" },
     { name = "novita-sandbox", marker = "extra == 'novita'", specifier = ">=2.1.1" },
@@ -1294,7 +1295,7 @@ requires-dist = [
     { name = "uvicorn", specifier = ">=0.24.0" },
     { name = "websockets", specifier = ">=15.0.1" },
 ]
-provides-extras = ["daytona", "aca", "modal", "kubernetes", "novita", "inspect", "security", "harbor"]
+provides-extras = ["daytona", "aca", "modal", "kubernetes", "novita", "agent-sandbox", "inspect", "security", "harbor"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1911,8 +1912,8 @@ name = "secretstorage"
 version = "3.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cryptography" },
-    { name = "jeepney" },
+    { name = "cryptography", marker = "sys_platform != 'emscripten' and sys_platform != 'win32'" },
+    { name = "jeepney", marker = "sys_platform != 'emscripten' and sys_platform != 'win32'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/1c/03/e834bcd866f2f8a49a85eaff47340affa3bfa391ee9912a952a1faa68c7b/secretstorage-3.5.0.tar.gz", hash = "sha256:f04b8e4689cbce351744d5537bf6b1329c6fc68f91fa666f60a380edddcd11be", size = 19884, upload-time = "2025-11-23T19:02:53.191Z" }
 wheels = [
