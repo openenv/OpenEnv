@@ -1678,6 +1678,46 @@ def test_oci_append_copies_into_existing_base_and_prior_copy_directories(
     assert (task_dir / "task.toml").is_file()
 
 
+def test_oci_append_copies_into_relative_fhs_dir_under_base_workdir(tmp_path: Path):
+    fake = FakeOCIRegistry()
+    fake.seed_image("harness-hub/base", "v1", workdir="/app", dirs=("app/tmp",))
+    transport = httpx.MockTransport(fake.handler)
+
+    _write_task(
+        tmp_path / "tasks",
+        "relative-dir-dest",
+        dockerfile="FROM ghcr.io/harness-hub/base:v1\nCOPY payload.txt tmp\n",
+        env_files={"payload.txt": "content\n"},
+    )
+
+    with (
+        OCIRegistryClient(
+            http=httpx.Client(transport=transport),
+            username="testuser",
+            password="testpass",
+        ) as reg,
+        OCIRegistryClient(
+            http=httpx.Client(transport=transport), anonymous=True
+        ) as pub,
+    ):
+        summary = build_harbor_images(
+            tmp_path,
+            registry="ghcr.io/harness-hub/out",
+            in_place=True,
+            registry_client=reg,
+            public_client=pub,
+        )
+        pinned = summary["tasks"]["relative-dir-dest"]["image"]
+        _, manifest, _ = pub.resolve_linux_amd64(pinned)
+        appended_digest = manifest["layers"][-1]["digest"]
+        appended_gz = fake.blobs["harness-hub/out"][appended_digest]
+
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(appended_gz)), mode="r:") as t:
+        members = {m.name: m for m in t.getmembers()}
+
+    assert members["app/tmp/payload.txt"].isfile()
+
+
 def test_output_dir_preserves_nested_dataset_hierarchy(tmp_path: Path):
     fake = FakeOCIRegistry()
     fake.seed_image("harness-hub/shared", "v1")

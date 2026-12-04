@@ -1740,7 +1740,10 @@ def _copy_needs_base_inspection(
             )
             or len(resolved_sources) > 1
             or any(p.is_dir() for p in resolved_sources)
-            or dest_rel in known_dirs
+            or (
+                dest_rel in known_dirs
+                and (op.explicit_workdir or op.destination.startswith("/"))
+            )
         )
         if definitely_dir:
             _add_dir_with_parents(known_dirs, dest_rel)
