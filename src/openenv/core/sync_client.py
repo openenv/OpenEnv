@@ -85,6 +85,8 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
         self._loop_thread: threading.Thread | None = None
         self._loop_ready = threading.Event()
         self._loop_init_lock = threading.Lock()
+        self._close_lock = threading.Lock()
+        self._closing = False
         self._async_wrapper_cache: Dict[str, Any] = {}
         self._child_clients: list[SyncEnvClient[ActT, ObsT, StateT]] = []
 
@@ -95,6 +97,12 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
         asyncio.set_event_loop(loop)
         self._loop_ready.set()
         loop.run_forever()
+        # Like asyncio.run(): cancel what is still pending so every waiting
+        # caller gets an answer instead of blocking on a closed loop.
+        while tasks := asyncio.all_tasks(loop):
+            for task in tasks:
+                task.cancel()
+            loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
         loop.close()
 
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
@@ -138,7 +146,12 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
         future: concurrent.futures.Future[Any] = asyncio.run_coroutine_threadsafe(
             coro, loop
         )
-        return future.result()
+        try:
+            return future.result()
+        except concurrent.futures.CancelledError:
+            raise RuntimeError(
+                "Client was closed while this call was pending"
+            ) from None
 
     def _stop_loop(self) -> None:
         """Stop and join background loop thread."""
@@ -217,7 +230,14 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
         return self._run(self._async._state_async())
 
     def close(self) -> None:
-        """Close the connection and clean up resources."""
+        """Close the connection and clean up resources.
+
+        A close() from another thread while one is in progress returns at once.
+        """
+        with self._close_lock:
+            if self._closing:
+                return
+            self._closing = True
         try:
             for child in list(self._child_clients):
                 with suppress(Exception):
@@ -227,6 +247,7 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
             self._run(self._async._close_async())
         finally:
             self._stop_loop()
+            self._closing = False
 
     def new_session(self) -> "SyncEnvClient[ActT, ObsT, StateT]":
         """
