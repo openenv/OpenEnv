@@ -72,8 +72,24 @@ class FakeOCIRegistry:
         arch: str = "amd64",
         multi_arch: bool = False,
         workdir: str = "/",
+        dirs: tuple[str, ...] = (),
     ) -> str:
-        layer_raw = b"base-layer-tar-bytes"
+        tar_buf = io.BytesIO()
+        with tarfile.open(
+            fileobj=tar_buf, mode="w", format=tarfile.PAX_FORMAT
+        ) as base_tar:
+            for d in dirs:
+                d_info = tarfile.TarInfo(name=d.strip("/"))
+                d_info.type = tarfile.DIRTYPE
+                d_info.mode = 0o755
+                d_info.mtime = 0
+                base_tar.addfile(d_info)
+            f_info = tarfile.TarInfo(name="etc/os-release")
+            f_info.size = 3
+            f_info.mode = 0o644
+            f_info.mtime = 0
+            base_tar.addfile(f_info, io.BytesIO(b"ok\n"))
+        layer_raw = tar_buf.getvalue()
         layer_gz = gzip.compress(layer_raw, mtime=0)
         layer_digest = _sha(layer_gz)
         config_doc = {
@@ -1556,6 +1572,193 @@ def test_kaniko_builder_cancels_job_on_interrupt(tmp_path: Path):
     assert canceled == [("job-active-99", "org")]
 
 
+def test_legacy_quoted_env_and_expose_ports_preserved_in_oci_append(tmp_path: Path):
+    parsed = classify_dockerfile(
+        "FROM ghcr.io/org/base:v1\n"
+        'ENV GREETING "hello world"\n'
+        'LABEL org.example.title "My Image"\n'
+        "EXPOSE 8080 53/udp\n"
+        "COPY app.py /app/\n"
+    )
+    assert parsed.is_copy_only is True
+    assert parsed.env == {"GREETING": "hello world"}
+    assert parsed.labels == {"org.example.title": "My Image"}
+    assert parsed.exposed_ports == ("8080/tcp", "53/udp")
+
+    fake = FakeOCIRegistry()
+    fake.seed_image("org/base", "v1")
+    transport = httpx.MockTransport(fake.handler)
+    env_dir = tmp_path / "environment"
+    env_dir.mkdir()
+    (env_dir / "app.py").write_text("x = 1\n", encoding="utf-8")
+    gz, diff_id = build_copy_layer_tar(env_dir, parsed.copy_ops)
+
+    with (
+        OCIRegistryClient(
+            http=httpx.Client(transport=transport), anonymous=True
+        ) as pub,
+        OCIRegistryClient(
+            http=httpx.Client(transport=transport),
+            username="testuser",
+            password="testpass",
+        ) as reg,
+    ):
+        pushed = reg.append_layer(
+            base_image=parsed.base_image,
+            target_repo="ghcr.io/org/out",
+            target_tag="t1",
+            layer_tar_gz=gz,
+            diff_id=diff_id,
+            env=parsed.env,
+            labels=parsed.labels,
+            exposed_ports=parsed.exposed_ports,
+            base_client=pub,
+        )
+        _, _, cfg = pub.resolve_linux_amd64(pushed.image)
+        assert "GREETING=hello world" in cfg["config"]["Env"]
+        assert cfg["config"]["Labels"]["org.example.title"] == "My Image"
+        assert cfg["config"]["ExposedPorts"] == {"8080/tcp": {}, "53/udp": {}}
+
+
+def test_oci_append_copies_into_existing_base_and_prior_copy_directories(
+    tmp_path: Path,
+):
+    fake = FakeOCIRegistry()
+    fake.seed_image(
+        "harness-hub/base", "v1", workdir="/basewd", dirs=("opt/existing_dir",)
+    )
+    transport = httpx.MockTransport(fake.handler)
+
+    task_dir = _write_task(
+        tmp_path / "tasks",
+        "dir-dest",
+        dockerfile=(
+            "FROM ghcr.io/harness-hub/base:v1\n"
+            "COPY sub/ /created_dir/\n"
+            "COPY extra.py /created_dir\n"
+            "COPY tool.py /opt/existing_dir\n"
+            "COPY rel.py .\n"
+        ),
+        env_files={
+            "sub/init.py": "a = 1\n",
+            "extra.py": "b = 2\n",
+            "tool.py": "c = 3\n",
+            "rel.py": "d = 4\n",
+        },
+    )
+
+    with (
+        OCIRegistryClient(
+            http=httpx.Client(transport=transport),
+            username="testuser",
+            password="testpass",
+        ) as reg,
+        OCIRegistryClient(
+            http=httpx.Client(transport=transport), anonymous=True
+        ) as pub,
+    ):
+        summary = build_harbor_images(
+            tmp_path,
+            registry="ghcr.io/harness-hub/out",
+            in_place=True,
+            registry_client=reg,
+            public_client=pub,
+        )
+        assert summary["resolved"] == 1
+        pinned = summary["tasks"]["dir-dest"]["image"]
+        _, manifest, _ = pub.resolve_linux_amd64(pinned)
+        appended_digest = manifest["layers"][-1]["digest"]
+        appended_gz = fake.blobs["harness-hub/out"][appended_digest]
+
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(appended_gz)), mode="r:") as t:
+        members = {m.name: m for m in t.getmembers()}
+
+    assert members["created_dir"].isdir()
+    assert members["created_dir/init.py"].isfile()
+    assert members["created_dir/extra.py"].isfile()
+    assert members["opt/existing_dir/tool.py"].isfile()
+    assert members["basewd/rel.py"].isfile()
+    assert (task_dir / "task.toml").is_file()
+
+
+def test_oci_append_copies_into_relative_fhs_dir_under_base_workdir(tmp_path: Path):
+    fake = FakeOCIRegistry()
+    fake.seed_image("harness-hub/base", "v1", workdir="/app", dirs=("app/tmp",))
+    transport = httpx.MockTransport(fake.handler)
+
+    _write_task(
+        tmp_path / "tasks",
+        "relative-dir-dest",
+        dockerfile="FROM ghcr.io/harness-hub/base:v1\nCOPY payload.txt tmp\n",
+        env_files={"payload.txt": "content\n"},
+    )
+
+    with (
+        OCIRegistryClient(
+            http=httpx.Client(transport=transport),
+            username="testuser",
+            password="testpass",
+        ) as reg,
+        OCIRegistryClient(
+            http=httpx.Client(transport=transport), anonymous=True
+        ) as pub,
+    ):
+        summary = build_harbor_images(
+            tmp_path,
+            registry="ghcr.io/harness-hub/out",
+            in_place=True,
+            registry_client=reg,
+            public_client=pub,
+        )
+        pinned = summary["tasks"]["relative-dir-dest"]["image"]
+        _, manifest, _ = pub.resolve_linux_amd64(pinned)
+        appended_digest = manifest["layers"][-1]["digest"]
+        appended_gz = fake.blobs["harness-hub/out"][appended_digest]
+
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(appended_gz)), mode="r:") as t:
+        members = {m.name: m for m in t.getmembers()}
+
+    assert members["app/tmp/payload.txt"].isfile()
+
+
+def test_output_dir_preserves_nested_dataset_hierarchy(tmp_path: Path):
+    fake = FakeOCIRegistry()
+    fake.seed_image("harness-hub/shared", "v1")
+    transport = httpx.MockTransport(fake.handler)
+
+    src = tmp_path / "dataset"
+    _write_task(
+        src / "tasks" / "physics" / "optics",
+        "lens",
+        docker_image="ghcr.io/harness-hub/shared:v1",
+    )
+    out = tmp_path / "dataset-pinned"
+
+    with (
+        OCIRegistryClient(
+            http=httpx.Client(transport=transport),
+            username="testuser",
+            password="testpass",
+        ) as reg,
+        OCIRegistryClient(
+            http=httpx.Client(transport=transport), anonymous=True
+        ) as pub,
+    ):
+        summary = build_harbor_images(
+            src,
+            output_dir=out,
+            registry_client=reg,
+            public_client=pub,
+        )
+        assert summary["resolved"] == 1
+        assert (out / "tasks" / "physics" / "optics" / "lens" / "task.toml").is_file()
+        assert not (out / "tasks" / "physics__optics__lens").exists()
+        verified = verify_harbor_images(
+            out, anonymous=True, require_digest_pin=True, registry_client=pub
+        )
+        assert verified["tasks"]["physics__optics__lens"]["ok"] is True
+
+
 def test_parse_hf_container_registry_ref_enforces_lowercase_two_segment_repo(
     tmp_path: Path,
 ):
@@ -1914,7 +2117,12 @@ def test_build_harbor_images_cr_hf_co_creates_repo_and_retains_gc_tags(
     fake.expected_creds = ("hf", "hf_write_tok")
 
     # Seed an `hf containers`-style base image with an uncompressed `.tar` layer on cr.hf.co
-    raw_tar = b"uncompressed-xet-base-layer-tar"
+    tar_buf = io.BytesIO()
+    with tarfile.open(fileobj=tar_buf, mode="w", format=tarfile.PAX_FORMAT) as base_tar:
+        info = tarfile.TarInfo(name="etc/os-release")
+        info.size = 3
+        base_tar.addfile(info, io.BytesIO(b"ok\n"))
+    raw_tar = tar_buf.getvalue()
     raw_digest = _sha(raw_tar)
     cfg_bytes = json.dumps(
         {
