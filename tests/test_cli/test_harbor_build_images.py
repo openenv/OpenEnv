@@ -593,7 +593,9 @@ def test_oci_registry_rejects_arm64_only_image():
             client.resolve_linux_amd64("ghcr.io/org/arm:v1")
 
 
-def test_kaniko_hf_jobs_builder_uploads_runs_and_cleans_up(tmp_path: Path):
+def test_kaniko_hf_jobs_builder_uploads_runs_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     env_dir = tmp_path / "environment"
     env_dir.mkdir()
     (env_dir / "Dockerfile").write_text(
@@ -676,6 +678,30 @@ def test_kaniko_hf_jobs_builder_uploads_runs_and_cleans_up(tmp_path: Path):
         parse_kaniko_digest(f"x\nOPENENV_KANIKO_DIGEST={expected_digest}\n")
         == expected_digest
     )
+
+    # On cr.hf.co the push credential defaults to the builder's Hugging Face token.
+    for name in ("OPENENV_REGISTRY_PASSWORD", "REGISTRY_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HF_TOKEN", "hf_ambient_token")
+    KanikoHFJobsBuilder(
+        namespace="harness-hub",
+        poll_interval_s=0.0,
+        hf_token="hf_builder_token",
+        api=FakeHfApi(),
+    ).build(
+        env_dir=env_dir,
+        env_hash="abcdef0123456789" * 4,
+        target_repo="cr.hf.co/harness-hub/tasks",
+        target_tag="task-1",
+    )
+    hf_cfg = json.loads(
+        base64.b64decode(calls["run_job"]["secrets"]["KANIKO_DOCKER_CONFIG_B64"])
+    )
+    assert hf_cfg == {
+        "auths": {
+            "cr.hf.co": {"auth": base64.b64encode(b"hf:hf_builder_token").decode()}
+        }
+    }
 
 
 def test_update_task_toml_preserves_verifier_environment(tmp_path: Path):
@@ -2069,14 +2095,14 @@ def test_ensure_hf_container_repo_visibility_and_exist_ok():
     assert lookups == []
 
 
-def test_head_blob_pull_challenge_does_not_poison_push_token_and_retries_429(
+def test_head_blob_pull_challenge_does_not_poison_push_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """`HEAD /v2/<repo>/blobs/<digest>` challenges with `:pull`; `POST` must still get `:pull,push`."""
     fake = FakeOCIRegistry()
     fake.expected_creds = ("hf", "hf_write_tok")
     fake.seed_image("org/base", "v1")
-    rate_limited_once = {"done": False}
+    token_scopes: list[str] = []
 
     def strict_hf_handler(request: httpx.Request) -> httpx.Response:
         if (
@@ -2084,6 +2110,7 @@ def test_head_blob_pull_challenge_does_not_poison_push_token_and_retries_429(
             and request.url.path == "/api/registry/token"
         ):
             scope = request.url.params.get("scope", "")
+            token_scopes.append(scope)
             auth = request.headers.get("Authorization", "")
             if "push" in scope:
                 expected = "Basic " + base64.b64encode(b"hf:hf_write_tok").decode()
@@ -2095,14 +2122,6 @@ def test_head_blob_pull_challenge_does_not_poison_push_token_and_retries_429(
             return httpx.Response(
                 200, json={"token": fake.valid_pull_token, "expires_in": 300}
             )
-
-        if (
-            request.method == "GET"
-            and "/manifests/" in request.url.path
-            and not rate_limited_once["done"]
-        ):
-            rate_limited_once["done"] = True
-            return httpx.Response(429, headers={"Retry-After": "0"})
 
         # Like real registries, presenting a valid pull-only JWT on a write route returns 403 DENIED.
         auth = request.headers.get("Authorization", "")
@@ -2156,12 +2175,13 @@ def test_head_blob_pull_challenge_does_not_poison_push_token_and_retries_429(
             base_client=pub,
         )
         assert pushed.image.startswith("cr.hf.co/org/tasks@sha256:")
-        assert rate_limited_once["done"] is True
+        # The probe asked for a pull-only token, which is cached apart from the push token.
+        assert token_scopes.count("repository:org/tasks:pull") == 1
+        assert "repository:org/tasks:pull,push" in token_scopes
 
-        # Expired cached tokens are evicted and refreshed before the next request.
-        reg._tokens[("cr.hf.co", "push:org/tasks")] = "Bearer stale-expired-token"
-        reg._token_expiries[("cr.hf.co", "push:org/tasks")] = 0.0
-        pushed_refreshed = reg.append_layer(
+        # A cached token that the registry no longer accepts is replaced.
+        fake.valid_push_token = "tok-push-rotated"
+        pushed_again = reg.append_layer(
             base_image=parsed.base_image,
             target_repo="cr.hf.co/org/tasks",
             target_tag="task-2",
@@ -2170,11 +2190,133 @@ def test_head_blob_pull_challenge_does_not_poison_push_token_and_retries_429(
             workdir=parsed.workdir,
             base_client=pub,
         )
-        assert pushed_refreshed.registry_digest == pushed.registry_digest
-        assert (
-            reg._tokens[("cr.hf.co", "push:org/tasks")]
-            == f"Bearer {fake.valid_push_token}"
+        assert pushed_again.registry_digest == pushed.registry_digest
+
+
+def test_registry_token_is_reused_until_30_seconds_before_it_expires(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    now = [1000.0]
+    monkeypatch.setattr("openenv.harbor.images.time.monotonic", lambda: now[0])
+    fake = FakeOCIRegistry()
+    # The registry accepts both tokens, so only the client's own clock retires the first.
+    fake.valid_pull_token, fake.valid_push_token = "tok-1", "tok-2"
+    fake.seed_image("org/app", "v1")
+    issued: list[str] = []
+    presented: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/token":
+            issued.append(f"tok-{len(issued) + 1}")
+            return httpx.Response(200, json={"token": issued[-1], "expires_in": 600})
+        presented.append(request.headers.get("Authorization"))
+        return fake.handler(request)
+
+    with OCIRegistryClient(
+        http=httpx.Client(transport=httpx.MockTransport(handler)), anonymous=True
+    ) as client:
+        client.resolve_linux_amd64("ghcr.io/org/app:v1")
+        assert issued == ["tok-1"]
+
+        # One second short of the margin, the cached token is still used.
+        now[0] += 569
+        client.resolve_linux_amd64("ghcr.io/org/app:v1")
+        assert issued == ["tok-1"]
+
+        # Inside the margin a new token is requested, and the old one is not sent again.
+        now[0] += 1
+        presented.clear()
+        client.resolve_linux_amd64("ghcr.io/org/app:v1")
+        assert issued == ["tok-1", "tok-2"]
+        assert "Bearer tok-1" not in presented
+
+
+def test_registry_reads_retry_429_and_5xx_and_writes_do_not(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    sleeps: list[float] = []
+    monkeypatch.setattr("openenv.harbor.images.time.sleep", sleeps.append)
+    fake = FakeOCIRegistry(require_push_auth=False)
+    digest = fake.seed_image("org/app", "v1")
+    # Scripted failures for manifest requests, each served to the next request of its method.
+    failures: list[tuple[str, httpx.Response]] = []
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        if (
+            "/manifests/" in request.url.path
+            and failures
+            and failures[0][0] == request.method
+        ):
+            return failures.pop(0)[1]
+        return fake.handler(request)
+
+    with OCIRegistryClient(
+        http=httpx.Client(transport=httpx.MockTransport(flaky)), anonymous=True
+    ) as client:
+        # A read is retried three times, waiting 250 ms and then doubling.
+        failures[:] = [("GET", httpx.Response(status)) for status in (429, 503, 504)]
+        resolved, _, _ = client.resolve_linux_amd64("ghcr.io/org/app:v1")
+        assert resolved.registry_digest == digest
+        assert sleeps == [0.25, 0.5, 1.0]
+
+        # `Retry-After` sets the wait.
+        sleeps.clear()
+        failures[:] = [("GET", httpx.Response(429, headers={"Retry-After": "2"}))]
+        client.resolve_linux_amd64("ghcr.io/org/app:v1")
+        assert sleeps == [2.0]
+
+        # A `Retry-After` above 30 seconds is not waited out.
+        sleeps.clear()
+        failures[:] = [("GET", httpx.Response(429, headers={"Retry-After": "31"}))]
+        with pytest.raises(HarborImageError, match="HTTP 429"):
+            client.resolve_linux_amd64("ghcr.io/org/app:v1")
+        assert sleeps == []
+
+        # The fourth failure in a row is returned.
+        failures[:] = [("GET", httpx.Response(502)) for _ in range(4)]
+        with pytest.raises(HarborImageError, match="HTTP 502"):
+            client.resolve_linux_amd64("ghcr.io/org/app:v1")
+        assert sleeps == [0.25, 0.5, 1.0]
+
+        # A write is sent once: a retry could repeat a push that went through.
+        failures[:] = [("PUT", httpx.Response(503)), ("PUT", httpx.Response(503))]
+        with pytest.raises(HarborImageError, match="HTTP 503"):
+            client.tag_manifest(parse_image_ref("ghcr.io/org/app"), "v1", "v2")
+        assert len(failures) == 1
+        assert "v2" not in fake.manifests["org/app"]
+
+
+def test_cr_hf_co_public_verification_explains_a_private_repository(tmp_path: Path):
+    _write_task(
+        tmp_path / "tasks",
+        "pinned",
+        docker_image="cr.hf.co/org/private@sha256:" + "a" * 64,
+    )
+
+    def private_repo(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "huggingface.co":
+            return httpx.Response(200, json={"token": "anonymous"})
+        return httpx.Response(
+            401,
+            headers={
+                "WWW-Authenticate": (
+                    f'Bearer realm="{HF_REGISTRY_REALM}",service="container_registry",'
+                    'scope="repository:org/private:pull",error="insufficient_scope"'
+                )
+            },
+            text="DENIED",
         )
+
+    with OCIRegistryClient(
+        http=httpx.Client(transport=httpx.MockTransport(private_repo)), anonymous=True
+    ) as pub:
+        summary = build_harbor_images(tmp_path, registry_client=pub, public_client=pub)
+
+    assert summary["failed"] == 1
+    error = summary["tasks"]["pinned"]["error"]
+    assert "HTTP 401" in error
+    assert "repository may be private" in error
+    assert "--no-verify-public" in error
 
 
 def test_build_harbor_images_cr_hf_co_creates_repo_and_retains_gc_tags(
@@ -2411,6 +2553,7 @@ def test_build_harbor_images_cr_hf_co_creates_repo_and_retains_gc_tags(
             tag_prefix="p-",
             in_place=True,
             skip_pinned=False,
+            per_task_receipts_dir=tmp_path / "receipts",
             run_builder=StubRunBuilder(),
             registry_client=reg,
             public_client=pub,
@@ -2423,6 +2566,23 @@ def test_build_harbor_images_cr_hf_co_creates_repo_and_retains_gc_tags(
         assert v3["tasks"]["run-one"]["registry_digest"] == run_digests[2]
         assert tags_of(copy_v2) == [digest_tag(copy_v2)]
         assert tags_of(run_digests[1]) == [digest_tag(run_digests[1])]
+
+        # A run that resumes every task from receipts pushes nothing, so it does not
+        # ask the Hub for the repository again.
+        created_repos.clear()
+        resumed = build_harbor_images(
+            tmp_path / "suite",
+            registry="cr.hf.co/org/tasks",
+            tag_prefix="p-",
+            skip_pinned=False,
+            per_task_receipts_dir=tmp_path / "receipts",
+            run_builder=StubRunBuilder(),
+            registry_client=reg,
+            public_client=pub,
+            hub_session=FakeHubSession(),
+        )
+        assert resumed["resolved"] == 2
+        assert created_repos == []
 
 
 def test_docker_buildx_builder_injects_isolated_hf_credentials(
