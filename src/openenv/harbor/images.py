@@ -3,8 +3,8 @@
 HF Sandbox (and other prebuilt-image Harbor runtimes) require each task's
 ``task.toml`` to set ``[environment].docker_image`` to an already-published,
 publicly pullable ``linux/amd64`` image. This module provides a Spaces-free
-workflow targeting standard OCI registries (GHCR, Docker Hub, private/local
-OCI v2 registries):
+workflow targeting standard OCI registries (Hugging Face Container Registry
+``cr.hf.co``, GHCR, Docker Hub, private/local OCI v2 registries):
 
 1. **Audit** each task's ``environment/`` directory for symlinks, unsafe
    ``COPY``/``ADD`` paths, verifier/solution leakage, and embedded credentials.
@@ -62,6 +62,8 @@ DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 PINNED_IMAGE_RE = re.compile(r"^[^\s@]+@sha256:[0-9a-f]{64}$")
 DEFAULT_KANIKO_IMAGE = "ghcr.io/osscontainertools/kaniko:debug"
 KANIKO_DIGEST_MARKER = "OPENENV_KANIKO_DIGEST="
+HF_REGISTRY = "cr.hf.co"
+HF_REGISTRY_REALM = "https://huggingface.co/api/registry/token"
 
 _OCI_INDEX = "application/vnd.oci.image.index.v1+json"
 _OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
@@ -307,6 +309,18 @@ def parse_image_ref(raw: str) -> ImageRef:
 
     if not repository or repository.startswith("/") or "//" in repository:
         raise ValueError(f"Invalid repository path in image reference: {raw!r}")
+
+    if display_registry == HF_REGISTRY:
+        repo_parts = repository.split("/")
+        if (
+            len(repo_parts) != 2
+            or not all(repo_parts)
+            or repository != repository.lower()
+        ):
+            raise ValueError(
+                f"Invalid {HF_REGISTRY} image reference {raw!r}: "
+                f"expected lowercase '{HF_REGISTRY}/<namespace>/<name>'"
+            )
 
     return ImageRef(
         registry=registry,
@@ -1044,8 +1058,108 @@ def resolve_registry_credentials(
         )
         if user and pwd:
             return user, pwd
+    elif registry == HF_REGISTRY:
+        from huggingface_hub import get_token
+
+        token = password or os.environ.get("HF_TOKEN") or get_token()
+        user = username or "hf"
+        if token:
+            return user, token
 
     return _read_docker_config_auth(registry)
+
+
+def ensure_hf_container_repo(
+    repository: str,
+    *,
+    private: bool | None = None,
+    token: str | None = None,
+    session: Any | None = None,
+    endpoint: str | None = None,
+) -> str:
+    """
+    Create a container repository on Hugging Face Hub if it does not exist.
+
+    Matches `hf containers create --exist-ok`: posts to `/api/containers/<namespace>/<name>`,
+    leaves visibility unset when `private` is `None` so the namespace default applies, and
+    accepts HTTP 409 when the repository already exists. Like `HfApi.create_repo(exist_ok=True)`,
+    it also accepts HTTP 401, 402 and 403 when the repository exists, so a token that can push
+    but cannot create repositories still works.
+
+    Args:
+        repository (`str`):
+            Lowercase `<namespace>/<name>` repository path on `cr.hf.co`.
+        private (`bool`, *optional*):
+            Repository visibility when created. Unset uses the namespace default.
+        token (`str`, *optional*):
+            Hugging Face write token. Falls back to `$HF_TOKEN` or `hf auth login`.
+        session (`Any`, *optional*):
+            HTTP session override for testing.
+        endpoint (`str`, *optional*):
+            Hub endpoint URL override.
+
+    Returns:
+        `str`: Hub URL of the container repository.
+    """
+    from huggingface_hub import constants, get_token
+    from huggingface_hub.errors import HfHubHTTPError
+    from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
+
+    repo_parts = repository.split("/")
+    if len(repo_parts) != 2 or not all(repo_parts) or repository != repository.lower():
+        raise ValueError(
+            f"Invalid {HF_REGISTRY} repository {repository!r}: "
+            "expected lowercase '<namespace>/<name>'"
+        )
+    resolved_token = token or os.environ.get("HF_TOKEN") or get_token()
+    if not resolved_token:
+        raise HarborImageError(
+            f"Cannot create or push to {HF_REGISTRY}/{repository} without a Hugging Face token: "
+            "run `hf auth login` or set HF_TOKEN."
+        )
+    body: dict[str, Any] = {}
+    if private is not None:
+        body["private"] = private
+    hub_endpoint = (endpoint or constants.ENDPOINT).rstrip("/")
+    http_session = session or get_session()
+    api_url = f"{hub_endpoint}/api/containers/{repository}"
+    headers = build_hf_headers(token=resolved_token)
+    try:
+        resp = http_session.post(api_url, headers=headers, json=body)
+        if resp.status_code in {401, 402, 403}:
+            existing = http_session.get(api_url, headers=headers)
+            if existing.status_code == 200:
+                return f"{hub_endpoint}/containers/{repository}"
+    except Exception as exc:
+        raise HarborImageError(
+            f"Could not reach Hugging Face Hub to create {HF_REGISTRY}/{repository} "
+            f"({type(exc).__name__})"
+        ) from exc
+    if resp.status_code != 409:
+        try:
+            hf_raise_for_status(resp)
+        except (HfHubHTTPError, Exception) as exc:
+            namespace = repo_parts[0]
+            if resp.status_code in {401, 403}:
+                raise HarborImageError(
+                    f"Could not create container repository {HF_REGISTRY}/{repository} "
+                    f"(HTTP {resp.status_code}): check that your Hugging Face token has write "
+                    f"access to '{namespace}' and that Container Repos are enabled in Hub Account settings."
+                ) from exc
+            if resp.status_code == 404:
+                raise HarborImageError(
+                    f"Could not create container repository {HF_REGISTRY}/{repository} "
+                    f"(HTTP 404): check that namespace '{namespace}' exists and Container Repos are enabled."
+                ) from exc
+            raise HarborImageError(
+                f"Could not create container repository {HF_REGISTRY}/{repository} "
+                f"(HTTP {resp.status_code})"
+            ) from exc
+    try:
+        url = resp.json().get("url")
+    except (ValueError, AttributeError):
+        url = None
+    return url or f"{hub_endpoint}/containers/{repository}"
 
 
 def build_docker_config_json(registry: str, username: str, password: str) -> bytes:
@@ -1089,6 +1203,7 @@ class OCIRegistryClient:
         self._password = None if anonymous else password
         self._anonymous = anonymous
         self._tokens: dict[tuple[str, str], str] = {}
+        self._token_expiries: dict[tuple[str, str], float] = {}
         self._token_lock = threading.Lock()
 
     def close(self) -> None:
@@ -1161,6 +1276,40 @@ class OCIRegistryClient:
             cur_params = None
         raise HarborImageError(f"Too many redirects requesting {url}")
 
+    def _send_once_or_retry(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        content: bytes | None = None,
+        params: dict[str, str] | list[tuple[str, str]] | None = None,
+        auth: httpx.Auth | None = None,
+    ) -> httpx.Response:
+        attempts = 4 if method in {"GET", "HEAD"} else 1
+        backoff = 0.25
+        for attempt in range(attempts):
+            resp = self._send_with_redirects(
+                method,
+                url,
+                headers=headers,
+                content=content,
+                params=params,
+                auth=auth,
+            )
+            if attempt + 1 >= attempts or resp.status_code not in {429, 502, 503, 504}:
+                return resp
+            retry_after = resp.headers.get("Retry-After", "").strip()
+            if retry_after.isdigit():
+                wait = float(retry_after)
+                if wait > 30.0:
+                    return resp
+            else:
+                wait = backoff
+                backoff *= 2
+            time.sleep(wait)
+        return resp  # pragma: no cover
+
     def _request(
         self,
         method: str,
@@ -1180,24 +1329,35 @@ class OCIRegistryClient:
         req_headers = dict(headers or {})
         token_cache_key = (registry, scope_key)
         is_registry_url = urlsplit(url).netloc.lower() == registry.lower()
+        cached: str | None = None
         if is_registry_url:
             with self._token_lock:
+                exp = self._token_expiries.get(token_cache_key)
+                if exp is not None and time.monotonic() >= exp:
+                    self._tokens.pop(token_cache_key, None)
+                    self._token_expiries.pop(token_cache_key, None)
                 cached = self._tokens.get(token_cache_key)
             if cached:
                 req_headers["Authorization"] = cached
 
-        resp = self._send_with_redirects(
+        resp = self._send_once_or_retry(
             method, url, headers=req_headers, content=content, params=params
         )
         if resp.status_code != 401 or not is_registry_url:
             return resp
+
+        if cached is not None:
+            with self._token_lock:
+                if self._tokens.get(token_cache_key) == cached:
+                    self._tokens.pop(token_cache_key, None)
+                    self._token_expiries.pop(token_cache_key, None)
 
         challenge = resp.headers.get("WWW-Authenticate", "")
         scheme, fields = _parse_www_authenticate(challenge)
         creds = self._credentials_for(registry)
 
         if scheme == "basic":
-            if not creds:
+            if not creds or registry == HF_REGISTRY:
                 return resp
             encoded = base64.b64encode(f"{creds[0]}:{creds[1]}".encode("utf-8")).decode(
                 "ascii"
@@ -1205,26 +1365,50 @@ class OCIRegistryClient:
             auth_header = f"Basic {encoded}"
             with self._token_lock:
                 self._tokens[token_cache_key] = auth_header
+                self._token_expiries.pop(token_cache_key, None)
             req_headers["Authorization"] = auth_header
-            return self._send_with_redirects(
+            return self._send_once_or_retry(
                 method, url, headers=req_headers, content=content, params=params
             )
 
         if scheme != "bearer" or "realm" not in fields:
             return resp
 
+        realm = fields["realm"]
+        realm_parsed = urlsplit(realm)
+        if realm_parsed.scheme not in {"https", "http"} or (
+            realm_parsed.scheme == "http" and not _is_localhost(realm_parsed.netloc)
+        ):
+            raise HarborImageError(f"Refusing insecure token realm URL: {realm}")
+
+        send_creds = creds
+        if send_creds is not None:
+            if registry == HF_REGISTRY:
+                if realm != HF_REGISTRY_REALM:
+                    raise HarborImageError(
+                        f"Refusing to send Hugging Face token to unexpected realm: {realm}"
+                    )
+            elif not _is_localhost(registry) and (
+                realm_parsed.hostname or ""
+            ).lower() in {"huggingface.co", HF_REGISTRY}:
+                send_creds = None
+
         token_params: list[tuple[str, str]] = []
         if "service" in fields:
             token_params.append(("service", fields["service"]))
-        if "scope" in fields:
-            for scope_item in fields["scope"].split():
-                token_params.append(("scope", scope_item))
+        scope = fields.get("scope", "")
+        if scope_key.startswith("push:") and ":pull:" not in scope_key:
+            repo_name = scope_key.split(":", 1)[1]
+            if not scope or scope == f"repository:{repo_name}:pull":
+                scope = f"repository:{repo_name}:pull,push"
+        for scope_item in scope.split():
+            token_params.append(("scope", scope_item))
 
-        auth_resp = self._send_with_redirects(
-            "GET",
-            fields["realm"],
-            params=token_params,
-            auth=httpx.BasicAuth(creds[0], creds[1]) if creds else None,
+        token_req = self._http.build_request("GET", realm, params=token_params)
+        auth_resp = self._http.send(
+            token_req,
+            auth=httpx.BasicAuth(send_creds[0], send_creds[1]) if send_creds else None,
+            follow_redirects=False,
         )
         if auth_resp.status_code != 200:
             return resp
@@ -1233,10 +1417,18 @@ class OCIRegistryClient:
         if not bearer:
             return resp
         auth_header = f"Bearer {bearer}"
+        expires_in = payload.get("expires_in")
+        ttl: float | None = None
+        if isinstance(expires_in, (int, float)) and expires_in > 0:
+            ttl = time.monotonic() + max(10.0, float(expires_in) - 30.0)
         with self._token_lock:
             self._tokens[token_cache_key] = auth_header
+            if ttl is not None:
+                self._token_expiries[token_cache_key] = ttl
+            else:
+                self._token_expiries.pop(token_cache_key, None)
         req_headers["Authorization"] = auth_header
-        return self._send_with_redirects(
+        return self._send_once_or_retry(
             method, url, headers=req_headers, content=content, params=params
         )
 
@@ -1358,7 +1550,7 @@ class OCIRegistryClient:
             "HEAD",
             ref.registry,
             f"/v2/{ref.repository}/blobs/{digest}",
-            scope_key=f"push:{ref.repository}",
+            scope_key=f"pull:{ref.repository}",
         )
         return resp.status_code == 200
 
@@ -1436,6 +1628,12 @@ class OCIRegistryClient:
                 f"Pushed manifest digest mismatch: returned={returned} computed={computed}"
             )
         return computed
+
+    def tag_manifest(self, target: ImageRef, source_ref: str, new_tag: str) -> str:
+        """Point ``new_tag`` at an existing manifest in ``target``."""
+        _, raw, media_type = self._get_manifest_raw(target, source_ref)
+        content_type = media_type or json.loads(raw).get("mediaType") or _OCI_MANIFEST
+        return self._put_manifest(target, new_tag, raw, content_type)
 
     def inspect_base_filesystem(
         self,
@@ -2066,12 +2264,17 @@ class KanikoHFJobsBuilder:
             creds = resolve_registry_credentials(
                 target_ref.registry,
                 username=registry_username,
-                password=registry_password,
+                password=registry_password
+                or (self.hf_token if target_ref.registry == HF_REGISTRY else None),
             )
             if not creds:
+                hint = (
+                    "Run `hf auth login`, set HF_TOKEN, or pass --registry-password."
+                    if target_ref.registry == HF_REGISTRY
+                    else "Set GHCR_TOKEN / REGISTRY_PASSWORD or pass --registry-user / --registry-password."
+                )
                 raise HarborImageError(
-                    f"No push credentials found for {target_ref.registry}. "
-                    "Set GHCR_TOKEN / REGISTRY_PASSWORD or pass --registry-user / --registry-password."
+                    f"No push credentials found for {target_ref.registry}. {hint}"
                 )
             cfg_bytes = build_docker_config_json(
                 target_ref.registry, creds[0], creds[1]
@@ -2188,8 +2391,8 @@ class DockerBuildxBuilder:
         target_repo: str,
         target_tag: str,
         extra_dockerfile: str | None = None,
-        registry_username: str | None = None,  # noqa: ARG002
-        registry_password: str | None = None,  # noqa: ARG002
+        registry_username: str | None = None,
+        registry_password: str | None = None,
     ) -> tuple[str, str | None]:
         target_ref = parse_image_ref(target_repo)
         destination = target_ref.tagged(target_tag)
@@ -2235,6 +2438,60 @@ class DockerBuildxBuilder:
                 cmd.append("--push")
             cmd.append(str(stage_dir))
 
+            run_env: dict[str, str] | None = None
+            if not self.no_push:
+                creds = resolve_registry_credentials(
+                    target_ref.registry,
+                    username=registry_username,
+                    password=registry_password,
+                )
+                if creds:
+                    user_docker = Path(
+                        os.environ.get("DOCKER_CONFIG") or (Path.home() / ".docker")
+                    )
+                    try:
+                        raw_cfg = json.loads(
+                            (user_docker / "config.json").read_text(encoding="utf-8")
+                        )
+                        cfg: dict[str, Any] = (
+                            dict(raw_cfg) if isinstance(raw_cfg, dict) else {}
+                        )
+                    except (OSError, ValueError):
+                        cfg = {}
+                    host = (
+                        "https://index.docker.io/v1/"
+                        if target_ref.registry == "registry-1.docker.io"
+                        else target_ref.registry
+                    )
+                    encoded = base64.b64encode(
+                        f"{creds[0]}:{creds[1]}".encode("utf-8")
+                    ).decode("ascii")
+                    auths = cfg.get("auths")
+                    helpers = cfg.get("credHelpers")
+                    cfg["auths"] = {
+                        **(auths if isinstance(auths, dict) else {}),
+                        host: {"auth": encoded},
+                    }
+                    # Empty helper forces Docker CLI to read `auths[host]` even when `credsStore` is set.
+                    cfg["credHelpers"] = {
+                        **(helpers if isinstance(helpers, dict) else {}),
+                        host: "",
+                    }
+                    docker_cfg_dir = tmp / "docker-config"
+                    docker_cfg_dir.mkdir(mode=0o700)
+                    fd = os.open(
+                        docker_cfg_dir / "config.json",
+                        os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                        0o600,
+                    )
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        json.dump(cfg, fh)
+                    if user_docker.is_dir():
+                        for entry in user_docker.iterdir():
+                            if entry.name != "config.json":
+                                (docker_cfg_dir / entry.name).symlink_to(entry)
+                    run_env = {**os.environ, "DOCKER_CONFIG": str(docker_cfg_dir)}
+
             try:
                 result = subprocess.run(
                     cmd,
@@ -2242,6 +2499,7 @@ class DockerBuildxBuilder:
                     text=True,
                     timeout=self.timeout_s,
                     check=False,
+                    env=run_env,
                 )
             except FileNotFoundError as exc:
                 raise HarborImageError("docker CLI not found on PATH") from exc
@@ -2540,6 +2798,8 @@ def build_harbor_images(
     allow_oci_append: bool = True,
     assume_static_context: bool = False,
     strip_dockerfile_for_shared: bool = False,
+    private: bool | None = None,
+    create_repo: bool = True,
     verify_public: bool = True,
     no_push: bool = False,
     concurrency: int = 4,
@@ -2554,6 +2814,7 @@ def build_harbor_images(
     run_builder: Any | None = None,
     registry_client: OCIRegistryClient | None = None,
     public_client: OCIRegistryClient | None = None,
+    hub_session: Any | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Build/append/verify OCI images for Harbor tasks and stamp ``task.toml`` pins."""
@@ -2595,9 +2856,11 @@ def build_harbor_images(
     needs_registry = any(p.action in {"oci_append", "build"} for p in plans)
     if needs_registry and not registry and not no_push:
         raise HarborImageError(
-            "A target --registry (e.g. ghcr.io/your-org/your-repo) is required to push built images"
+            "A target --registry (e.g. cr.hf.co/your-org/your-repo or ghcr.io/your-org/your-repo) "
+            "is required to push built images"
         )
     effective_registry = registry or "ghcr.io/local/no-push"
+    target_ref = parse_image_ref(effective_registry)
 
     # Load resumable receipts if present (single manifest and/or per-task directory).
     prior_receipts: dict[str, dict[str, Any]] = {}
@@ -2652,31 +2915,11 @@ def build_harbor_images(
     for plan in plans:
         groups.setdefault((plan.action, plan.env_hash), []).append(plan)
 
-    own_reg = registry_client is None
-    own_pub = public_client is None
-    reg_client = registry_client or OCIRegistryClient(
-        username=registry_username,
-        password=registry_password,
-        credential_registry=parse_image_ref(effective_registry).registry,
-    )
-    pub_client = public_client or OCIRegistryClient(anonymous=True)
+    expected_repo_prefix = target_ref.canonical_repo + "@"
 
-    receipts_by_task: dict[str, TaskImageReceipt] = {}
-
-    def verify_pinned(image_ref: str) -> ResolvedImage:
-        verifier = pub_client if verify_public else reg_client
-        resolved, _, _ = verifier.resolve_linux_amd64(image_ref)
-        return resolved
-
-    def execute_group(
-        key: tuple[str, str], members: list[TaskImagePlan]
-    ) -> list[TaskImageReceipt]:
-        action, env_hash = key
-        rep = members[0]
-
-        # Any member receipt represents the shared environment for this group.
-        cached = None
-        expected_repo = parse_image_ref(effective_registry).canonical_repo + "@"
+    def _cached_receipt_for_group(
+        action: str, env_hash: str, members: list[TaskImagePlan]
+    ) -> dict[str, Any] | None:
         for member in members:
             candidate = prior_receipts.get(member.task_id)
             if (
@@ -2687,11 +2930,84 @@ def build_harbor_images(
                 and candidate.get("image")
                 and (
                     action in {"keep_pinned", "verify_shared"}
-                    or candidate["image"].startswith(expected_repo)
+                    or candidate["image"].startswith(expected_repo_prefix)
                 )
             ):
-                cached = candidate
-                break
+                return candidate
+        return None
+
+    if (
+        not no_push
+        and needs_registry
+        and create_repo
+        and target_ref.registry == HF_REGISTRY
+        and any(
+            action in {"oci_append", "build"}
+            and _cached_receipt_for_group(action, env_hash, members) is None
+            for (action, env_hash), members in groups.items()
+        )
+    ):
+        if private is True and verify_public:
+            raise HarborImageError(
+                "--private repositories cannot be pulled anonymously; "
+                "pass --no-verify-public to skip anonymous pull verification (HF Sandbox requires public images)."
+            )
+        hf_creds = resolve_registry_credentials(
+            HF_REGISTRY,
+            username=registry_username,
+            password=registry_password,
+        )
+        ensure_hf_container_repo(
+            target_ref.repository,
+            private=private,
+            token=hf_creds[1] if hf_creds else None,
+            session=hub_session,
+        )
+
+    own_reg = registry_client is None
+    own_pub = public_client is None
+    reg_client = registry_client or OCIRegistryClient(
+        username=registry_username,
+        password=registry_password,
+        credential_registry=target_ref.registry,
+    )
+    pub_client = public_client or OCIRegistryClient(anonymous=True)
+
+    receipts_by_task: dict[str, TaskImageReceipt] = {}
+
+    def verify_pinned(image_ref: str) -> ResolvedImage:
+        verifier = pub_client if verify_public else reg_client
+        try:
+            resolved, _, _ = verifier.resolve_linux_amd64(image_ref)
+        except HarborImageError as exc:
+            if (
+                verify_public
+                and image_ref.startswith(f"{HF_REGISTRY}/")
+                and "HTTP 401" in str(exc)
+            ):
+                raise HarborImageError(
+                    f"{exc} (repository may be private; pass --public when creating the "
+                    f"{HF_REGISTRY} repository, make it public on the Hub, or pass --no-verify-public)"
+                ) from exc
+            raise
+        return resolved
+
+    def tag_by_digest(resolved: ResolvedImage) -> None:
+        # cr.hf.co deletes images that no tag points to, and task tags move on
+        # every rebuild. A tag named after the digest keeps each pin pullable.
+        if target_ref.registry == HF_REGISTRY:
+            digest = resolved.registry_digest
+            tag = sanitize_tag(digest.replace(":", "-"), prefix=tag_prefix)
+            reg_client.tag_manifest(target_ref, digest, tag)
+
+    def execute_group(
+        key: tuple[str, str], members: list[TaskImagePlan]
+    ) -> list[TaskImageReceipt]:
+        action, env_hash = key
+        rep = members[0]
+
+        # Any member receipt represents the shared environment for this group.
+        cached = _cached_receipt_for_group(action, env_hash, members)
         if not no_push and cached is not None:
             public_verified = bool(cached.get("public_pull_verified"))
             if verify_public and not public_verified:
@@ -2818,6 +3134,7 @@ def build_harbor_images(
                     base_client=pub_client,
                 )
                 resolved = verify_pinned(pushed.image)
+                tag_by_digest(resolved)
                 if progress:
                     progress(
                         f"append  {rep.task_id} ({len(members)} task(s)) -> {resolved.image}"
@@ -2869,8 +3186,9 @@ def build_harbor_images(
                     )
                     for m in members
                 ]
-            pinned = parse_image_ref(effective_registry).pinned(digest)
+            pinned = target_ref.pinned(digest)
             resolved = verify_pinned(pinned)
+            tag_by_digest(resolved)
             if progress:
                 progress(
                     f"built   {rep.task_id} ({len(members)} task(s)) -> {resolved.image}"
