@@ -22,7 +22,10 @@ from openenv.harbor.images import (
     classify_dockerfile,
     compute_environment_hash,
     DockerBuildxBuilder,
+    ensure_hf_container_repo,
     HarborImageError,
+    HF_REGISTRY,
+    HF_REGISTRY_REALM,
     KanikoHFJobsBuilder,
     OCIRegistryClient,
     parse_image_ref,
@@ -1551,3 +1554,663 @@ def test_kaniko_builder_cancels_job_on_interrupt(tmp_path: Path):
             target_tag="t1",
         )
     assert canceled == [("job-active-99", "org")]
+
+
+def test_parse_hf_container_registry_ref_enforces_lowercase_two_segment_repo(
+    tmp_path: Path,
+):
+    ref = parse_image_ref("cr.hf.co/openenv/harbor-tasks:v1")
+    assert ref.registry == HF_REGISTRY
+    assert ref.display_registry == HF_REGISTRY
+    assert ref.repository == "openenv/harbor-tasks"
+    assert ref.tag == "v1"
+    assert ref.canonical_repo == "cr.hf.co/openenv/harbor-tasks"
+
+    for bad in (
+        "cr.hf.co/OpenEnv/harbor-tasks",
+        "cr.hf.co/openenv/Harbor-Tasks:v1",
+        "cr.hf.co/openenv",
+        "cr.hf.co/openenv/sub/tasks",
+    ):
+        with pytest.raises(ValueError, match="cr.hf.co"):
+            parse_image_ref(bad)
+
+    _write_task(tmp_path, "t1", dockerfile="FROM python:3.12-slim\n")
+    result = CliRunner().invoke(
+        app,
+        [
+            "build-images",
+            str(tmp_path),
+            "--plan",
+            "--registry",
+            "cr.hf.co/OpenEnv/Tasks",
+        ],
+    )
+    assert result.exit_code != 0
+    assert "cr.hf.co" in result.output
+
+
+def test_resolve_hf_container_registry_credentials_and_realm_guard(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("DOCKER_CONFIG", "/nonexistent")
+    monkeypatch.delenv("OPENENV_REGISTRY_USERNAME", raising=False)
+    monkeypatch.delenv("OPENENV_REGISTRY_PASSWORD", raising=False)
+    monkeypatch.delenv("REGISTRY_USERNAME", raising=False)
+    monkeypatch.delenv("REGISTRY_PASSWORD", raising=False)
+    monkeypatch.setenv("HF_TOKEN", "hf_env_token_value_123456")
+
+    assert resolve_registry_credentials("cr.hf.co") == (
+        "hf",
+        "hf_env_token_value_123456",
+    )
+    # Registry-specific HF_TOKEN still applies when reading a cr.hf.co base image,
+    # while never being sent to unrelated registries.
+    assert resolve_registry_credentials("cr.hf.co", registry_scoped=False) == (
+        "hf",
+        "hf_env_token_value_123456",
+    )
+    assert (
+        resolve_registry_credentials("untrusted.example", registry_scoped=False) is None
+    )
+
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.setattr("huggingface_hub.get_token", lambda: "hf_saved_login_token_999")
+    assert resolve_registry_credentials("cr.hf.co") == (
+        "hf",
+        "hf_saved_login_token_999",
+    )
+
+    # 1) cr.hf.co must never send HF_TOKEN on a Basic challenge or to a non-Hub realm,
+    #    nor follow a redirect from the Hub token endpoint.
+    seen_auths: list[tuple[str, str | None]] = []
+
+    def bad_realm_handler(request: httpx.Request) -> httpx.Response:
+        seen_auths.append((str(request.url), request.headers.get("Authorization")))
+        if request.url.path.endswith("/basic"):
+            return httpx.Response(401, headers={"WWW-Authenticate": 'Basic realm="hf"'})
+        if request.url.path.endswith("/spoof"):
+            return httpx.Response(
+                401,
+                headers={
+                    "WWW-Authenticate": 'Bearer realm="https://evil.example/token",service="container_registry"'
+                },
+            )
+        if request.url.path.endswith("/redirect-realm"):
+            return httpx.Response(
+                401,
+                headers={
+                    "WWW-Authenticate": f'Bearer realm="{HF_REGISTRY_REALM}",service="container_registry"'
+                },
+            )
+        if str(request.url).startswith(HF_REGISTRY_REALM):
+            return httpx.Response(
+                307, headers={"Location": "https://evil.example/steal"}
+            )
+        return httpx.Response(200)
+
+    monkeypatch.setenv("HF_TOKEN", "hf_super_secret_token_val")
+    with OCIRegistryClient(
+        http=httpx.Client(transport=httpx.MockTransport(bad_realm_handler)),
+        credential_registry="cr.hf.co",
+    ) as client:
+        basic_resp = client._request(
+            "GET", "cr.hf.co", "/v2/org/repo/manifests/basic", scope_key="pull:org/repo"
+        )
+        assert basic_resp.status_code == 401
+
+        with pytest.raises(HarborImageError, match="unexpected realm"):
+            client._request(
+                "GET",
+                "cr.hf.co",
+                "/v2/org/repo/manifests/spoof",
+                scope_key="pull:org/repo",
+            )
+
+        redirect_resp = client._request(
+            "GET",
+            "cr.hf.co",
+            "/v2/org/repo/manifests/redirect-realm",
+            scope_key="pull:org/repo",
+        )
+        assert redirect_resp.status_code == 401
+
+    assert not any("evil.example" in url for url, _ in seen_auths)
+    assert [
+        auth for url, auth in seen_auths if not url.startswith(HF_REGISTRY_REALM)
+    ] == [
+        None,
+        None,
+        None,
+    ]
+
+    # 2) Non-HF registries must never send their login to huggingface.co's token realm.
+    seen_non_hf_realm_auth: list[str | None] = []
+
+    def cross_realm_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "ghcr.io":
+            return httpx.Response(
+                401,
+                headers={
+                    "WWW-Authenticate": f'Bearer realm="{HF_REGISTRY_REALM}",service="container_registry"'
+                },
+            )
+        seen_non_hf_realm_auth.append(request.headers.get("Authorization"))
+        return httpx.Response(401)
+
+    with OCIRegistryClient(
+        http=httpx.Client(transport=httpx.MockTransport(cross_realm_handler)),
+        username="octo",
+        password="ghp_secret",
+        credential_registry="ghcr.io",
+    ) as ghcr_client:
+        ghcr_client._request(
+            "GET", "ghcr.io", "/v2/org/repo/manifests/v1", scope_key="pull:org/repo"
+        )
+    assert seen_non_hf_realm_auth == [None]
+
+
+def test_ensure_hf_container_repo_visibility_and_exist_ok():
+    calls: list[tuple[str, dict[str, Any], dict[str, str]]] = []
+    next_status = 200
+
+    class FakeResp:
+        def __init__(
+            self, status_code: int, body: dict[str, Any] | None = None
+        ) -> None:
+            self.status_code = status_code
+            self._body = body or {}
+            self.headers: dict[str, str] = {}
+            self.text = json.dumps(self._body)
+
+        def json(self) -> dict[str, Any]:
+            return self._body
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                import requests
+
+                err = requests.HTTPError(f"HTTP {self.status_code}", response=self)
+                raise err
+
+    class FakeSession:
+        def post(
+            self, url: str, *, headers: dict[str, str], json: dict[str, Any]
+        ) -> FakeResp:
+            calls.append((url, json, headers))
+            return FakeResp(
+                next_status, {"url": "https://huggingface.co/containers/org/tasks"}
+            )
+
+    session = FakeSession()
+    url = ensure_hf_container_repo(
+        "org/tasks",
+        private=None,
+        token="hf_secret_write_token",
+        session=session,
+        endpoint="https://huggingface.co",
+    )
+    assert url == "https://huggingface.co/containers/org/tasks"
+    # Unset `private` sends `{}` so the namespace's default visibility applies (matching `hf containers create`).
+    assert calls[-1][0] == "https://huggingface.co/api/containers/org/tasks"
+    assert calls[-1][1] == {}
+    lower_headers = {k.lower(): v for k, v in calls[-1][2].items()}
+    assert lower_headers["authorization"] == "Bearer hf_secret_write_token"
+
+    ensure_hf_container_repo(
+        "org/tasks",
+        private=True,
+        token="hf_secret_write_token",
+        session=session,
+        endpoint="https://huggingface.co",
+    )
+    assert calls[-1][1] == {"private": True}
+
+    ensure_hf_container_repo(
+        "org/tasks",
+        private=False,
+        token="hf_secret_write_token",
+        session=session,
+        endpoint="https://huggingface.co",
+    )
+    assert calls[-1][1] == {"private": False}
+
+    # 409 Conflict succeeds (exist_ok)
+    next_status = 409
+    assert (
+        ensure_hf_container_repo(
+            "org/tasks",
+            token="hf_secret_write_token",
+            session=session,
+            endpoint="https://huggingface.co",
+        )
+        == "https://huggingface.co/containers/org/tasks"
+    )
+
+    # 403 Forbidden explains write access / Container Repos setting and never leaks the token
+    next_status = 403
+    with pytest.raises(HarborImageError, match="Container Repos") as exc_info:
+        ensure_hf_container_repo(
+            "org/tasks",
+            token="hf_secret_write_token",
+            session=session,
+            endpoint="https://huggingface.co",
+        )
+    assert "hf_secret_write_token" not in str(exc_info.value)
+
+
+def test_head_blob_pull_challenge_does_not_poison_push_token_and_retries_429(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """`HEAD /v2/<repo>/blobs/<digest>` challenges with `:pull`; `POST` must still get `:pull,push`."""
+    fake = FakeOCIRegistry()
+    fake.expected_creds = ("hf", "hf_write_tok")
+    fake.seed_image("org/base", "v1")
+    rate_limited_once = {"done": False}
+
+    def strict_hf_handler(request: httpx.Request) -> httpx.Response:
+        if (
+            request.url.host == "huggingface.co"
+            and request.url.path == "/api/registry/token"
+        ):
+            scope = request.url.params.get("scope", "")
+            auth = request.headers.get("Authorization", "")
+            if "push" in scope:
+                expected = "Basic " + base64.b64encode(b"hf:hf_write_tok").decode()
+                if auth != expected:
+                    return httpx.Response(401, json={"error": "unauthorized"})
+                return httpx.Response(
+                    200, json={"token": fake.valid_push_token, "expires_in": 300}
+                )
+            return httpx.Response(
+                200, json={"token": fake.valid_pull_token, "expires_in": 300}
+            )
+
+        if (
+            request.method == "GET"
+            and "/manifests/" in request.url.path
+            and not rate_limited_once["done"]
+        ):
+            rate_limited_once["done"] = True
+            return httpx.Response(429, headers={"Retry-After": "0"})
+
+        # Like real registries, presenting a valid pull-only JWT on a write route returns 403 DENIED.
+        auth = request.headers.get("Authorization", "")
+        if (
+            request.method in {"POST", "PUT"}
+            and auth == f"Bearer {fake.valid_pull_token}"
+        ):
+            return httpx.Response(
+                403,
+                json={"errors": [{"code": "DENIED", "message": "push access denied"}]},
+            )
+
+        resp = fake.handler(request)
+        if resp.status_code == 401 and "WWW-Authenticate" in resp.headers:
+            # Rewrite challenge realm to Hugging Face's token endpoint
+            hdr = resp.headers["WWW-Authenticate"]
+            hdr = hdr.replace(
+                f"{request.url.scheme}://{request.url.netloc.decode()}/token",
+                HF_REGISTRY_REALM,
+            )
+            return httpx.Response(401, headers={"WWW-Authenticate": hdr})
+        return resp
+
+    monkeypatch.setenv("HF_TOKEN", "hf_write_tok")
+    monkeypatch.setenv("DOCKER_CONFIG", "/nonexistent")
+    transport = httpx.MockTransport(strict_hf_handler)
+
+    env_dir = tmp_path / "environment"
+    (env_dir / "source").mkdir(parents=True)
+    (env_dir / "source" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    parsed = classify_dockerfile(
+        "FROM cr.hf.co/org/base:v1\nWORKDIR /app\nCOPY source/ /app/\n"
+    )
+    gz, diff_id = build_copy_layer_tar(env_dir, parsed.copy_ops)
+
+    with (
+        OCIRegistryClient(
+            http=httpx.Client(transport=transport), anonymous=True
+        ) as pub,
+        OCIRegistryClient(
+            http=httpx.Client(transport=transport), credential_registry="cr.hf.co"
+        ) as reg,
+    ):
+        pushed = reg.append_layer(
+            base_image=parsed.base_image,
+            target_repo="cr.hf.co/org/tasks",
+            target_tag="task-1",
+            layer_tar_gz=gz,
+            diff_id=diff_id,
+            workdir=parsed.workdir,
+            base_client=pub,
+        )
+        assert pushed.image.startswith("cr.hf.co/org/tasks@sha256:")
+        assert rate_limited_once["done"] is True
+
+        # Expired cached tokens are evicted and refreshed before the next request.
+        reg._tokens[("cr.hf.co", "push:org/tasks")] = "Bearer stale-expired-token"
+        reg._token_expiries[("cr.hf.co", "push:org/tasks")] = 0.0
+        pushed_refreshed = reg.append_layer(
+            base_image=parsed.base_image,
+            target_repo="cr.hf.co/org/tasks",
+            target_tag="task-2",
+            layer_tar_gz=gz,
+            diff_id=diff_id,
+            workdir=parsed.workdir,
+            base_client=pub,
+        )
+        assert pushed_refreshed.registry_digest == pushed.registry_digest
+        assert (
+            reg._tokens[("cr.hf.co", "push:org/tasks")]
+            == f"Bearer {fake.valid_push_token}"
+        )
+
+
+def test_build_harbor_images_cr_hf_co_creates_repo_and_retains_gc_tags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    fake = FakeOCIRegistry()
+    fake.expected_creds = ("hf", "hf_write_tok")
+
+    # Seed an `hf containers`-style base image with an uncompressed `.tar` layer on cr.hf.co
+    raw_tar = b"uncompressed-xet-base-layer-tar"
+    raw_digest = _sha(raw_tar)
+    cfg_bytes = json.dumps(
+        {
+            "os": "linux",
+            "architecture": "amd64",
+            "config": {"Env": ["PATH=/usr/bin:/bin"], "WorkingDir": "/"},
+            "rootfs": {"type": "layers", "diff_ids": [raw_digest]},
+            "history": [{"created_by": "hf-containers"}],
+        },
+        sort_keys=True,
+    ).encode()
+    cfg_digest = _sha(cfg_bytes)
+    base_manifest = json.dumps(
+        {
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "config": {
+                "mediaType": "application/vnd.oci.image.config.v1+json",
+                "size": len(cfg_bytes),
+                "digest": cfg_digest,
+            },
+            "layers": [
+                {
+                    "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                    "size": len(raw_tar),
+                    "digest": raw_digest,
+                }
+            ],
+        },
+        sort_keys=True,
+    ).encode()
+    fake.blobs["org/base"] = {raw_digest: raw_tar, cfg_digest: cfg_bytes}
+    fake.manifests["org/base"] = {
+        "v1": (base_manifest, "application/vnd.oci.image.manifest.v1+json"),
+        _sha(base_manifest): (
+            base_manifest,
+            "application/vnd.oci.image.manifest.v1+json",
+        ),
+    }
+    run_v1_digest = fake.seed_image("org/tasks", "seeded-run-v1")
+    run_v2_digest = fake.seed_image("org/tasks", "seeded-run-v2")
+
+    def hf_cdn_handler(request: httpx.Request) -> httpx.Response:
+        if (
+            request.url.host == "huggingface.co"
+            and request.url.path == "/api/registry/token"
+        ):
+            scope = request.url.params.get("scope", "")
+            auth = request.headers.get("Authorization", "")
+            if "push" in scope:
+                expected = "Basic " + base64.b64encode(b"hf:hf_write_tok").decode()
+                if auth != expected:
+                    return httpx.Response(401, json={"error": "unauthorized"})
+                return httpx.Response(200, json={"token": fake.valid_push_token})
+            return httpx.Response(200, json={"token": fake.valid_pull_token})
+
+        if request.url.host == "us.aws.cdn.hf.co":
+            # Signed Xet CDN redirect must not receive registry Authorization headers
+            assert "Authorization" not in request.headers
+            _, repo_part, digest = request.url.path.split("/", 2)
+            repo = repo_part.replace("__", "/")
+            return httpx.Response(200, content=fake.blobs[repo][digest])
+
+        if (
+            request.url.host == "cr.hf.co"
+            and request.method == "GET"
+            and "/blobs/" in request.url.path
+            and request.headers.get("Authorization")
+            in {f"Bearer {fake.valid_pull_token}", f"Bearer {fake.valid_push_token}"}
+        ):
+            repo, digest = request.url.path[len("/v2/") :].split("/blobs/", 1)
+            if digest in fake.blobs.get(repo, {}):
+                return httpx.Response(
+                    307,
+                    headers={
+                        "Location": f"https://us.aws.cdn.hf.co/{repo.replace('/', '__')}/{digest}?sig=ok"
+                    },
+                )
+
+        resp = fake.handler(request)
+        if resp.status_code == 401 and "WWW-Authenticate" in resp.headers:
+            hdr = resp.headers["WWW-Authenticate"].replace(
+                f"{request.url.scheme}://{request.url.netloc.decode()}/token",
+                HF_REGISTRY_REALM,
+            )
+            return httpx.Response(401, headers={"WWW-Authenticate": hdr})
+        return resp
+
+    created_repos: list[tuple[str, dict[str, Any]]] = []
+
+    class FakeHubSession:
+        def post(
+            self, url: str, *, headers: dict[str, str], json: dict[str, Any]
+        ) -> SimpleNamespace:
+            created_repos.append((url, json))
+            return SimpleNamespace(
+                status_code=200,
+                headers={},
+                json=lambda: {"url": "https://huggingface.co/containers/org/tasks"},
+                raise_for_status=lambda: None,
+            )
+
+    monkeypatch.setenv("HF_TOKEN", "hf_write_tok")
+    monkeypatch.setenv("DOCKER_CONFIG", "/nonexistent")
+    transport = httpx.MockTransport(hf_cdn_handler)
+
+    suite = tmp_path / "suite" / "tasks"
+    copy_task = _write_task(
+        suite,
+        "copy-one",
+        dockerfile="FROM cr.hf.co/org/base:v1\nWORKDIR /app\nCOPY app.py /app/app.py\n",
+        env_files={"app.py": "v = 1\n"},
+    )
+    run_task = _write_task(
+        suite,
+        "run-one",
+        dockerfile="FROM cr.hf.co/org/base:v1\nRUN echo v1\n",
+    )
+
+    # Conflicting --private + verify_public=True fails fast before creating repo or building
+    with pytest.raises(HarborImageError, match="--no-verify-public"):
+        build_harbor_images(
+            tmp_path / "suite",
+            registry="cr.hf.co/org/tasks",
+            private=True,
+            verify_public=True,
+            hub_session=FakeHubSession(),
+        )
+    assert created_repos == []
+
+    current_run_digest = {"digest": run_v1_digest}
+
+    class StubRunBuilder:
+        def build(self, **kwargs: Any) -> tuple[str, str]:
+            d = current_run_digest["digest"]
+            raw, mt = fake.manifests["org/tasks"][d]
+            fake.manifests["org/tasks"][kwargs["target_tag"]] = (raw, mt)
+            return d, "job-hf-1"
+
+    with (
+        OCIRegistryClient(
+            http=httpx.Client(transport=transport),
+            credential_registry="cr.hf.co",
+        ) as reg,
+        OCIRegistryClient(
+            http=httpx.Client(transport=transport), anonymous=True
+        ) as pub,
+    ):
+        v1 = build_harbor_images(
+            tmp_path / "suite",
+            registry="cr.hf.co/org/tasks",
+            in_place=True,
+            run_builder=StubRunBuilder(),
+            registry_client=reg,
+            public_client=pub,
+            hub_session=FakeHubSession(),
+        )
+        assert v1["resolved"] == 2
+        assert created_repos == [
+            ("https://huggingface.co/api/containers/org/tasks", {})
+        ]
+        copy_v1_digest = v1["tasks"]["copy-one"]["registry_digest"]
+        copy_v1_hash = v1["tasks"]["copy-one"]["env_hash"][:12]
+        run_v1_hash = v1["tasks"]["run-one"]["env_hash"][:12]
+        assert f"env-{copy_v1_hash}" in fake.manifests["org/tasks"]
+        assert f"env-{run_v1_hash}" in fake.manifests["org/tasks"]
+
+        # Modify both single-task Dockerfiles and rebuild into the same cr.hf.co repo:
+        # `:copy-one` and `:run-one` advance to v2, while `:env-<v1_hash>` tags remain
+        # pointing at v1 manifests so cr.hf.co GC does not delete v1 `@sha256:` pins.
+        (copy_task / "environment" / "app.py").write_text("v = 2\n", encoding="utf-8")
+        (run_task / "environment" / "Dockerfile").write_text(
+            "FROM cr.hf.co/org/base:v1\nRUN echo v2\n", encoding="utf-8"
+        )
+        current_run_digest["digest"] = run_v2_digest
+
+        v2 = build_harbor_images(
+            tmp_path / "suite",
+            registry="cr.hf.co/org/tasks",
+            in_place=True,
+            skip_pinned=False,
+            run_builder=StubRunBuilder(),
+            registry_client=reg,
+            public_client=pub,
+            hub_session=FakeHubSession(),
+        )
+        assert v2["resolved"] == 2
+        assert v2["tasks"]["copy-one"]["registry_digest"] != copy_v1_digest
+        assert (
+            _sha(fake.manifests["org/tasks"][f"env-{copy_v1_hash}"][0])
+            == copy_v1_digest
+        )
+        assert (
+            _sha(fake.manifests["org/tasks"][f"env-{run_v1_hash}"][0]) == run_v1_digest
+        )
+
+
+def test_docker_buildx_builder_injects_isolated_hf_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    user_docker = tmp_path / "user-docker"
+    (user_docker / "buildx").mkdir(parents=True)
+    (user_docker / "config.json").write_text(
+        json.dumps(
+            {
+                "credsStore": "osxkeychain",
+                "auths": {"ghcr.io": {"auth": base64.b64encode(b"u:p").decode()}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DOCKER_CONFIG", str(user_docker))
+    monkeypatch.setenv("HF_TOKEN", "hf_buildx_push_secret")
+
+    env_dir = tmp_path / "environment"
+    env_dir.mkdir()
+    (env_dir / "Dockerfile").write_text(
+        "FROM python:3.12-slim\nRUN echo ok\n", encoding="utf-8"
+    )
+    expected = "sha256:" + "8" * 64
+    captured_cfg: dict[str, Any] = {}
+    saw_buildx_symlink = {"ok": False}
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> SimpleNamespace:
+        run_env = kwargs.get("env") or {}
+        cfg_dir = Path(run_env["DOCKER_CONFIG"])
+        assert cfg_dir != user_docker
+        saw_buildx_symlink["ok"] = (cfg_dir / "buildx").is_symlink()
+        captured_cfg.update(
+            json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
+        )
+        meta_idx = cmd.index("--metadata-file") + 1
+        Path(cmd[meta_idx]).write_text(
+            json.dumps({"containerimage.digest": expected}), encoding="utf-8"
+        )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("openenv.harbor.images.subprocess.run", fake_run)
+    digest, _ = DockerBuildxBuilder().build(
+        env_dir=env_dir,
+        env_hash="1" * 64,
+        target_repo="cr.hf.co/openenv/tasks",
+        target_tag="t1",
+    )
+    assert digest == expected
+    assert saw_buildx_symlink["ok"] is True
+    assert captured_cfg["credsStore"] == "osxkeychain"
+    assert captured_cfg["credHelpers"]["cr.hf.co"] == ""
+    assert "ghcr.io" in captured_cfg["auths"]
+    assert (
+        base64.b64decode(captured_cfg["auths"]["cr.hf.co"]["auth"]).decode()
+        == "hf:hf_buildx_push_secret"
+    )
+
+
+def test_cli_build_images_forwards_private_and_public_visibility_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    seen_private: list[bool | None] = []
+
+    def fake_build(root: Path, **kwargs: Any) -> dict[str, Any]:
+        seen_private.append(kwargs.get("private"))
+        return {
+            "total_tasks": 0,
+            "unique_environments": 0,
+            "resolved": 0,
+            "built_no_push": 0,
+            "failed": 0,
+            "actions": {
+                "keep_pinned": 0,
+                "verify_shared": 0,
+                "oci_append": 0,
+                "build": 0,
+            },
+            "registry": kwargs.get("registry"),
+            "tasks": {},
+        }
+
+    monkeypatch.setattr("openenv.harbor.images.build_harbor_images", fake_build)
+
+    for extra_flags, expected in [
+        ([], None),
+        (["--public"], False),
+        (["--private", "--no-verify-public"], True),
+    ]:
+        res = CliRunner().invoke(
+            app,
+            [
+                "build-images",
+                str(tmp_path),
+                "--registry",
+                "cr.hf.co/org/tasks",
+                "--json",
+                *extra_flags,
+            ],
+        )
+        assert res.exit_code == 0, res.output
+
+    assert seen_private == [None, False, True]
