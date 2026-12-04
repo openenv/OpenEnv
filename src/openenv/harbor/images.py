@@ -2448,7 +2448,7 @@ class DockerBuildxBuilder:
                 if creds:
                     user_docker = Path(
                         os.environ.get("DOCKER_CONFIG") or (Path.home() / ".docker")
-                    )
+                    ).resolve()
                     try:
                         raw_cfg = json.loads(
                             (user_docker / "config.json").read_text(encoding="utf-8")
