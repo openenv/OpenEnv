@@ -331,11 +331,14 @@ def boundary(monkeypatch, task):
                 await hook(None)
             self.verifier_calls += 1
             call = (self.role, self.verifier_calls)
-            if call in state.verifier_failures:
-                raise _harbor_error(state.verifier_failures[call])
             raw = state.verifier_rewards.get(call, self.raw)
             # Like Harbor's verifier, every call first discards earlier rewards.
             self.paths.reward_json_path.unlink(missing_ok=True)
+            if call in state.verifier_failures:
+                if state.verifier_rewards.get(call) is not None:
+                    # A verifier can write its reward file and still fail.
+                    self.paths.reward_json_path.write_bytes(raw)
+                raise _harbor_error(state.verifier_failures[call])
             if raw is None:
                 raise _harbor_error("RewardFileNotFoundError")
             self.paths.reward_json_path.write_bytes(raw)
@@ -1749,14 +1752,33 @@ def test_a_failed_verifier_call_is_an_error(task, separate):
 @pytest.mark.parametrize("call", [1, 2])
 def test_a_verifier_timeout_on_an_extra_call_fails_the_package(task, separate, call):
     separate.verifier_failures[("oracle", call)] = "VerifierTimeoutError"
+    # Harbor's own call would fail differently.
+    separate.verifier_rewards[("oracle", 3)] = None
     report = run_validation(task, sandbox="hf-sandbox")
     startup = result(report, "runtime.startup")
     assert startup.status is CheckStatus.FAIL
     assert startup.evidence[0] == "native Harbor subject failed during verifier"
     assert startup.measured["failures"] == [
-        f"Harbor subject failed during verifier call {call} (VerifierTimeoutError)"
+        "Harbor subject failed during verifier (VerifierTimeoutError)"
     ]
     assert result(report, "semantic.verifier_determinism").status is CheckStatus.SKIP
+    assert verifier_calls(separate)["oracle"] == call
+
+
+@pytest.mark.parametrize(
+    "failure", ["VerifierTimeoutError", "VerifierOutputParseError"]
+)
+def test_an_unsafe_reward_file_from_an_extra_call_is_a_host_failure(
+    task, separate, tmp_path, failure
+):
+    separate.verifier_failures[("oracle", 1)] = failure
+    separate.verifier_rewards[("oracle", 1)] = b"{" + b" " * harbor._MAX_REWARD_BYTES
+    artifacts = tmp_path / "unsafe-reward"
+    report = run_validation(task, sandbox="hf-sandbox", artifacts_dir=artifacts)
+    # As on Harbor's own call, the unsafe file outranks the call's own failure.
+    assert result(report, "runtime.startup").status is CheckStatus.ERROR
+    oracle = json.loads((artifacts / "harbor-evidence.json").read_text())["trials"][1]
+    assert oracle["failure"] == "UnsafeRewardArtifact"
 
 
 def test_verifier_calls_repeat_only_at_the_semantic_level(task, separate):

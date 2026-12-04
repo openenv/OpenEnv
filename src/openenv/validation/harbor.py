@@ -904,22 +904,24 @@ async def _trial(
                 for call in range(1, _VERIFIER_CALLS):
                     outcome = {"raw": {}}
                     try:
-                        try:
-                            await verify()
-                            outcome["parsed"] = trial.result.verifier_result.rewards
-                        finally:
-                            for filename, path in (
-                                ("reward.json", trial.paths.reward_json_path),
-                                ("reward.txt", trial.paths.reward_text_path),
-                            ):
-                                raw = _read_output(path, trial.paths.trial_dir)
-                                if raw is not None:
-                                    outcome["raw"][filename] = raw
-                                    raw_files[f"verifier-call-{call}/{filename}"] = raw
-                                # A final call that fails early must not inherit these.
-                                path.unlink(missing_ok=True)
+                        await verify()
+                        outcome["parsed"] = trial.result.verifier_result.rewards
                     except Exception as exc:
+                        # A timeout ends the trial, as it does on Harbor's own call.
+                        if type(exc).__name__ == "VerifierTimeoutError":
+                            raise
                         outcome["failure"] = type(exc).__name__
+                    # An unsafe reward file ends the trial; the final scan reports it.
+                    for filename, path in (
+                        ("reward.json", trial.paths.reward_json_path),
+                        ("reward.txt", trial.paths.reward_text_path),
+                    ):
+                        raw = _read_output(path, trial.paths.trial_dir)
+                        if raw is not None:
+                            outcome["raw"][filename] = raw
+                            raw_files[f"verifier-call-{call}/{filename}"] = raw
+                        # A final call that fails early must not inherit these.
+                        path.unlink(missing_ok=True)
                     repeats.append(outcome)
                 await verify()
 
@@ -1000,13 +1002,6 @@ async def _trial(
                     f"Harbor subject failed during {subject_phase} ({failure})"
                 )
             raise NativeEvidenceError("Harbor Trial returned exception_info")
-        for call, outcome in enumerate(repeats, start=1):
-            if outcome.get("failure") == "VerifierTimeoutError":
-                record["subject_error"] = "verifier"
-                raise NativeEvidenceError(
-                    f"Harbor subject failed during verifier call {call} "
-                    "(VerifierTimeoutError)"
-                )
         if "container_id" not in record:
             raise NativeEvidenceError("Harbor Trial has no actual AGENT_START identity")
         for filename, path in (
