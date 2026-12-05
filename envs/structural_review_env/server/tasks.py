@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import random
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 try:
     from .punching_shear import generate_task
@@ -25,13 +25,20 @@ except ImportError as exc:
     from server.punching_shear import generate_task
 
 SOURCES = ("expert", "generated", "mixed")
-DEFAULT_DATA_FILE = (
-    Path(__file__).resolve().parent.parent / "data" / "expert_tasks.jsonl"
-)
+DATA_FILE = Path(__file__).resolve().parent.parent / "data" / "expert_tasks.jsonl"
 
 
 def answer_instructions(answer_format: Dict[str, str]) -> str:
-    """Closing instruction that names the keys of the JSON answer."""
+    """
+    Closing instruction of a task, naming the keys of the JSON answer.
+
+    Args:
+        answer_format (`dict[str, str]`):
+            Each key of the answer and a short description of its value.
+
+    Returns:
+        `str`: Text to append to the task prompt.
+    """
     lines = "\n".join(
         f'  "{key}": {description}' for key, description in answer_format.items()
     )
@@ -43,28 +50,31 @@ def answer_instructions(answer_format: Dict[str, str]) -> str:
     )
 
 
-def load_expert_tasks(path: Optional[Path] = None) -> List[Dict[str, Any]]:
-    """Read the bundled expert tasks, one JSON object per line."""
-    path = Path(path) if path else DEFAULT_DATA_FILE
-    tasks = []
-    with path.open(encoding="utf-8") as handle:
-        for line in handle:
-            if line.strip():
-                tasks.append(json.loads(line))
-    return tasks
-
-
 class TaskBank:
-    """Hands out review tasks from the expert set and the generator."""
+    """
+    Hands out review tasks: the bundled expert tasks, and generated ones.
 
-    def __init__(self, data_file: Optional[Path] = None):
-        self.expert = load_expert_tasks(data_file)
+    Attributes:
+        expert (`list[dict]`):
+            The expert tasks, in file order.
+    """
+
+    def __init__(self):
+        with DATA_FILE.open(encoding="utf-8") as handle:
+            self.expert = [json.loads(line) for line in handle if line.strip()]
         self._by_id = {task["id"]: task for task in self.expert}
 
-    def expert_ids(self) -> List[str]:
-        return sorted(self._by_id)
-
     def get(self, task_id: str) -> Dict[str, Any]:
+        """
+        Return one expert task.
+
+        Args:
+            task_id (`str`):
+                The task's `id`, for example `str-ld-llr-column`.
+
+        Returns:
+            `dict`: The task.
+        """
         if task_id not in self._by_id:
             raise KeyError(f"unknown task_id {task_id!r}")
         return dict(self._by_id[task_id])
@@ -72,6 +82,20 @@ class TaskBank:
     def sample(
         self, rng: random.Random, source: str = "mixed", flaw: Optional[str] = None
     ) -> Dict[str, Any]:
+        """
+        Draw a task.
+
+        Args:
+            rng (`random.Random`):
+                Random number generator; the same state gives the same task.
+            source (`str`, *optional*, defaults to `"mixed"`):
+                `expert`, `generated` or `mixed`.
+            flaw (`str`, *optional*):
+                For generated tasks, the error planted in the submittal.
+
+        Returns:
+            `dict`: The task.
+        """
         if source not in SOURCES:
             raise ValueError(f"source must be one of {SOURCES}, got {source!r}")
         if source == "mixed":

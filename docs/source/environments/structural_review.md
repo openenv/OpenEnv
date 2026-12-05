@@ -116,7 +116,6 @@ docker run -p 8000:8000 structural_review_env:latest
 |---|---|---|
 | `STRUCTURAL_REVIEW_SOURCE` | `mixed` | default task source |
 | `STRUCTURAL_REVIEW_MAX_STEPS` | `20` | tool calls per episode |
-| `STRUCTURAL_REVIEW_DATA_FILE` | bundled set | JSONL file of expert tasks |
 
 ## Adding tasks
 
@@ -138,8 +137,7 @@ An expert task is one JSON object per line in the data file:
 }
 ```
 
-Number checks take `tol_abs` and/or `tol_rel`; any check can list accepted
-alternatives under `also`. A new generated family is a module with a
+Number checks take `tol_abs` and/or `tol_rel`. A new generated family is a module with a
 `generate_task(rng)` function that returns a task in the same format.
 
 ## Limits

@@ -18,39 +18,48 @@ See RFC 004 for rubric design: rfcs/004-rubrics.md
 from __future__ import annotations
 
 import json
-import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from openenv.core.env_server.mcp_types import CallToolAction
 from openenv.core.rubrics.base import Rubric
-
-_FENCED_JSON = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
 
 
 def parse_answer(value: Any) -> Optional[Dict[str, Any]]:
-    """Return the submitted answer as a dict, or None if it cannot be read.
+    """
+    Read a submitted answer.
 
-    Accepts a dict, a JSON object as a string, or text that ends with a
-    fenced JSON block.
+    Args:
+        value (`dict` or `str`):
+            The answer as a dict or as a JSON object in a string.
+
+    Returns:
+        `dict` or `None`: The answer, or `None` if it is not a JSON object.
     """
     if isinstance(value, Mapping):
         return dict(value)
-    if not isinstance(value, str):
+    try:
+        parsed = json.loads(value)
+    except (json.JSONDecodeError, TypeError):
         return None
-    text = value.strip()
-    candidates = [text] + list(reversed(_FENCED_JSON.findall(text)))
-    for candidate in candidates:
-        try:
-            parsed = json.loads(candidate)
-        except (json.JSONDecodeError, TypeError):
-            continue
-        if isinstance(parsed, dict):
-            return parsed
-    return None
+    return parsed if isinstance(parsed, dict) else None
 
 
-def _check_value(
+def check_one(
     check: Mapping[str, Any], answer: Optional[Mapping[str, Any]]
 ) -> Tuple[bool, str]:
+    """
+    Run one check of an answer key.
+
+    Args:
+        check (`dict`):
+            The check: `field`, `type` (`number`, `bool` or `choice`),
+            `expected`, and for numbers `tol_abs` and/or `tol_rel`.
+        answer (`dict`, *optional*):
+            The submitted answer.
+
+    Returns:
+        `tuple[bool, str]`: Whether the check passes, and a one-line detail.
+    """
     field = check["field"]
     if answer is None or field not in answer:
         return False, f"{field}: missing"
@@ -80,27 +89,15 @@ def _check_value(
     return False, f"{field}: unknown check type {kind!r}"
 
 
-def check_one(
-    check: Mapping[str, Any], answer: Optional[Mapping[str, Any]]
-) -> Tuple[bool, str]:
-    """Run one check. ``also`` lists other accepted values for the same field."""
-    ok, detail = _check_value(check, answer)
-    for alternative in [] if ok else check.get("also", []):
-        ok_alt, detail_alt = _check_value(dict(check, **alternative), answer)
-        if ok_alt:
-            return True, detail_alt + " (accepted alternative)"
-    return ok, detail
-
-
-def _submitted_answer(action: Any) -> Optional[Dict[str, Any]]:
-    arguments = getattr(action, "arguments", None)
-    if isinstance(arguments, Mapping):
-        return parse_answer(arguments.get("answer"))
-    return parse_answer(action)
-
-
 class CheckRubric(Rubric):
-    """1.0 if the submitted answer passes one check, else 0.0."""
+    """
+    Score one check of the answer key: 1.0 if the submitted answer passes it,
+    else 0.0.
+
+    Args:
+        check (`dict`):
+            The check, as in [`check_one`]. `critical` marks a verdict check.
+    """
 
     def __init__(self, check: Mapping[str, Any]):
         super().__init__()
@@ -108,25 +105,31 @@ class CheckRubric(Rubric):
         self.critical = bool(check.get("critical", False))
         self.detail = ""
 
-    def forward(self, action: Any, observation: Any) -> float:
-        ok, self.detail = check_one(self.check, _submitted_answer(action))
+    def forward(self, action: CallToolAction, observation: Any) -> float:
+        answer = parse_answer(action.arguments.get("answer"))
+        ok, self.detail = check_one(self.check, answer)
         return 1.0 if ok else 0.0
 
 
 class ReviewRubric(Rubric):
-    """Gate on critical checks, then the fraction of checks passed."""
+    """
+    Score a submitted review: 0.0 if a critical check fails, otherwise the
+    fraction of checks that pass. Each check is a child [`CheckRubric`].
+
+    Args:
+        checks (`list[dict]`):
+            The checks of the task's answer key.
+    """
 
     def __init__(self, checks: Sequence[Mapping[str, Any]]):
         super().__init__()
-        if not checks:
-            raise ValueError("a review task needs at least one check")
         self._checks: List[CheckRubric] = []
         for index, check in enumerate(checks):
             rubric = CheckRubric(check)
             setattr(self, f"check_{index}", rubric)
             self._checks.append(rubric)
 
-    def forward(self, action: Any, observation: Any) -> float:
+    def forward(self, action: CallToolAction, observation: Any) -> float:
         scores = [rubric(action, observation) for rubric in self._checks]
         if any(
             rubric.critical and score == 0.0
@@ -136,7 +139,12 @@ class ReviewRubric(Rubric):
         return sum(scores) / len(scores)
 
     def results(self) -> List[Dict[str, Any]]:
-        """Outcome of each check from the last evaluation."""
+        """
+        Outcome of each check from the last evaluation.
+
+        Returns:
+            `list[dict]` with keys `field`, `passed`, `critical` and `detail`.
+        """
         return [
             {
                 "field": rubric.check["field"],

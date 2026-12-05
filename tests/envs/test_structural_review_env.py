@@ -19,9 +19,9 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from envs.structural_review_env.server import punching_shear as ps
 from envs.structural_review_env.server.calculator import CalculatorError, evaluate
 from envs.structural_review_env.server.rubric import (
-    ReviewRubric,
     check_one,
     parse_answer,
+    ReviewRubric,
 )
 from envs.structural_review_env.server.tasks import TaskBank
 from openenv.core.env_server.mcp_types import CallToolAction
@@ -161,10 +161,10 @@ class TestRubric:
     def test_parse_answer_forms(self):
         assert parse_answer({"a": 1}) == {"a": 1}
         assert parse_answer('{"a": 1}') == {"a": 1}
-        assert parse_answer('working...\n```json\n{"a": 2}\n```') == {"a": 2}
         assert parse_answer("no json here") is None
+        assert parse_answer("[1, 2]") is None
 
-    def test_number_bool_choice_and_alternatives(self):
+    def test_number_bool_and_choice_checks(self):
         assert check_one(
             {"field": "x", "type": "number", "expected": 10, "tol_rel": 0.02},
             {"x": "10.1"},
@@ -179,14 +179,6 @@ class TestRubric:
         assert check_one(
             {"field": "g", "type": "choice", "expected": "c"}, {"g": " C "}
         )[0]
-        alt = {
-            "field": "x",
-            "type": "number",
-            "expected": 1,
-            "tol_abs": 0.01,
-            "also": [{"expected": 2}],
-        }
-        assert check_one(alt, {"x": 2})[0]
 
     def test_critical_check_gates_the_reward(self):
         task = ps.generate_task(random.Random(5))

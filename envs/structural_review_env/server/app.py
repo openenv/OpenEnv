@@ -3,7 +3,6 @@
 """FastAPI server for the structural review environment.
 
 Environment variables:
-    STRUCTURAL_REVIEW_DATA_FILE: JSONL file of expert tasks (default: bundled set)
     STRUCTURAL_REVIEW_MAX_STEPS: tool calls allowed per episode (default: 20)
     STRUCTURAL_REVIEW_SOURCE: expert, generated or mixed (default: mixed)
 """
@@ -26,16 +25,13 @@ except ImportError as exc:
     from models import StructuralReviewState
     from server.structural_review_environment import StructuralReviewEnvironment
 
-DATA_FILE = os.environ.get("STRUCTURAL_REVIEW_DATA_FILE") or None
 MAX_STEPS = int(os.environ.get("STRUCTURAL_REVIEW_MAX_STEPS", "20"))
 SOURCE = os.environ.get("STRUCTURAL_REVIEW_SOURCE", "mixed")
 
 
 def _env_factory() -> StructuralReviewEnvironment:
     """Create one environment per session."""
-    return StructuralReviewEnvironment(
-        data_file=DATA_FILE, max_steps=MAX_STEPS, source=SOURCE
-    )
+    return StructuralReviewEnvironment(max_steps=MAX_STEPS, source=SOURCE)
 
 
 class StructuralReviewCallToolAction(CallToolAction):

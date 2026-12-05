@@ -104,7 +104,15 @@ def _eval(node: ast.AST) -> float:
 
 
 def evaluate(expression: str) -> float:
-    """Evaluate an arithmetic expression such as ``0.33 * sqrt(30)``.
+    """
+    Evaluate an arithmetic expression such as `0.33 * sqrt(30)`.
+
+    Args:
+        expression (`str`):
+            The expression. `^` is read as a power.
+
+    Returns:
+        `float`: The result.
 
     Raises:
         CalculatorError: If the expression is too long, is not arithmetic, or

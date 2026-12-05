@@ -4,13 +4,6 @@
 
 An agent checks structural engineering calculations, as an engineer does
 before signing them, and is scored against an answer key.
-
-Example:
-    >>> from structural_review_env import StructuralReviewEnv
-    >>>
-    >>> async with StructuralReviewEnv(base_url="http://localhost:8000") as env:
-    ...     await env.reset(source="expert", task_id="str-ld-llr-column")
-    ...     await env.call_tool("submit_review", answer={"reduction_factor": 0.4})
 """
 
 from openenv.core.env_server.mcp_types import CallToolAction, ListToolsAction

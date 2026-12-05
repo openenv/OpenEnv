@@ -13,14 +13,19 @@ AVAILABLE_TOOLS = ["calculate", "submit_review"]
 
 
 class StructuralReviewState(State):
-    """Episode state, kept on the server.
+    """
+    Episode state, kept on the server, in addition to `episode_id` and
+    `step_count`.
 
     Attributes:
-        task_id: Identifier of the current review task.
-        family: ``expert`` for a bundled task, or the generator family name.
-        title: Short title of the task.
-        submitted: Whether the agent has submitted its review.
-        # Inherited from State: episode_id, step_count
+        task_id (`str`):
+            Identifier of the current review task.
+        family (`str`):
+            `expert` for a bundled task, or the generator family name.
+        title (`str`):
+            Short title of the task.
+        submitted (`bool`):
+            Whether the agent has submitted its review.
     """
 
     task_id: str = ""
