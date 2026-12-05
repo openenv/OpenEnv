@@ -17,7 +17,7 @@ both make in practice:
 - ``no_gamma_v``: the share of the unbalanced moment carried by eccentric
   shear (Sec. 8.4.4.2) is left out of vu.
 
-Expressions (ACI 318-19, SI):
+Expressions (ACI 318-19, SI, as converted in its Appendix C):
 
 - ``lambda_s = sqrt(2 / (1 + 0.004 d)) <= 1`` with d in mm, Eq. (22.5.5.1.3)
 - vc is the least of ``0.33``, ``0.17 (1 + 2 / beta)`` and
@@ -28,6 +28,9 @@ Expressions (ACI 318-19, SI):
 - for an interior column, ``Jc = d b1^3 / 6 + b1 d^3 / 6 + d b2 b1^2 / 2``
   (R8.4.4.2.3) and ``vu = Vu / (bo d) + gamma_v Msc (b1 / 2) / Jc``
 - phi = 0.75 for shear, Table 21.2.1
+
+The SI coefficient 0.17 of expression (b) is 2.4 percent above the
+inch-pound one converted exactly, so vc and phi vc are checked to 3 percent.
 """
 
 from __future__ import annotations
@@ -363,13 +366,13 @@ def build_checks(key: Dict[str, Any], submittal_correct: bool) -> List[Dict[str,
             "field": "vc_MPa",
             "type": "number",
             "expected": round(key["vc_MPa"], 3),
-            "tol_rel": 0.02,
+            "tol_rel": 0.03,
         },
         {
             "field": "phi_vc_MPa",
             "type": "number",
             "expected": round(key["phi_vc_MPa"], 3),
-            "tol_rel": 0.02,
+            "tol_rel": 0.03,
         },
         {
             "field": "vu_MPa",

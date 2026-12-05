@@ -146,6 +146,24 @@ class TestPunchingShear:
             unsafe += submitted["adequate"] and not key["adequate"]
         assert unsafe >= 30
 
+    def test_inch_pound_expression_b_passes_the_vc_check(self):
+        # The SI 0.17 of expression (b) is 2.4% above the exact conversion.
+        params = {
+            "location": "interior",
+            "c1": 300,
+            "c2": 1200,
+            "d": 200,
+            "fc": 30,
+            "vu_kn": 500,
+            "msc_knm": 0.0,
+        }
+        key = ps._evaluate(params)
+        assert key["governing_expression"] == "b"
+        mpa_per_psi = 0.006894757293168361
+        vc_us = (2 + 4 / 4) * math.sqrt(30 / mpa_per_psi) * mpa_per_psi
+        check = next(c for c in ps.build_checks(key, True) if c["field"] == "vc_MPa")
+        assert check_one(check, {"vc_MPa": vc_us})[0]
+
     def test_prompt_shows_the_submitted_numbers(self):
         task = ps.generate_task(random.Random(1), flaw="omit_lambda_s")
         assert "lambda_s = 1.000" in task["prompt"]
