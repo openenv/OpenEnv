@@ -77,11 +77,13 @@ def check_one(
         ok = abs(value - expected) <= tolerance
         return ok, f"{field}: got {value:g}, expected {expected:g} ± {tolerance:g}"
     if kind == "bool":
-        value = (
-            got
-            if isinstance(got, bool)
-            else str(got).strip().lower() in ("true", "yes", "1")
-        )
+        if isinstance(got, bool):
+            value = got
+        else:
+            text = str(got).strip().lower()
+            if text not in ("true", "false", "yes", "no"):
+                return False, f"{field}: not true or false ({got!r})"
+            value = text in ("true", "yes")
         return value == expected, f"{field}: got {value}, expected {expected}"
     if kind == "choice":
         ok = str(got).strip().lower() == str(expected).strip().lower()

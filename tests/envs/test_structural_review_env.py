@@ -198,6 +198,21 @@ class TestRubric:
             {"field": "g", "type": "choice", "expected": "c"}, {"g": " C "}
         )[0]
 
+    @pytest.mark.parametrize("got", [1.0, 0, "inadequate", "", None, "maybe"])
+    def test_bool_check_fails_a_non_answer(self, got):
+        check = {"field": "ok", "type": "bool", "expected": False}
+        assert not check_one(check, {"ok": got})[0]
+
+    @pytest.mark.parametrize("got", [False, "false", " No "])
+    def test_bool_check_reads_false_and_no(self, got):
+        check = {"field": "ok", "type": "bool", "expected": False}
+        assert check_one(check, {"ok": got})[0]
+
+    def test_non_answer_verdict_scores_zero(self):
+        task = ps.generate_task(random.Random(5), flaw="omit_lambda_s")
+        answer = dict(perfect_answer(task), adequate="inadequate")
+        assert ReviewRubric(task["checks"])(submit(answer), None) == 0.0
+
     def test_critical_check_gates_the_reward(self):
         task = ps.generate_task(random.Random(5))
         rubric = ReviewRubric(task["checks"])
