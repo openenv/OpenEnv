@@ -5,6 +5,7 @@ Selection reads the manifest only — the signature never reaches
 with every format whose parser supplies the manifest fields.
 """
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from importlib.metadata import entry_points
 from pathlib import Path
@@ -133,7 +134,9 @@ class GraderRegistry:
             )
         self._graders[grader.check_id] = grader
 
-    def load_entry_points(self) -> int:
+    def load_entry_points(
+        self, *, allowed_check_ids: Collection[str] | None = None
+    ) -> int:
         """
         Register third-party graders from the entry-point group.
 
@@ -141,6 +144,10 @@ class GraderRegistry:
         classes are instantiated. (An `isinstance(..., Grader)` test cannot make the
         distinction — a grader class with class-level attributes already satisfies
         the runtime-checkable protocol.)
+
+        Args:
+            allowed_check_ids (`Collection[str]`, *optional*):
+                If provided, register only graders whose check id is in this collection.
 
         Returns:
             `int`: the number of graders loaded.
@@ -155,6 +162,11 @@ class GraderRegistry:
         for ep in selected:
             candidate = ep.load()
             grader = candidate() if isinstance(candidate, type) else candidate
+            if (
+                allowed_check_ids is not None
+                and grader.check_id not in allowed_check_ids
+            ):
+                continue
             self.register(grader)
             loaded += 1
         return loaded

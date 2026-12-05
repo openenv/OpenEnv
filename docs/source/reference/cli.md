@@ -60,6 +60,20 @@ openenv validate ./my_env --level static
 openenv validate ./my_env --level runtime --local --output report.json
 ```
 
+To use a grader from a trusted installed Python package, register it in the
+`openenv.validation.graders` entry-point group. Start with the shipped JSON
+severity policy (`v1` for static and `v2` for runtime), give the copy its own
+`policy_version`, and add the grader's check ID, level, and severity as a
+`local` entry. Pass the file to enable registered checks in the selected
+local policy lane.
+
+```bash
+openenv validate ./my_env --level static --policy-file ./policy.json --json
+```
+
+Registry-based grading covers static checks and served-package runtime checks.
+Native Harbor runs its runtime and semantic checks through its trial runner.
+
 For served packages, runtime validation requires Docker and a `validation.execution` declaration in
 `openenv.yaml`. The declaration points to a bounded JSON replay plan containing
 one reset and a sequence of actions. The validator builds an immutable image,
