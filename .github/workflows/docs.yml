@@ -38,7 +38,7 @@ concurrency:
 env:
   # doc-builder commit used for the build. docs_builder_update.yml opens an issue
   # when huggingface/doc-builder moves ahead of it.
-  DOC_BUILDER_SHA: 07d98817a2624c1fe067d4268e1f80d1988cfe71
+  DOC_BUILDER_SHA: d26805ec5ec7ff41528e68d4fccbafe495388713
   # Set the DOCS_SITE_URL repository variable when moving to a custom domain.
   ROOT_URL: ${{ vars.DOCS_SITE_URL || 'https://openenv.github.io/OpenEnv' }}
 
