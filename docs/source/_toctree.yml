@@ -179,6 +179,8 @@
     title: Harvest Rush
   - local: environments/sql_optim
     title: SQL Query Optimization
+  - local: environments/structural_review
+    title: Structural Review
   title: Environments
 - isExpanded: false
   sections:
