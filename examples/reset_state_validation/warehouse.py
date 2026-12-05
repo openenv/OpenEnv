@@ -1,4 +1,5 @@
 """A synthetic OpenEnv reset/state example. No network or external inputs."""
+
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -51,24 +52,41 @@ class Warehouse(Environment[WarehouseAction, WarehouseObservation, WarehouseStat
         self._current: WarehouseState | None = None
 
     def reset(
-        self, seed: int | None = None, episode_id: str | None = None,
-        *, variant: Variant = "intended", **kwargs: Any,
+        self,
+        seed: int | None = None,
+        episode_id: str | None = None,
+        *,
+        variant: Variant = "intended",
+        **kwargs: Any,
     ) -> WarehouseObservation:
-        request = WarehouseReset(seed=seed, episode_id=episode_id, variant=variant, **kwargs)
+        request = WarehouseReset(
+            seed=seed, episode_id=episode_id, variant=variant, **kwargs
+        )
         revision = 4 + (request.seed or 0) % 3
         # Separate toy records. The verifier below sees public state only.
         inventory = Inventory(
-            subject=SUBJECT, warehouse=WAREHOUSE, revision=revision,
+            subject=SUBJECT,
+            warehouse=WAREHOUSE,
+            revision=revision,
             available=1 if request.variant == "wrong" else 0,
         )
-        reservation = None if request.variant == "missing" else Reservation(
-            subject=SUBJECT, warehouse=WAREHOUSE,
-            revision=revision - 1 if request.variant == "stale" else revision,
-            status="RELEASED" if request.variant == "wrong" else "WAITLISTED",
+        reservation = (
+            None
+            if request.variant == "missing"
+            else Reservation(
+                subject=SUBJECT,
+                warehouse=WAREHOUSE,
+                revision=revision - 1 if request.variant == "stale" else revision,
+                status="RELEASED" if request.variant == "wrong" else "WAITLISTED",
+            )
         )
         self._current = WarehouseState(
-            episode_id=request.episode_id if request.episode_id is not None else str(uuid4()),
-            step_count=0, inventory=inventory, reservation=reservation,
+            episode_id=request.episode_id
+            if request.episode_id is not None
+            else str(uuid4()),
+            step_count=0,
+            inventory=inventory,
+            reservation=reservation,
         )
         return self._preview()
 
@@ -79,17 +97,24 @@ class Warehouse(Environment[WarehouseAction, WarehouseObservation, WarehouseStat
         return self._current.model_copy(deep=True)
 
     def step(
-        self, action: WarehouseAction, timeout_s: float | None = None, **kwargs: Any,
+        self,
+        action: WarehouseAction,
+        timeout_s: float | None = None,
+        **kwargs: Any,
     ) -> WarehouseObservation:
         current = self.state
         if action.kind == "replenish":
             i = current.inventory
             current.inventory = Inventory(
-                subject=i.subject, warehouse=i.warehouse, revision=i.revision,
+                subject=i.subject,
+                warehouse=i.warehouse,
+                revision=i.revision,
                 available=i.available + 1,
             )
             current.reservation = Reservation(
-                subject=i.subject, warehouse=i.warehouse, revision=i.revision,
+                subject=i.subject,
+                warehouse=i.warehouse,
+                revision=i.revision,
                 status="ALLOCATED",
             )
         current.step_count += 1
@@ -106,7 +131,9 @@ class Warehouse(Environment[WarehouseAction, WarehouseObservation, WarehouseStat
         return WarehouseObservation(status="READY" if ready else "DELAYED")
 
 
-def mismatches(snapshot: WarehouseState, *, subject: str, warehouse: str, revision: int) -> tuple[str, ...]:
+def mismatches(
+    snapshot: WarehouseState, *, subject: str, warehouse: str, revision: int
+) -> tuple[str, ...]:
     """Read-only reference checker; expectations are supplied independently."""
     inventory, reservation = snapshot.inventory, snapshot.reservation
     checks = {
@@ -117,12 +144,14 @@ def mismatches(snapshot: WarehouseState, *, subject: str, warehouse: str, revisi
         "reservation.present": reservation is not None,
     }
     if reservation is not None:
-        checks.update({
-            "reservation.subject": reservation.subject == subject,
-            "reservation.warehouse": reservation.warehouse == warehouse,
-            "reservation.revision": reservation.revision == revision,
-            "reservation.status": reservation.status == "WAITLISTED",
-        })
+        checks.update(
+            {
+                "reservation.subject": reservation.subject == subject,
+                "reservation.warehouse": reservation.warehouse == warehouse,
+                "reservation.revision": reservation.revision == revision,
+                "reservation.status": reservation.status == "WAITLISTED",
+            }
+        )
     return tuple(field for field, ok in checks.items() if not ok)
 
 
@@ -131,8 +160,13 @@ def demo() -> None:
     for variant in ("intended", "wrong", "missing", "stale"):
         preview = env.reset(seed=1, episode_id=f"demo-{variant}", variant=variant)
         gaps = mismatches(env.state, subject=SUBJECT, warehouse=WAREHOUSE, revision=5)
-        decision = "BLOCKED" if gaps else env.step(WarehouseAction(kind="preview")).status
-        print(f"{variant:8} plain={preview.status:7} guarded={decision:7} " + ", ".join(gaps))
+        decision = (
+            "BLOCKED" if gaps else env.step(WarehouseAction(kind="preview")).status
+        )
+        print(
+            f"{variant:8} plain={preview.status:7} guarded={decision:7} "
+            + ", ".join(gaps)
+        )
 
 
 if __name__ == "__main__":
