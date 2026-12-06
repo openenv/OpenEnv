@@ -64,6 +64,7 @@ DEFAULT_KANIKO_IMAGE = "ghcr.io/osscontainertools/kaniko:debug"
 KANIKO_DIGEST_MARKER = "OPENENV_KANIKO_DIGEST="
 HF_REGISTRY = "cr.hf.co"
 HF_REGISTRY_REALM = "https://huggingface.co/api/registry/token"
+_HF_REPO_SEGMENT_RE = re.compile(r"^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$")
 
 _OCI_INDEX = "application/vnd.oci.image.index.v1+json"
 _OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
@@ -266,6 +267,14 @@ def _is_localhost(registry: str) -> bool:
     return host in {"localhost", "127.0.0.1", "[::1]", "::1"}
 
 
+def _is_valid_hf_repository(repository: str) -> bool:
+    parts = repository.split("/")
+    return len(parts) == 2 and all(
+        ".." not in part and _HF_REPO_SEGMENT_RE.fullmatch(part) is not None
+        for part in parts
+    )
+
+
 def parse_image_ref(raw: str) -> ImageRef:
     """Parse an OCI image reference into normalized registry, repo, tag, and digest."""
     value = raw.strip()
@@ -310,17 +319,11 @@ def parse_image_ref(raw: str) -> ImageRef:
     if not repository or repository.startswith("/") or "//" in repository:
         raise ValueError(f"Invalid repository path in image reference: {raw!r}")
 
-    if display_registry == HF_REGISTRY:
-        repo_parts = repository.split("/")
-        if (
-            len(repo_parts) != 2
-            or not all(repo_parts)
-            or repository != repository.lower()
-        ):
-            raise ValueError(
-                f"Invalid {HF_REGISTRY} image reference {raw!r}: "
-                f"expected lowercase '{HF_REGISTRY}/<namespace>/<name>'"
-            )
+    if display_registry == HF_REGISTRY and not _is_valid_hf_repository(repository):
+        raise ValueError(
+            f"Invalid {HF_REGISTRY} image reference {raw!r}: "
+            f"expected lowercase '{HF_REGISTRY}/<namespace>/<name>'"
+        )
 
     return ImageRef(
         registry=registry,
@@ -1023,12 +1026,33 @@ def resolve_registry_credentials(
     if username and password:
         return username, password
 
+    if password:
+        if registry == HF_REGISTRY:
+            return username or "hf", password
+        if registry == "ghcr.io":
+            user = (
+                username
+                or os.environ.get("GHCR_USERNAME")
+                or os.environ.get("GITHUB_ACTOR")
+                or os.environ.get("GITHUB_USER")
+                or "x-access-token"
+            )
+            return user, password
+        if registry in {"registry-1.docker.io", "docker.io"}:
+            user = username or os.environ.get("DOCKER_USERNAME")
+            if user:
+                return user, password
+
     if registry_scoped:
-        env_user = os.environ.get("OPENENV_REGISTRY_USERNAME") or os.environ.get(
-            "REGISTRY_USERNAME"
+        env_user = (
+            username
+            or os.environ.get("OPENENV_REGISTRY_USERNAME")
+            or os.environ.get("REGISTRY_USERNAME")
         )
-        env_pass = os.environ.get("OPENENV_REGISTRY_PASSWORD") or os.environ.get(
-            "REGISTRY_PASSWORD"
+        env_pass = (
+            password
+            or os.environ.get("OPENENV_REGISTRY_PASSWORD")
+            or os.environ.get("REGISTRY_PASSWORD")
         )
         if env_user and env_pass:
             return env_user, env_pass
@@ -1105,12 +1129,12 @@ def ensure_hf_container_repo(
     from huggingface_hub.errors import HfHubHTTPError
     from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
 
-    repo_parts = repository.split("/")
-    if len(repo_parts) != 2 or not all(repo_parts) or repository != repository.lower():
+    if not _is_valid_hf_repository(repository):
         raise ValueError(
             f"Invalid {HF_REGISTRY} repository {repository!r}: "
             "expected lowercase '<namespace>/<name>'"
         )
+    namespace = repository.split("/", 1)[0]
     resolved_token = token or os.environ.get("HF_TOKEN") or get_token()
     if not resolved_token:
         raise HarborImageError(
@@ -1138,8 +1162,7 @@ def ensure_hf_container_repo(
     if resp.status_code != 409:
         try:
             hf_raise_for_status(resp)
-        except (HfHubHTTPError, Exception) as exc:
-            namespace = repo_parts[0]
+        except HfHubHTTPError as exc:
             if resp.status_code in {401, 403}:
                 raise HarborImageError(
                     f"Could not create container repository {HF_REGISTRY}/{repository} "
@@ -1300,7 +1323,7 @@ class OCIRegistryClient:
             if attempt + 1 >= attempts or resp.status_code not in {429, 502, 503, 504}:
                 return resp
             retry_after = resp.headers.get("Retry-After", "").strip()
-            if retry_after.isdigit():
+            if retry_after.isascii() and retry_after.isdigit():
                 wait = float(retry_after)
                 if wait > 30.0:
                     return resp
@@ -1383,14 +1406,16 @@ class OCIRegistryClient:
 
         send_creds = creds
         if send_creds is not None:
+            realm_host = (realm_parsed.hostname or "").lower()
             if registry == HF_REGISTRY:
                 if realm != HF_REGISTRY_REALM:
                     raise HarborImageError(
                         f"Refusing to send Hugging Face token to unexpected realm: {realm}"
                     )
             elif not _is_localhost(registry) and (
-                realm_parsed.hostname or ""
-            ).lower() in {"huggingface.co", HF_REGISTRY}:
+                realm_host in {"huggingface.co", "hf.co"}
+                or realm_host.endswith((".huggingface.co", ".hf.co"))
+            ):
                 send_creds = None
 
         token_params: list[tuple[str, str]] = []
@@ -1419,8 +1444,14 @@ class OCIRegistryClient:
         auth_header = f"Bearer {bearer}"
         expires_in = payload.get("expires_in")
         ttl: float | None = None
-        if isinstance(expires_in, (int, float)) and expires_in > 0:
-            ttl = time.monotonic() + max(10.0, float(expires_in) - 30.0)
+        if (
+            not isinstance(expires_in, bool)
+            and isinstance(expires_in, (int, float))
+            and expires_in > 0
+        ):
+            ttl = time.monotonic() + min(
+                float(expires_in), max(10.0, float(expires_in) - 30.0)
+            )
         with self._token_lock:
             self._tokens[token_cache_key] = auth_header
             if ttl is not None:
@@ -1632,7 +1663,7 @@ class OCIRegistryClient:
     def tag_manifest(self, target: ImageRef, source_ref: str, new_tag: str) -> str:
         """Point ``new_tag`` at an existing manifest in ``target``."""
         _, raw, media_type = self._get_manifest_raw(target, source_ref)
-        content_type = media_type or json.loads(raw).get("mediaType") or _OCI_MANIFEST
+        content_type = json.loads(raw).get("mediaType") or media_type or _OCI_MANIFEST
         return self._put_manifest(target, new_tag, raw, content_type)
 
     def inspect_base_filesystem(
@@ -2446,8 +2477,12 @@ class DockerBuildxBuilder:
                     password=registry_password,
                 )
                 if creds:
-                    user_docker = Path(
-                        os.environ.get("DOCKER_CONFIG") or (Path.home() / ".docker")
+                    user_docker = (
+                        Path(
+                            os.environ.get("DOCKER_CONFIG") or (Path.home() / ".docker")
+                        )
+                        .expanduser()
+                        .resolve()
                     )
                     try:
                         raw_cfg = json.loads(
@@ -2605,6 +2640,8 @@ def plan_harbor_images(
     task_ids: list[str] | None = None,
 ) -> list[TaskImagePlan]:
     """Audit, classify, and plan image operations for every Harbor task under ``root``."""
+    if registry:
+        parse_image_ref(registry)  # validate target registry early
     tasks = discover_task_dirs(root)
     if task_ids is not None:
         wanted = set(task_ids)
@@ -2695,8 +2732,6 @@ def plan_harbor_images(
             )
         action = "oci_append" if (allow_oci_append and parsed.is_copy_only) else "build"
         target_tag = sanitize_tag(task_id, prefix=tag_prefix)
-        if registry is not None:
-            parse_image_ref(registry)  # validate target registry early
 
         plans.append(
             TaskImagePlan(
@@ -2982,8 +3017,8 @@ def build_harbor_images(
         except HarborImageError as exc:
             if (
                 verify_public
-                and image_ref.startswith(f"{HF_REGISTRY}/")
-                and "HTTP 401" in str(exc)
+                and image_ref.strip().lower().startswith(f"{HF_REGISTRY}/")
+                and ("HTTP 401" in str(exc) or "HTTP 403" in str(exc))
             ):
                 raise HarborImageError(
                     f"{exc} (repository may be private; pass --public when creating the "

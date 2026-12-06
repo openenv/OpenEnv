@@ -1826,11 +1826,20 @@ def test_parse_hf_container_registry_ref_enforces_lowercase_two_segment_repo(
         "cr.hf.co/openenv/Harbor-Tasks:v1",
         "cr.hf.co/openenv",
         "cr.hf.co/openenv/sub/tasks",
+        "cr.hf.co/../models",
+        "cr.hf.co/openenv/..",
+        "cr.hf.co/openenv/tasks?x=1",
+        "cr.hf.co/-openenv/tasks",
     ):
         with pytest.raises(ValueError, match="cr.hf.co"):
             parse_image_ref(bad)
 
-    _write_task(tmp_path, "t1", dockerfile="FROM python:3.12-slim\n")
+    # Invalid cr.hf.co --registry fails in --plan even when no task needs a Dockerfile build.
+    _write_task(
+        tmp_path,
+        "t1",
+        docker_image="python:3.12@sha256:" + "a" * 64,
+    )
     result = CliRunner().invoke(
         app,
         [
@@ -1875,6 +1884,16 @@ def test_resolve_hf_container_registry_credentials_and_realm_guard(
         "hf",
         "hf_saved_login_token_999",
     )
+
+    # Explicit password beats ambient REGISTRY_USERNAME/REGISTRY_PASSWORD even without --registry-user.
+    monkeypatch.setenv("REGISTRY_USERNAME", "ambient_user")
+    monkeypatch.setenv("REGISTRY_PASSWORD", "ambient_pass")
+    assert resolve_registry_credentials("cr.hf.co", password="hf_explicit_token") == (
+        "hf",
+        "hf_explicit_token",
+    )
+    monkeypatch.delenv("REGISTRY_USERNAME", raising=False)
+    monkeypatch.delenv("REGISTRY_PASSWORD", raising=False)
 
     # 1) cr.hf.co must never send HF_TOKEN on a Basic challenge or to a non-Hub realm,
     #    nor follow a redirect from the Hub token endpoint.
@@ -1939,15 +1958,20 @@ def test_resolve_hf_container_registry_credentials_and_realm_guard(
         None,
     ]
 
-    # 2) Non-HF registries must never send their login to huggingface.co's token realm.
+    # 2) Non-HF registries must never send their login to Hugging Face hosts.
     seen_non_hf_realm_auth: list[str | None] = []
 
     def cross_realm_handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "ghcr.io":
+            realm = (
+                "https://hf.co/api/registry/token"
+                if request.url.path.endswith("/v2")
+                else HF_REGISTRY_REALM
+            )
             return httpx.Response(
                 401,
                 headers={
-                    "WWW-Authenticate": f'Bearer realm="{HF_REGISTRY_REALM}",service="container_registry"'
+                    "WWW-Authenticate": f'Bearer realm="{realm}",service="container_registry"'
                 },
             )
         seen_non_hf_realm_auth.append(request.headers.get("Authorization"))
@@ -1962,7 +1986,10 @@ def test_resolve_hf_container_registry_credentials_and_realm_guard(
         ghcr_client._request(
             "GET", "ghcr.io", "/v2/org/repo/manifests/v1", scope_key="pull:org/repo"
         )
-    assert seen_non_hf_realm_auth == [None]
+        ghcr_client._request(
+            "GET", "ghcr.io", "/v2/org/repo/manifests/v2", scope_key="pull:org/repo"
+        )
+    assert seen_non_hf_realm_auth == [None, None]
 
 
 def test_ensure_hf_container_repo_visibility_and_exist_ok():
@@ -1971,39 +1998,34 @@ def test_ensure_hf_container_repo_visibility_and_exist_ok():
     next_status = 200
     lookup_status = 404
 
-    class FakeResp:
-        def __init__(
-            self, status_code: int, body: dict[str, Any] | None = None
-        ) -> None:
-            self.status_code = status_code
-            self._body = body or {}
-            self.headers: dict[str, str] = {}
-            self.text = json.dumps(self._body)
-
-        def json(self) -> dict[str, Any]:
-            return self._body
-
-        def raise_for_status(self) -> None:
-            if self.status_code >= 400:
-                import requests
-
-                err = requests.HTTPError(f"HTTP {self.status_code}", response=self)
-                raise err
-
     class FakeSession:
         def post(
             self, url: str, *, headers: dict[str, str], json: dict[str, Any]
-        ) -> FakeResp:
+        ) -> httpx.Response:
             calls.append((url, json, headers))
-            return FakeResp(
-                next_status, {"url": "https://huggingface.co/containers/org/tasks"}
+            return httpx.Response(
+                next_status,
+                json={"url": "https://huggingface.co/containers/org/tasks"},
+                request=httpx.Request("POST", url),
             )
 
-        def get(self, url: str, *, headers: dict[str, str]) -> FakeResp:
+        def get(self, url: str, *, headers: dict[str, str]) -> httpx.Response:
             lookups.append((url, headers))
-            return FakeResp(lookup_status)
+            return httpx.Response(
+                lookup_status,
+                json={},
+                request=httpx.Request("GET", url),
+            )
 
     session = FakeSession()
+    for bad_repo in ("../models", "org/..", "org/tasks?x=1", "Org/tasks"):
+        with pytest.raises(ValueError, match="cr.hf.co"):
+            ensure_hf_container_repo(
+                bad_repo,
+                token="hf_secret_write_token",
+                session=session,
+                endpoint="https://huggingface.co",
+            )
     url = ensure_hf_container_repo(
         "org/tasks",
         private=None,
@@ -2204,11 +2226,13 @@ def test_registry_token_is_reused_until_30_seconds_before_it_expires(
     fake.seed_image("org/app", "v1")
     issued: list[str] = []
     presented: list[str | None] = []
+    next_expires_in: list[int] = [600, 5, 600]
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/token":
             issued.append(f"tok-{len(issued) + 1}")
-            return httpx.Response(200, json={"token": issued[-1], "expires_in": 600})
+            ttl = next_expires_in.pop(0) if next_expires_in else 600
+            return httpx.Response(200, json={"token": issued[-1], "expires_in": ttl})
         presented.append(request.headers.get("Authorization"))
         return fake.handler(request)
 
@@ -2229,6 +2253,14 @@ def test_registry_token_is_reused_until_30_seconds_before_it_expires(
         client.resolve_linux_amd64("ghcr.io/org/app:v1")
         assert issued == ["tok-1", "tok-2"]
         assert "Bearer tok-1" not in presented
+
+        # A short-lived token (expires_in < 10s) is never cached past its own expires_in.
+        fake.valid_pull_token = "tok-3"
+        now[0] += 5
+        presented.clear()
+        client.resolve_linux_amd64("ghcr.io/org/app:v1")
+        assert issued == ["tok-1", "tok-2", "tok-3"]
+        assert "Bearer tok-2" not in presented
 
 
 def test_registry_reads_retry_429_and_5xx_and_writes_do_not(
@@ -2599,7 +2631,9 @@ def test_docker_buildx_builder_injects_isolated_hf_credentials(
         ),
         encoding="utf-8",
     )
-    monkeypatch.setenv("DOCKER_CONFIG", str(user_docker))
+    # Relative DOCKER_CONFIG must still produce valid absolute symlinks in the isolated config dir.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DOCKER_CONFIG", "user-docker")
     monkeypatch.setenv("HF_TOKEN", "hf_buildx_push_secret")
 
     env_dir = tmp_path / "environment"
@@ -2615,7 +2649,12 @@ def test_docker_buildx_builder_injects_isolated_hf_credentials(
         run_env = kwargs.get("env") or {}
         cfg_dir = Path(run_env["DOCKER_CONFIG"])
         assert cfg_dir != user_docker
-        saw_buildx_symlink["ok"] = (cfg_dir / "buildx").is_symlink()
+        buildx_link = cfg_dir / "buildx"
+        saw_buildx_symlink["ok"] = (
+            buildx_link.is_symlink()
+            and buildx_link.is_dir()
+            and buildx_link.resolve() == (user_docker / "buildx").resolve()
+        )
         captured_cfg.update(
             json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
         )
