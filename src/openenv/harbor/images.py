@@ -1110,6 +1110,10 @@ def ensure_hf_container_repo(
     it also accepts HTTP 401, 402 and 403 when the repository exists, so a token that can push
     but cannot create repositories still works.
 
+    Image names are lowercase, but the creation API expects the namespace's own casing. On HTTP
+    403 it retries once with the matching user or organization name from `/api/whoami-v2`, for
+    example `HuggingFaceSwarms` for `huggingfaceswarms`.
+
     Args:
         repository (`str`):
             Lowercase `<namespace>/<name>` repository path on `cr.hf.co`.
@@ -1134,7 +1138,7 @@ def ensure_hf_container_repo(
             f"Invalid {HF_REGISTRY} repository {repository!r}: "
             "expected lowercase '<namespace>/<name>'"
         )
-    namespace = repository.split("/", 1)[0]
+    namespace, name = repository.split("/")
     resolved_token = token or os.environ.get("HF_TOKEN") or get_token()
     if not resolved_token:
         raise HarborImageError(
@@ -1154,28 +1158,22 @@ def ensure_hf_container_repo(
             existing = http_session.get(api_url, headers=headers)
             if existing.status_code == 200:
                 return f"{hub_endpoint}/containers/{repository}"
-            # OCI names are lowercase, but Hub's creation API requires the
-            # canonical account casing. Retry only for an authenticated match.
-            if resp.status_code == 403:
-                identity = http_session.get(
-                    f"{hub_endpoint}/api/whoami-v2", headers=headers
+        # Image names are lowercase. Retry with the namespace's own casing.
+        if resp.status_code == 403:
+            whoami = http_session.get(f"{hub_endpoint}/api/whoami-v2", headers=headers)
+            if whoami.status_code == 200:
+                account = whoami.json()
+                owners = [account["name"]]
+                owners += [org["name"] for org in account.get("orgs", [])]
+                canonical = next(
+                    (owner for owner in owners if owner.lower() == namespace), namespace
                 )
-                if identity.status_code == 200:
-                    account = identity.json()
-                    names = [account.get("name")] + [
-                        org.get("name") for org in account.get("orgs", [])
-                    ]
-                    canonical = next(
-                        (name for name in names if name and name.lower() == namespace),
-                        None,
+                if canonical != namespace:
+                    resp = http_session.post(
+                        f"{hub_endpoint}/api/containers/{canonical}/{name}",
+                        headers=headers,
+                        json=body,
                     )
-                    if canonical and canonical != namespace:
-                        repo_name = repository.split("/", 1)[1]
-                        resp = http_session.post(
-                            f"{hub_endpoint}/api/containers/{canonical}/{repo_name}",
-                            headers=headers,
-                            json=body,
-                        )
     except Exception as exc:
         raise HarborImageError(
             f"Could not reach Hugging Face Hub to create {HF_REGISTRY}/{repository} "
