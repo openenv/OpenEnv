@@ -457,6 +457,17 @@ pass the key through `OPENAI_API_KEY` instead.
 
 [[autodoc]] openenv.cli.commands.collect.collect
 
+## `openenv groundbox login`
+
+Signs in to Groundbox in the browser for
+[`GroundboxProvider`](../guides/runtime-providers#groundboxprovider) and saves
+an API key where the Groundbox CLI keeps it. A new account is made on the way,
+with free credit. It uses OAuth with PKCE and a redirect to `127.0.0.1`, so no
+key is copied by hand. `GROUNDBOX_OAUTH_CLIENT_ID` overrides OpenEnv's OAuth
+client; set it empty to register a new client for each sign-in. `--no-browser` prints the link instead of opening it.
+
+[[autodoc]] openenv.cli.commands.groundbox.login
+
 ## `openenv harbor`
 
 Runs [Harbor](../environments/harbor) tasks with real coding agents and
