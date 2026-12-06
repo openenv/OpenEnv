@@ -2727,3 +2727,40 @@ def test_cli_build_images_forwards_private_and_public_visibility_flags(
         assert res.exit_code == 0, res.output
 
     assert seen_private == [None, False, True]
+
+
+def test_hf_container_repo_creation_uses_canonical_namespace_after_403():
+    calls = []
+
+    class Session:
+        def post(self, url, *, headers, json):
+            calls.append((url, json))
+            status = 200 if "/HuggingFaceSwarms/" in url else 403
+            return httpx.Response(status, json={}, request=httpx.Request("POST", url))
+
+        def get(self, url, *, headers):
+            if url.endswith("/api/whoami-v2"):
+                return httpx.Response(
+                    200,
+                    json={"name": "user", "orgs": [{"name": "HuggingFaceSwarms"}]},
+                    request=httpx.Request("GET", url),
+                )
+            return httpx.Response(404, request=httpx.Request("GET", url))
+
+    ensure_hf_container_repo(
+        "huggingfaceswarms/tasks",
+        private=True,
+        token="hf_test",
+        session=Session(),
+        endpoint="https://huggingface.co",
+    )
+    assert calls == [
+        (
+            "https://huggingface.co/api/containers/huggingfaceswarms/tasks",
+            {"private": True},
+        ),
+        (
+            "https://huggingface.co/api/containers/HuggingFaceSwarms/tasks",
+            {"private": True},
+        ),
+    ]

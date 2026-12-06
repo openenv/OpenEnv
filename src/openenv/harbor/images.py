@@ -1154,6 +1154,28 @@ def ensure_hf_container_repo(
             existing = http_session.get(api_url, headers=headers)
             if existing.status_code == 200:
                 return f"{hub_endpoint}/containers/{repository}"
+            # OCI names are lowercase, but Hub's creation API requires the
+            # canonical account casing. Retry only for an authenticated match.
+            if resp.status_code == 403:
+                identity = http_session.get(
+                    f"{hub_endpoint}/api/whoami-v2", headers=headers
+                )
+                if identity.status_code == 200:
+                    account = identity.json()
+                    names = [account.get("name")] + [
+                        org.get("name") for org in account.get("orgs", [])
+                    ]
+                    canonical = next(
+                        (name for name in names if name and name.lower() == namespace),
+                        None,
+                    )
+                    if canonical and canonical != namespace:
+                        repo_name = repository.split("/", 1)[1]
+                        resp = http_session.post(
+                            f"{hub_endpoint}/api/containers/{canonical}/{repo_name}",
+                            headers=headers,
+                            json=body,
+                        )
     except Exception as exc:
         raise HarborImageError(
             f"Could not reach Hugging Face Hub to create {HF_REGISTRY}/{repository} "
