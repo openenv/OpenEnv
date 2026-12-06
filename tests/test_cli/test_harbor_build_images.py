@@ -2075,7 +2075,8 @@ def test_ensure_hf_container_repo_visibility_and_exist_ok():
     # 401, 402 and 403 mean the token cannot create repositories. It may still push to
     # one that exists, so those are accepted then, like `HfApi.create_repo(exist_ok=True)`.
     lookup_status = 200
-    for next_status in (401, 402, 403):
+    for status in (401, 402, 403):
+        next_status = status
         lookups.clear()
         assert (
             ensure_hf_container_repo(

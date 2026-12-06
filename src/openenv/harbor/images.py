@@ -1162,7 +1162,7 @@ def ensure_hf_container_repo(
     if resp.status_code != 409:
         try:
             hf_raise_for_status(resp)
-        except HfHubHTTPError as exc:
+        except (HfHubHTTPError, httpx.HTTPStatusError) as exc:
             if resp.status_code in {401, 403}:
                 raise HarborImageError(
                     f"Could not create container repository {HF_REGISTRY}/{repository} "
