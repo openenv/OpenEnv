@@ -535,8 +535,9 @@ send. Use it only to park a deployment.
 
 Turn Harbor task directories into tasks whose `task.toml` pins a public, digest-pinned
 `linux/amd64` image (`[environment].docker_image = "<repo>@sha256:<digest>"`), as required by
-prebuilt-image sandboxes such as HF Sandbox. It pushes to any OCI registry (GHCR, Docker Hub, a
-local `registry:2`) and does not need the `harbor` extra.
+prebuilt-image sandboxes such as HF Sandbox. It pushes to any OCI registry (the Hugging Face
+container registry `cr.hf.co`, GHCR, Docker Hub, a local `registry:2`) and does not need the
+`harbor` extra.
 
 `PATH` is a single task directory (with `task.toml`) or a dataset directory of tasks. Each task's
 `environment/` is audited first (symlinks, `COPY`/`ADD` of `tests/` or `solution/`, files that
@@ -551,7 +552,7 @@ build context are deduplicated and routed:
 
 | flag | type | default | meaning |
 |---|---|---|---|
-| `--registry` | str | `""` | Target OCI repository, e.g. `ghcr.io/org/tasks`. Required unless nothing needs pushing |
+| `--registry` | str | `""` | Target OCI repository, e.g. `cr.hf.co/org/tasks` or `ghcr.io/org/tasks`. On `cr.hf.co`, creates the container repository if missing. Required unless nothing needs pushing |
 | `--builder` | str | `auto` | `auto`, `kaniko`, `docker` or `oci-append`. `auto` picks Kaniko when `--namespace` is set or Docker is missing |
 | `--plan` | flag | off | Audit, classify and deduplicate only; build and push nothing |
 | `--verify-only` | flag | off | Check that every `task.toml` points to a pullable `linux/amd64` image |
@@ -568,9 +569,10 @@ build context are deduplicated and routed:
 | `--rebuild-pinned` | flag | off | Rebuild tasks that already pin a digest |
 | `--strip-dockerfile` | flag | off | Remove `environment/Dockerfile` from shared-image tasks |
 | `--assume-static-context` | flag | off | Hash only the files the Dockerfile copies. Use when base images have no `ONBUILD` triggers |
+| `--private/--public` | flag | none | Visibility when creating a `cr.hf.co` container repository. Unset, the namespace's default visibility applies |
 | `--verify-public/--no-verify-public` | flag | on | Verify the pushed image pulls anonymously |
 | `--no-push` | flag | off | Build without pushing |
-| `--registry-user`, `--registry-password` | str | `""` | Push credentials. Prefer `GHCR_TOKEN`, `DOCKER_PASSWORD` or `REGISTRY_USERNAME`/`REGISTRY_PASSWORD`, or `~/.docker/config.json`. Explicit and `REGISTRY_*` credentials are only sent to the `--registry` host |
+| `--registry-user`, `--registry-password` | str | `""` | Push credentials. `cr.hf.co` uses `HF_TOKEN` / `hf auth login` automatically; otherwise prefer `GHCR_TOKEN`, `DOCKER_PASSWORD`, `REGISTRY_USERNAME`/`REGISTRY_PASSWORD`, or `~/.docker/config.json`. Explicit and `REGISTRY_*` credentials are only sent to the `--registry` host |
 | `--json` | flag | off | Machine-readable output |
 
 Kaniko builds authenticate to the Hub with your usual `HF_TOKEN` / `hf auth login`. The push
@@ -578,10 +580,23 @@ credential is passed to the job as an HF Jobs secret and written to `/kaniko/.do
 inside it. Kaniko is not a sandbox: `RUN` steps can read that file, so only build Dockerfiles you
 trust, and use a push token scoped to the target repository.
 
+On `cr.hf.co` the push credential is your Hugging Face token, unless you pass
+`--registry-password`. The layer append and the verification send it only to the Hub: to the
+registry's token endpoint, and to the API call that creates the repository. `--builder kaniko`
+also puts it in the job secret described above, where `RUN` steps can read it. `--builder docker`
+also writes it to a temporary Docker config that only your user can read, and removes it after
+the build.
+
+`cr.hf.co` deletes an image a few hours after its last tag is gone
+([garbage collection](https://huggingface.co/docs/hub/containers#garbage-collection)), and a
+rebuild moves the task tags. To keep earlier `@sha256:` pins pullable, every image pushed to
+`cr.hf.co` also gets a tag named after its digest, `sha256-<hex>`. Those images count toward the
+namespace's storage. To drop one, remove its tags with `hf containers remove`.
+
 ```bash
-openenv harbor build-images tasks/ --plan --registry ghcr.io/org/tasks
-openenv harbor build-images tasks/ --registry ghcr.io/org/tasks --builder kaniko \
-  --namespace org --output-dir tasks-pinned/ --receipts receipts.json
+openenv harbor build-images tasks/ --plan --registry cr.hf.co/org/tasks
+openenv harbor build-images tasks/ --registry cr.hf.co/org/tasks --builder kaniko \
+  --namespace org --public --output-dir tasks-pinned/ --receipts receipts.json
 openenv harbor build-images tasks-pinned/ --verify-only --require-digest-pin
 ```
 
