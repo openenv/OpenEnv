@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
+[build-system]
+requires = ["setuptools>=45", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openenv-structural-review-env"
+version = "0.1.0"
+description = "Structural Review Environment for OpenEnv - check structural engineering calculations against an answer key"
+requires-python = ">=3.10"
+dependencies = [
+    "openenv>=0.16.0",
+    "fastapi>=0.115.0",
+    "fastmcp>=4.0.10,<5.0.0",
+    "pydantic>=2.0.0",
+    "uvicorn>=0.24.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+server = "structural_review_env.server.app:main"
+
+[tool.setuptools]
+packages = ["structural_review_env", "structural_review_env.server"]
+package-dir = { "structural_review_env" = ".", "structural_review_env.server" = "server" }
+
+[tool.setuptools.package-data]
+structural_review_env = ["data/*.jsonl"]
