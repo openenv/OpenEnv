@@ -2118,6 +2118,60 @@ def test_ensure_hf_container_repo_visibility_and_exist_ok():
     assert lookups == []
 
 
+def test_ensure_hf_container_repo_retries_with_canonical_namespace():
+    posts: list[tuple[str, dict[str, Any]]] = []
+    orgs = [{"name": "HuggingFaceSwarms"}]
+
+    class FakeSession:
+        def post(
+            self, url: str, *, headers: dict[str, str], json: dict[str, Any]
+        ) -> httpx.Response:
+            posts.append((url, json))
+            status = 200 if "/HuggingFaceSwarms/" in url else 403
+            return httpx.Response(status, json={}, request=httpx.Request("POST", url))
+
+        def get(self, url: str, *, headers: dict[str, str]) -> httpx.Response:
+            if url.endswith("/api/whoami-v2"):
+                return httpx.Response(
+                    200,
+                    json={"name": "user", "orgs": orgs},
+                    request=httpx.Request("GET", url),
+                )
+            return httpx.Response(404, json={}, request=httpx.Request("GET", url))
+
+    ensure_hf_container_repo(
+        "huggingfaceswarms/tasks",
+        private=True,
+        token="hf_test",
+        session=FakeSession(),
+        endpoint="https://huggingface.co",
+    )
+    assert posts == [
+        (
+            "https://huggingface.co/api/containers/huggingfaceswarms/tasks",
+            {"private": True},
+        ),
+        (
+            "https://huggingface.co/api/containers/HuggingFaceSwarms/tasks",
+            {"private": True},
+        ),
+    ]
+
+    # A namespace the token's account does not belong to keeps the original error.
+    posts.clear()
+    orgs = [{"name": "OtherOrg"}]
+    with pytest.raises(HarborImageError, match="HTTP 403"):
+        ensure_hf_container_repo(
+            "huggingfaceswarms/tasks",
+            token="hf_test",
+            session=FakeSession(),
+            endpoint="https://huggingface.co",
+        )
+    assert [url for url, _ in posts] == [
+        "https://huggingface.co/api/containers/huggingfaceswarms/tasks"
+    ]
+
+
 def test_head_blob_pull_challenge_does_not_poison_push_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
