@@ -298,7 +298,15 @@ class UVProvider(RuntimeProvider):
         """
         if self._process is not None:
             if self._process.poll() is None:
-                self._process.terminate()
+                if os.name == "nt":
+                    # The server runs in child processes of `uv`, and ending a
+                    # process on Windows leaves its children running.
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(self._process.pid)],
+                        capture_output=True,
+                    )
+                else:
+                    self._process.terminate()
                 try:
                     self._process.wait(timeout=10.0)
                 except subprocess.TimeoutExpired:
