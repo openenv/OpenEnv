@@ -78,6 +78,19 @@ def test_profile_routes_the_model_to_the_proxy():
     assert by_id["tool-web"]["search"] is False
 
 
+@pytest.mark.parametrize(
+    "window,max_tokens,summary_limit",
+    [(65_536, 32_768, 32_768), (131_072, 32_768, 32_768), (1_048_576, 131_072, 65_536)],
+)
+def test_profile_removes_extra_compaction_headroom(window, max_tokens, summary_limit):
+    patch = dsh.profile_patch("m", "http://proxy", "high", window, max_tokens)
+    by_id = {entry["id"]: entry["config"] for entry in patch}
+    assert by_id["compaction-basic"] == {
+        "headroomTokens": 0,
+        "maxTokens": summary_limit,
+    }
+
+
 def test_effort_none_is_dsh_off():
     patch = dsh.profile_patch("m", "http://proxy", "none", 65536, 32768)
     route = patch[0]["config"]["providers"][dsh.DSH_PROVIDER]
