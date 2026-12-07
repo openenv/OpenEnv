@@ -333,6 +333,12 @@ base_url = provider.start()
 provider.wait_for_ready()
 ```
 
+The server runs with the project directory as its working directory, wherever you
+call it from, so relative paths in `env_vars` resolve there. It serves the `app`
+declared in the project's `openenv.yaml`, or `server.app:app` without one; pass
+`app=` to override it. `wait_for_ready` raises as soon as the server process
+exits.
+
 The server inherits your environment except variables named like credentials
 (`TOKEN`, `KEY`, `SECRET` or `PASSWORD` as a part of the name, such as
 `HF_TOKEN`), since some environments run model-written code in the server. Pass
