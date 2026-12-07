@@ -29,6 +29,7 @@ import threading
 import time
 from contextlib import suppress
 from typing import Any, Dict
+from urllib.parse import urlparse
 
 import requests
 import uvicorn
@@ -300,14 +301,25 @@ class _DefaultKosa8Adapter:
         egress: dict[str, Any] | None,
         extra: dict[str, Any],
     ) -> Any:
+        extra = dict(extra)
+        # Never auto-sleep: a sleeping sandbox drops the live /ws transport
+        # mid-episode, so the timeout deletes rather than sleeps. A caller's
+        # kwargs cannot turn these off.
+        for key, required in (("sleep_after_s", 0), ("on_timeout", "delete")):
+            if key in extra and extra[key] != required:
+                raise ValueError(
+                    f"Kosa8Provider sets {key}={required!r}: a sleeping sandbox "
+                    f"would drop the live /ws transport mid-episode"
+                )
+            extra.pop(key, None)
+        # The caller's labels are kept; the provider's own (openenv=1) win.
+        merged_labels = {**dict(extra.pop("labels", None) or {}), **labels}
         kwargs: Dict[str, Any] = {
+            **extra,
             "image": image,
-            "labels": labels,
-            # Never auto-sleep: a sleeping sandbox drops the live /ws transport
-            # mid-episode. The timeout deletes rather than sleeps.
+            "labels": merged_labels,
             "sleep_after_s": 0,
             "on_timeout": "delete",
-            **extra,
         }
         if size is not None:
             kwargs["size"] = size
@@ -666,10 +678,18 @@ class Kosa8Provider(ContainerProvider):
             RuntimeError: If the server process exited.
         """
         health_url = f"{base_url}/health"
+        # The local proxy listens on loopback: never send the probe through
+        # HTTP_PROXY/HTTPS_PROXY, as the Docker and Kubernetes providers do.
+        host = (urlparse(base_url).hostname or "").lower()
+        proxies = (
+            {"http": None, "https": None}
+            if host in ("127.0.0.1", "localhost", "::1")
+            else None
+        )
         deadline = time.time() + timeout_s
         while time.time() < deadline:
             try:
-                response = requests.get(health_url, timeout=5.0)
+                response = requests.get(health_url, timeout=5.0, proxies=proxies)
                 if response.status_code == 200:
                     return
             except requests.RequestException:

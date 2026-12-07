@@ -389,7 +389,17 @@ class TestWaitForReady:
         ok = types.SimpleNamespace(status_code=200)
         with patch("requests.get", return_value=ok) as get:
             provider.wait_for_ready(url, timeout_s=5)
-        get.assert_called_once_with(f"{url}/health", timeout=5.0)
+        get.assert_called_once_with(
+            f"{url}/health", timeout=5.0, proxies={"http": None, "https": None}
+        )
+
+    def test_non_loopback_url_uses_environment_proxies(self, provider):
+        ok = types.SimpleNamespace(status_code=200)
+        with patch("requests.get", return_value=ok) as get:
+            provider.wait_for_ready("https://p-1.example.dev", timeout_s=5)
+        get.assert_called_once_with(
+            "https://p-1.example.dev/health", timeout=5.0, proxies=None
+        )
 
     def test_dead_server_raises_without_log(self, provider, adapter):
         url = provider.start_container(env_vars={"TOKEN": "s3cret"})
@@ -509,6 +519,43 @@ class TestDefaultAdapter:
             "sleep_after_s": 0,
             "on_timeout": "delete",
         }
+
+    def test_extra_cannot_override_safety_defaults(self, fake_kosa8):
+        adapter = _DefaultKosa8Adapter(api_key=None, cloud_url=None)
+        adapter.create_sandbox(
+            image="img",
+            size=None,
+            ttl_s=None,
+            env=None,
+            labels={"openenv": "1"},
+            egress=None,
+            extra={
+                "labels": {"team": "rl", "openenv": "0"},
+                "sleep_after_s": 0,
+                "on_timeout": "delete",
+                "image": "other",
+            },
+        )
+        create = fake_kosa8["create"]
+        assert create["labels"] == {"team": "rl", "openenv": "1"}
+        assert create["sleep_after_s"] == 0
+        assert create["on_timeout"] == "delete"
+        assert create["image"] == "img"
+
+    @pytest.mark.parametrize("extra", [{"sleep_after_s": 300}, {"on_timeout": "sleep"}])
+    def test_extra_enabling_sleep_rejected(self, fake_kosa8, extra):
+        adapter = _DefaultKosa8Adapter(api_key=None, cloud_url=None)
+        with pytest.raises(ValueError, match="mid-episode"):
+            adapter.create_sandbox(
+                image="img",
+                size=None,
+                ttl_s=None,
+                env=None,
+                labels={"openenv": "1"},
+                egress=None,
+                extra=extra,
+            )
+        assert "create" not in fake_kosa8
 
     def test_create_omits_unset_options(self, fake_kosa8):
         adapter = _DefaultKosa8Adapter(api_key=None, cloud_url=None)
