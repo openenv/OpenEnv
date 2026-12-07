@@ -704,12 +704,16 @@ class OracleEvidence:
             Exit code of each oracle run, in run order.
         canaries (`tuple[tuple[str, Fraction], ...]`, *optional*):
             Name and reward of each declared canary run.
+        verifier_rewards (`tuple[dict[str, Fraction], ...]`, *optional*):
+            Reward map of each verifier call on the first oracle run's final state,
+            in call order. Empty unless the binding verified that state more than once.
     """
 
     floor: Fraction
     oracle: tuple[Fraction, ...]
     oracle_exit_codes: tuple[int, ...]
     canaries: tuple[tuple[str, Fraction], ...] = ()
+    verifier_rewards: tuple[dict[str, Fraction], ...] = ()
 
 
 @dataclass(frozen=True)

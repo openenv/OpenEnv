@@ -3,7 +3,9 @@
 No served-protocol evidence is synthesized. On local Docker, a do-nothing trial
 builds the image, or pulls the task's digest-pinned one, and the oracle, its replay
 and any canaries run pinned to that image. On `hf-sandbox`, every trial starts at
-once from the task's digest-pinned image, each in its own Hugging Face Job.
+once from the task's digest-pinned image, each in its own Hugging Face Job. At the
+semantic level, a separate verifier grades the first oracle run's collected artifacts
+three times.
 """
 
 import asyncio
@@ -28,7 +30,12 @@ from importlib.metadata import distribution
 from pathlib import Path
 
 from .graders import GraderRegistry
-from .graders.semantic import CanaryFloorGrader, FloorGapGrader, OracleMaxGrader
+from .graders.semantic import (
+    CanaryFloorGrader,
+    FloorGapGrader,
+    OracleMaxGrader,
+    VerifierDeterminismGrader,
+)
 from .parsers.harbor_toml import (
     _unique_object,
     canary_scripts,
@@ -73,7 +80,15 @@ _IMPLEMENTED = {
     "semantic.oracle_max",
     "semantic.floor_gap",
     "semantic.canary_floor",
+    "semantic.verifier_determinism",
 }
+_REWARD_FAILURES = {
+    "RewardFileNotFoundError",
+    "RewardFileEmptyError",
+    "VerifierOutputParseError",
+}
+# semantic.verifier_determinism verifies one final oracle state this many times.
+_VERIFIER_CALLS = 3
 
 
 class NativeEvidenceError(ValueError):
@@ -502,6 +517,24 @@ def _unsupported(task, contract, sandbox):
     return None
 
 
+def _artifact_problems(trial):
+    # Harbor's regrade check: every verifier input, including the implicit artifact
+    # directory, is recorded and on disk where the separate verifier's upload reads it.
+    from harbor.trial.regrade import read_artifact_manifest, RegradeError, RegradeTrial
+
+    try:
+        entries = read_artifact_manifest(trial.paths.trial_dir)
+    except RegradeError:
+        return ["Harbor recorded no artifact manifest"]
+    return RegradeTrial._artifact_coverage_problems(
+        trial,
+        source_artifacts_dir=trial.paths.artifacts_dir,
+        source_record_dir=trial.paths.trial_dir,
+        entries=entries,
+        declared_artifacts=[*trial.task.config.artifacts, *trial.config.artifacts],
+    )
+
+
 async def _create_trial(config, register_job=None):
     from harbor.environments.hf_sandbox import HFSandboxEnvironment
     from harbor.trial.trial import Trial
@@ -720,6 +753,7 @@ async def _trial(
     source_binding,
     expected=None,
     canary=None,
+    repeat_verifier=False,
 ):
     from harbor.models.environment_type import EnvironmentType
     from harbor.models.trial.config import (
@@ -745,6 +779,7 @@ async def _trial(
         "cleanup": {"verified": False},
     }
     raw_files = {}
+    repeats = []
     trial = None
     phase = "trial creation"
     registered = False
@@ -854,6 +889,43 @@ async def _trial(
                 phase = "agent setup"
 
             trial.agent_environment.start = build_and_start
+        if repeat_verifier:
+            verify = trial._run_verifier
+
+            async def verify_repeatedly():
+                # Harbor's own call runs last, so the trial's result and reward files
+                # are its own. Each call starts a fresh verifier environment from the
+                # artifacts Harbor collected once.
+                problems = await asyncio.to_thread(_artifact_problems, trial)
+                if problems:
+                    record["artifact_problems"] = problems
+                    await verify()
+                    return
+                for call in range(1, _VERIFIER_CALLS):
+                    outcome = {"raw": {}}
+                    try:
+                        await verify()
+                        outcome["parsed"] = trial.result.verifier_result.rewards
+                    except Exception as exc:
+                        # A timeout ends the trial, as it does on Harbor's own call.
+                        if type(exc).__name__ == "VerifierTimeoutError":
+                            raise
+                        outcome["failure"] = type(exc).__name__
+                    # An unsafe reward file ends the trial; the final scan reports it.
+                    for filename, path in (
+                        ("reward.json", trial.paths.reward_json_path),
+                        ("reward.txt", trial.paths.reward_text_path),
+                    ):
+                        raw = _read_output(path, trial.paths.trial_dir)
+                        if raw is not None:
+                            outcome["raw"][filename] = raw
+                            raw_files[f"verifier-call-{call}/{filename}"] = raw
+                        # A final call that fails early must not inherit these.
+                        path.unlink(missing_ok=True)
+                    repeats.append(outcome)
+                await verify()
+
+            trial._run_verifier = verify_repeatedly
 
         async def environment_start(_event):
             nonlocal phase
@@ -905,11 +977,7 @@ async def _trial(
             )
         if result.exception_info is not None:
             failure = result.exception_info.exception_type
-            if failure in {
-                "RewardFileNotFoundError",
-                "RewardFileEmptyError",
-                "VerifierOutputParseError",
-            }:
+            if failure in _REWARD_FAILURES:
                 if "container_id" not in record:
                     raise NativeEvidenceError(
                         "Harbor reward failure has no container identity"
@@ -956,6 +1024,22 @@ async def _trial(
         parsed = result.verifier_result.rewards if result.verifier_result else None
         record["reward_error"] = True
         record["rewards"] = _reward(raw_files, parsed, contract)
+        if repeats:
+            record["verifier_calls"] = []
+        for call, outcome in enumerate(repeats, start=1):
+            failure = outcome.get("failure")
+            # Harbor's VerifierResult rejects a reward file that holds a JSON scalar.
+            if failure in _REWARD_FAILURES or (
+                failure == "ValidationError" and outcome["raw"]
+            ):
+                raise NativeEvidenceError(
+                    f"Harbor verifier reward failed on verifier call {call} ({failure})"
+                )
+            record["verifier_calls"].append(
+                {"failure": failure}
+                if failure
+                else {"rewards": _reward(outcome["raw"], outcome["parsed"], contract)}
+            )
         record.pop("reward_error")
     except (Exception, KeyboardInterrupt) as exc:
         record["failure"] = type(exc).__name__
@@ -1029,7 +1113,15 @@ async def _trial(
     return record, raw_files
 
 
-async def _collect(root, contract, work, inspector, source_binding, canaries=()):
+async def _collect(
+    root,
+    contract,
+    work,
+    inspector,
+    source_binding,
+    canaries=(),
+    repeat_verifier=False,
+):
     run_id = uuid.uuid4().hex
     # The replay makes episode determinism measurable before any semantic check.
     plan = [
@@ -1060,14 +1152,28 @@ async def _collect(root, contract, work, inspector, source_binding, canaries=())
     if isinstance(inspector, HFJobsInspector):
         # A pinned image needs no build, so every trial starts at once.
         outcomes = await asyncio.gather(
-            *(run_trial(role, agent, canary=canary) for role, agent, canary in plan)
+            *(
+                run_trial(
+                    role,
+                    agent,
+                    canary=canary,
+                    repeat_verifier=repeat_verifier and role == "oracle",
+                )
+                for role, agent, canary in plan
+            )
         )
     else:
         outcomes = []
         for role, agent, canary in plan:
             expected = outcomes[0][0] if outcomes else None
             outcomes.append(
-                await run_trial(role, agent, expected=expected, canary=canary)
+                await run_trial(
+                    role,
+                    agent,
+                    expected=expected,
+                    canary=canary,
+                    repeat_verifier=repeat_verifier and role == "oracle",
+                )
             )
             if "failure" in outcomes[-1][0]:
                 break
@@ -1134,6 +1240,11 @@ def validate_harbor(
     namespace=None,
 ):
     """Run fresh native Harbor trials and grade them up to the requested level."""
+    from harbor.models.task.verifier_mode import (
+        resolve_task_verifier_mode,
+        VerifierEnvironmentMode,
+    )
+
     from .runner import source_digest
 
     started = time.monotonic()
@@ -1167,6 +1278,9 @@ def validate_harbor(
         attempted = False
         task = read_harbor_task(subject.root)
         problem = _unsupported(task, contract, sandbox)
+        separate = (
+            resolve_task_verifier_mode(task.config) is VerifierEnvironmentMode.SEPARATE
+        )
         if sandbox == "hf-sandbox":
             inspector = HFJobsInspector(
                 task.config.environment.docker_image,
@@ -1199,6 +1313,7 @@ def validate_harbor(
             "unmet dependency: native Harbor trials",
         )
         evidence = None
+        verifier_check = None
         checks = []
         semantic_graded = False
         if (
@@ -1240,6 +1355,7 @@ def validate_harbor(
                                 inspector,
                                 digest_before,
                                 canaries,
+                                repeat_verifier=semantic and separate,
                             )
                         )
                     record["trials"] = trials
@@ -1409,6 +1525,41 @@ def validate_harbor(
                                 and trial["cleanup"]["verified"]
                             ),
                         )
+                        calls = [
+                            *oracle.get("verifier_calls", ()),
+                            {"rewards": oracle["rewards"]},
+                        ]
+                        failed = [
+                            f"verifier call {number} failed ({call['failure']})"
+                            for number, call in enumerate(calls, start=1)
+                            if "failure" in call
+                        ]
+                        if "artifact_problems" in oracle:
+                            verifier_check = _result(
+                                "semantic.verifier_determinism",
+                                CheckStatus.SKIP,
+                                "unmet dependency: a Harbor artifact record of every "
+                                "verifier input",
+                                {"artifact_problems": oracle["artifact_problems"]},
+                            )
+                        elif failed:
+                            verifier_check = CheckResult(
+                                check_id="semantic.verifier_determinism",
+                                status=CheckStatus.ERROR,
+                                evidence=failed,
+                                duration_s=0,
+                            )
+                        elif semantic and separate:
+                            evidence = replace(
+                                evidence,
+                                verifier_rewards=tuple(
+                                    {
+                                        name: Fraction(value)
+                                        for name, value in call["rewards"].items()
+                                    }
+                                    for call in calls
+                                ),
+                            )
                 except (Exception, KeyboardInterrupt) as exc:
                     record["failure"] = type(exc).__name__
                     reason = f"native Harbor collection failed ({type(exc).__name__})"
@@ -1426,6 +1577,7 @@ def validate_harbor(
                         OracleMaxGrader(),
                         FloorGapGrader(),
                         CanaryFloorGrader(),
+                        VerifierDeterminismGrader(),
                     ):
                         registry.register(grader)
                     selected = registry.select(subject.manifest, max_level)
@@ -1442,6 +1594,25 @@ def validate_harbor(
                                 "unmet dependency: complete canary trials with verified cleanup",
                             )
                         )
+                    if not separate:
+                        verifier_check = _result(
+                            "semantic.verifier_determinism",
+                            CheckStatus.SKIP,
+                            f"unsupported by {HARBOR_PROFILE}: a shared verifier runs "
+                            "in the agent container, which Harbor stops after one "
+                            "verification",
+                        )
+                    # Without episode determinism, the grader's dependency SKIP wins.
+                    if (
+                        verifier_check is not None
+                        and determinism.status is CheckStatus.PASS
+                    ):
+                        selected = [
+                            grader
+                            for grader in selected
+                            if grader.check_id != "semantic.verifier_determinism"
+                        ]
+                        checks.append(verifier_check)
                     checks.extend(
                         execute_graders(
                             selected,
