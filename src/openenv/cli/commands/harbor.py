@@ -315,7 +315,7 @@ def build_images(
         str,
         typer.Option(
             "--registry",
-            help="Target OCI repository, e.g. ghcr.io/your-org/your-tasks (no Spaces required).",
+            help="Target OCI repository, e.g. cr.hf.co/your-org/your-tasks or ghcr.io/your-org/your-tasks (no Spaces required).",
         ),
     ] = "",
     builder: Annotated[
@@ -448,6 +448,13 @@ def build_images(
             help="Remove environment/Dockerfile on shared-image tasks so Harbor uploads environment/ at start.",
         ),
     ] = False,
+    private: Annotated[
+        Optional[bool],
+        typer.Option(
+            "--private/--public",
+            help="Visibility when creating a cr.hf.co container repository. Unset, the namespace's default visibility applies.",
+        ),
+    ] = None,
     verify_public: Annotated[
         bool,
         typer.Option(
@@ -487,14 +494,14 @@ def build_images(
         str,
         typer.Option(
             "--registry-user",
-            help="Registry username (defaults to env GHCR_USERNAME / REGISTRY_USERNAME or ~/.docker/config.json).",
+            help="Registry username (defaults to `hf` for cr.hf.co, or env GHCR_USERNAME / REGISTRY_USERNAME or ~/.docker/config.json).",
         ),
     ] = "",
     registry_password: Annotated[
         str,
         typer.Option(
             "--registry-password",
-            help="Registry token/password (prefer env GHCR_TOKEN / REGISTRY_PASSWORD over CLI flags).",
+            help="Registry token/password (prefer HF_TOKEN / `hf auth login`, GHCR_TOKEN, or REGISTRY_PASSWORD over CLI flags).",
         ),
     ] = "",
     json_output: Annotated[
@@ -614,6 +621,7 @@ def build_images(
             allow_oci_append=not no_oci_append,
             assume_static_context=assume_static_context,
             strip_dockerfile_for_shared=strip_dockerfile,
+            private=private,
             verify_public=verify_public,
             no_push=no_push,
             concurrency=concurrency,
