@@ -11,15 +11,23 @@ from __future__ import annotations
 import contextlib
 import json
 from dataclasses import dataclass
+from importlib.metadata import version
 from typing import Any
+
+import openenv
+from packaging.version import Version
 
 _E2B_IMPORT_ERROR: ImportError | None = None
 
 try:
-    from e2b_code_interpreter import Sandbox
+    from e2b_code_interpreter import ConnectionConfig, Sandbox
 except ImportError as _e2b_import_error:  # pragma: no cover
     _E2B_IMPORT_ERROR = _e2b_import_error
     Sandbox = None  # type: ignore[assignment]
+else:
+    # Identify OpenEnv in E2B API requests (User-Agent). The setter exists from e2b 2.32.0.
+    if Version(version("e2b")) >= Version("2.32.0"):
+        ConnectionConfig.set_integration(f"openenv/{openenv.__version__}")
 
 # E2B's default code-interpreter template runs its Jupyter server, and so the
 # kernel ``run_shell`` goes through, as root with the notebook in /home/user.
