@@ -1727,6 +1727,70 @@ class TestGoldCache:
         assert captured_expected["value"] == r"\boxed{42}"
         await env._verifier_service.stop()
 
+    @pytest.mark.asyncio
+    async def test_shared_problem_id_grades_against_own_answer(self, tmp_path):
+        first = tmp_path / "first.json"
+        second = tmp_path / "second.json"
+        first.write_text(
+            json.dumps(
+                [
+                    {
+                        "id": "1",
+                        "problem": "2+2?",
+                        "answer": "4",
+                        "evaluation_mode": "answer",
+                    }
+                ]
+            )
+        )
+        second.write_text(
+            json.dumps(
+                [
+                    {
+                        "id": "1",
+                        "problem": "3+3?",
+                        "answer": "6",
+                        "evaluation_mode": "answer",
+                    }
+                ]
+            )
+        )
+        env = _make_env(dataset_path=[str(first), str(second)])
+        assert [p["problem_id"] for p in env._problems] == ["1", "1"]
+
+        captured: list[str] = []
+
+        async def fake_grade_answer_submission(
+            submission: str,
+            expected_answer: str,
+            problem_id: str = "",
+        ):
+            captured.append(expected_answer)
+            return GradingResult(score=7, feedback="ok", reward=1.0)
+
+        with patch.object(
+            env, "_grade_answer_submission", new=fake_grade_answer_submission
+        ):
+            for problem in env._problems:
+                env._current_problem = problem
+                await env._grade_submission(problem["reference_solution"])
+
+        assert captured == [r"\boxed{4}", r"\boxed{6}"]
+        await env._verifier_service.stop()
+
+    def test_shared_problem_id_with_same_answer_stays_cached(self):
+        env = _make_env()
+        env._problems = [
+            _normalize_problem(
+                {"id": "7", "problem": p, "answer": "4", "evaluation_mode": "answer"},
+                i,
+                "test",
+            )
+            for i, p in enumerate(["2+2?", "8/2?"])
+        ]
+        env._build_gold_answer_cache()
+        assert env._gold_answer_cache[env._gold_cache_key("7")] == r"\boxed{4}"
+
     def test_gold_cache_invalidation_on_config_change(self):
         env = _make_env_with_problem(ANSWER_PROBLEM)
         old_signature = env._gold_cache_signature
