@@ -5,6 +5,8 @@
 **Authors**: @adithya-s-k
 **RFC ID**: 016
 
+Discussion: [#1827](https://github.com/openenv/OpenEnv/issues/1827). Implementation: [#1829](https://github.com/openenv/OpenEnv/pull/1829).
+
 ## Summary
 
 This RFC adds `openenv.harbor.swarm`: run a team of agents on any Harbor task, grade the team with the task's
