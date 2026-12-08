@@ -185,9 +185,8 @@ def test_frontmatter_errors(package, text, finding):
 )
 def test_header_findings(package, old, new, finding):
     write(package, HEADER.replace(old, new, 1))
-    assert any(problem.startswith(finding) for problem in problems(package)), problems(
-        package
-    )
+    found = problems(package)
+    assert any(problem.startswith(finding) for problem in found), found
 
 
 @pytest.mark.parametrize(
