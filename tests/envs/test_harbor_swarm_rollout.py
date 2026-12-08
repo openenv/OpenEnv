@@ -249,5 +249,5 @@ def test_a_crashed_member_leaves_the_team_ungraded():
             return None
 
     r = rollout({}, team="team", agents=2, runtime_factory=lambda m, url, key: Broken())
-    assert not r.ok
+    assert not r.ok and r.reward is None and r.credit == {}  # never the verifier's 0
     assert "member run failed" in (r.error or "") and "no provider" in r.error

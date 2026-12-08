@@ -254,6 +254,8 @@ async def run_team_rollout(
     except Exception as exc:  # noqa: BLE001  never raise into a trainer
         result.ok, result.error = False, f"{type(exc).__name__}: {exc}"
     finally:
+        if not result.ok:  # infrastructure failure: no reward, never the verifier's 0
+            result.reward, result.credit = None, {}
         RUNS.pop(run_id, None)
         tc.release()
         await http.aclose()
@@ -387,23 +389,27 @@ async def _run_copies(
         timeout=COPY_STARTUP_S,
         return_when=asyncio.FIRST_COMPLETED,
     )
+    spec.copies_started = spec.attached.is_set()
+    out: dict[str, Any] = {}
     try:
-        if spec.attached.is_set():
+        if spec.copies_started:
             try:
                 await run_team(team, spec.program)
             finally:
                 await team.close()
-        else:
+        else:  # some copy never came up: no episode ran, so no copy's grade means anything
             up.cancel()
             await team.close()
     finally:
-        spec.ended.set()  # every copy writes its logs and is graded
-    out: dict[str, Any] = {}
-    for m, task in trials.items():
-        try:
-            out[m] = await task
-        except Exception as exc:  # noqa: BLE001  reported per member, never raised
-            out[m] = exc
+        spec.ended.set()  # every copy writes its logs and finishes its Trial
+        for (
+            m,
+            task,
+        ) in trials.items():  # awaited even when the program raised: no stray Trials
+            try:
+                out[m] = await task
+            except Exception as exc:  # noqa: BLE001  reported per member, never raised
+                out[m] = exc
     return out
 
 
@@ -442,6 +448,14 @@ def _world_metrics(team: Team | None) -> dict[str, float]:
 def _apply_copies(
     result: TeamRolloutResult, per_member: dict[str, Any], cfg: C.TeamConfig, spec: Any
 ) -> None:
+    if not getattr(
+        spec, "copies_started", True
+    ):  # the program never ran: untouched copies
+        result.ok, result.error = (
+            False,
+            f"not every copy started within {COPY_STARTUP_S}s; the team never ran",
+        )
+        return
     graded: dict[str, dict[str, float]] = {}
     problems: list[str] = []
     for m, tr in per_member.items():

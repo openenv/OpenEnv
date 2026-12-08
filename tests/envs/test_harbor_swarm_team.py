@@ -393,3 +393,156 @@ def test_tool_loop_parses_text_tool_calls_guards_context_and_counts_malformed():
     assert (
         http.requests[2]["max_tokens"] == 800
     )  # never asks for more than the room left
+
+
+# --- review fixes -----------------------------------------------------------------------------
+
+
+def test_role_prompts_keep_json_braces():
+    """Prompts may hold JSON (Legion's escape-room team text does); only known fields are filled."""
+    from openenv.harbor.swarm.runtime import fill_prompt
+
+    text = 'You are {name}. Post with --json \'{"channel":"general","after":0}\' and {unknown}.'
+    out = fill_prompt(text, name="agent1", role="agent")
+    assert (
+        out
+        == 'You are agent1. Post with --json \'{"channel":"general","after":0}\' and {unknown}.'
+    )
+    cfg = team(Role("agent", count=1, prompt=text))
+    t = Team(cfg, "task", runtime_factory=lambda m: _Stop("done"))
+    member = asyncio.run(t.member("agent1", "agent"))
+    assert t.system_for(member) == out
+
+
+class _Stop:
+    """Stops with `stop` after `delay` seconds."""
+
+    resumable = True
+
+    def __init__(self, stop, delay=0.0):
+        self.stop, self.delay = stop, delay
+
+    async def run(self, member, prompt):
+        await asyncio.sleep(self.delay)
+        return RunResult(stop=self.stop)
+
+    async def close(self):
+        return None
+
+
+def test_first_done_waits_for_a_finish_not_any_stop():
+    """`barrier="first_done"`: a member that stops without finishing (no_tool) must not end the
+    episode; the first member to finish does."""
+    cfg = team(Role("a", count=1), Role("b", count=1), barrier="first_done")
+    plans = {"a": _Stop("no_tool", 0.01), "b": _Stop("done", 0.1)}
+    t = Team(cfg, "task", runtime_factory=lambda m: plans[m.name])
+
+    async def program(team_):
+        for m in await team_.initial():
+            m.start()
+
+    asyncio.run(run_team(t, program))
+    assert t.members["b"].done, "b was cancelled before it finished"
+    assert t.members["a"].last.stop == "no_tool"
+
+
+def _fake_copies(monkeypatch, tmp_path, attach, program=None, finished=None):
+    """Run `_run_copies` with Harbor's Trial faked: each copy attaches (or not), waits for the
+    episode to end, then is "graded" 0. Returns (per-member results, the run spec, the fakes)."""
+    from types import SimpleNamespace
+
+    from openenv.harbor.swarm import rollout as R
+    from openenv.harbor.swarm.agent import RUNS, TeamRun
+
+    (tmp_path / "instruction.md").write_text("task")
+    monkeypatch.setattr(R, "COPY_STARTUP_S", 0.2)
+    finished = [] if finished is None else finished
+
+    async def fake_trial(task_dir, sandbox, run_id, cfg, name, *a, member=None, **k):
+        spec = RUNS[run_id]
+        if attach(member):
+            spec.team.environments[member] = object()
+            if spec.copies <= set(spec.team.environments):
+                spec.attached.set()
+        await spec.ended.wait()
+        await asyncio.sleep(
+            0.05
+        )  # grading takes a while: a Trial nobody awaits is cut off here
+        finished.append(member)
+        return SimpleNamespace(
+            verifier_result=SimpleNamespace(rewards={"reward": 0.0}),
+            exception_info=None,
+        )
+
+    monkeypatch.setattr(R, "_run_trial", fake_trial)
+    cfg = team(Role("agent", count=2, sandbox="own"), reward="mean", credit="own")
+    RUNS["t"] = TeamRun(
+        config=cfg,
+        team_id="t",
+        runtime_factory=lambda m: _Stop("done"),
+        program=program,
+    )
+    try:
+        out = asyncio.run(
+            R._run_copies(
+                tmp_path, "docker", "t", cfg, "x", tmp_path, False, False, None
+            )
+        )
+        return out, RUNS["t"], finished
+    finally:
+        RUNS.pop("t", None)
+
+
+def test_copies_that_never_all_start_leave_the_team_ungraded(monkeypatch, tmp_path):
+    """A copy that never comes up means the program never ran: untouched copies graded 0 must not
+    become a team reward of 0."""
+    from openenv.harbor.swarm import rollout as R
+    from openenv.harbor.swarm.models import TeamRolloutResult
+
+    out, spec, finished = _fake_copies(
+        monkeypatch, tmp_path, attach=lambda m: m == "agent1"
+    )
+    assert sorted(finished) == ["agent1", "agent2"] and not spec.copies_started
+    result = TeamRolloutResult(team_id="t", task_id="x", task_name="x")
+    R._apply_copies(result, out, spec.config, spec)
+    assert not result.ok and "never ran" in result.error and result.reward is None
+
+
+def test_copy_trials_are_awaited_when_the_program_raises(monkeypatch, tmp_path):
+    async def boom(team_):
+        await team_.initial()
+        raise RuntimeError("program bug")
+
+    finished = []
+    with pytest.raises(RuntimeError, match="program bug"):
+        _fake_copies(
+            monkeypatch,
+            tmp_path,
+            attach=lambda m: True,
+            program=boom,
+            finished=finished,
+        )
+    assert sorted(finished) == ["agent1", "agent2"], (
+        "copy Trials left running after the error"
+    )
+
+
+def test_an_ungraded_team_session_reports_no_reward():
+    """verify() follows `ok`: an infrastructure failure is reported as no reward, never a score."""
+    from pathlib import Path
+
+    from openenv.harbor.swarm.models import TeamRolloutResult
+    from openenv.harbor.swarm.session import TeamSession
+
+    s = TeamSession(None, Path("."), "task", None)
+    s.result = TeamRolloutResult(
+        team_id="t",
+        task_id="x",
+        task_name="x",
+        ok=False,
+        reward=0.0,
+        error="member run failed",
+    )
+    assert s.verify([]).env_reward is None
+    s.result.ok, s.result.reward = True, 0.25
+    assert s.verify([]).env_reward == 0.25

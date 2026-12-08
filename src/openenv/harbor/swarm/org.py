@@ -39,6 +39,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from .runtime import fill_prompt
 from .world import Agent, tool, ToolError, World
 
 LEVELS = ("full", "light", "muted")
@@ -288,7 +289,8 @@ class OrgWorld(World):
         granted = env if tools is None else [t for t in tools if t in env]
         unknown = [] if tools is None else [t for t in tools if t not in env]
         ceo = self._ceo()
-        system = self.specialist_prompt.format(
+        system = fill_prompt(
+            self.specialist_prompt,
             name=name,
             title=role,
             description=description,

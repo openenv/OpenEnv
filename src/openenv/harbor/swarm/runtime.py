@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterable, Protocol
@@ -402,14 +403,13 @@ class Team:
         text = self.config.role_prompt(member.role)
         if not text:
             return None
-        return text.format_map(
-            _Fields(
-                name=member.name,
-                role=member.role,
-                parent=member.parent or "",
-                members=", ".join(self.members),
-                team_size=len(self.members),
-            )
+        return fill_prompt(
+            text,
+            name=member.name,
+            role=member.role,
+            parent=member.parent or "",
+            members=", ".join(self.members),
+            team_size=len(self.members),
         )
 
     def prompt_for(self, member: Member) -> str:
@@ -662,12 +662,16 @@ class Team:
             while self._tasks:
                 await asyncio.gather(*list(self._tasks), return_exceptions=True)
         elif barrier == "first_done":
-            if self._tasks:
-                waiter = asyncio.ensure_future(self._first_done.wait())
+            # until a member finishes (`stop == "done"`), or every member has stopped
+            waiter = asyncio.ensure_future(self._first_done.wait())
+            while not self._first_done.is_set():
+                pending = [t for t in self._tasks if not t.done()]
+                if not pending:
+                    break
                 await asyncio.wait(
-                    [waiter, *self._tasks], return_when=asyncio.FIRST_COMPLETED
+                    [waiter, *pending], return_when=asyncio.FIRST_COMPLETED
                 )
-                waiter.cancel()
+            waiter.cancel()
             await self.cancel_all()
         elif barrier == "program":
             await self.cancel_all()
@@ -725,11 +729,13 @@ class SpawnRefused(Exception):
     pass
 
 
-class _Fields(dict):
-    """`str.format_map` that leaves unknown `{fields}` as written (prompts may contain JSON)."""
-
-    def __missing__(self, key: str) -> str:
-        return "{" + key + "}"
+def fill_prompt(text: str, **fields: Any) -> str:
+    """Fill `{name}`-style placeholders for the given fields only. Every other brace is left as
+    written, so prompts may hold JSON or code (`str.format` would raise on them)."""
+    if not fields:
+        return text
+    pattern = re.compile(r"\{(" + "|".join(re.escape(k) for k in fields) + r")\}")
+    return pattern.sub(lambda m: str(fields[m.group(1)]), text)
 
 
 def _tool_error(msg: str) -> Exception:

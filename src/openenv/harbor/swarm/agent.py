@@ -62,6 +62,7 @@ class TeamRun:
     copies: set[str] = field(default_factory=set)
     attached: asyncio.Event | None = None
     ended: asyncio.Event | None = None
+    copies_started: bool = False
 
 
 RUNS: dict[str, TeamRun] = {}

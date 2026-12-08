@@ -167,7 +167,7 @@ class TeamSession(ResourceSession):
             return VerifyResult(env_reward=None, done=True)
         r = self.result
         return VerifyResult(
-            env_reward=r.reward,
+            env_reward=r.reward if r.ok else None,  # an ungraded team has no reward
             done=True,
             metrics={
                 "credit": dict(r.credit),
