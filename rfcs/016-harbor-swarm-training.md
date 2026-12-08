@@ -184,11 +184,15 @@ A Legion `team.yaml` loads as Legion runs it:
 | inference, workers, environment, task | reported and ignored; set them on the rollout call |
 | sweep files, task lists | a clear error naming what to load instead |
 
-The team reward is the mean over copies, and each agent's credit is its own grade. Three small Legion changes
-would let Legion runs feed training directly, but nothing here depends on them:
-1. Forward an agent header on gateway calls, so a capture proxy can key sessions per agent.
-2. Ship the World base class as a light package.
-3. Add a post-run team-verifier hook.
+The team reward is the mean over copies, and each agent's credit is its own grade. Two Legion changes let
+Legion runs feed training directly; nothing here depends on them:
+
+1. huggingface/legion#273: an opt-in `agent_header` on Legion's gateway, so a capture proxy can key sessions
+   per agent.
+2. huggingface/legion#274: an optional `team_verifier` hook, so a Legion run reports one team outcome.
+
+Legion's World base class already imports only pydantic; a lighter distribution is a packaging choice for
+Legion.
 
 ### Alignment with principles and invariants
 
