@@ -362,6 +362,14 @@ The OpenEnv community has built a catalog of ready-to-run environments that cove
         <a href="environments/sql_optim" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">📄 Docs</a>
       </div>
     </div>
+    <div class="border dark:border-gray-700 p-5 rounded-lg shadow">
+      <div class="font-bold mb-2">DimBench-RFQ</div>
+      <p class="text-sm"><code>dimbench_rfq_env</code> serves a machining drawing and one question (title block, dimensions, hole and thread callouts, hole table, stock envelope or turned profile) and scores the JSON answer with partial credit against an exact answer key, since the drawings are generated from CAD solids. Single step, vision input, no judge model, with a held-out <code>hard</code> split.</p>
+      <div class="flex gap-2 mt-3">
+        <a href="environments/dimbench_rfq" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">📄 Docs</a>
+        <a href="https://huggingface.co/datasets/deep1024/dimbench-rfq" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">🤗 HF</a>
+      </div>
+    </div>
   </div>
 </div>
 
