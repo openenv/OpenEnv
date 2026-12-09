@@ -310,6 +310,7 @@ class CloudflareForwarder(PortForwarder):
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            errors="replace",
             bufsize=1,
             universal_newlines=True,
         )

@@ -21,6 +21,7 @@ def test_gradio_drains_both_pipes_and_stops_only_its_child(monkeypatch, tmp_path
                 "-c",
                 (
                     "import os, pathlib, sys, time; "
+                    "os.write(2, b'\\xff\\xfe\\n'); "
                     "os.write(1, b'x' * 1048576 + b'\\n'); "
                     "os.write(2, b'y' * 1048576 + b'\\n'); "
                     "pathlib.Path(sys.argv[1]).write_text('done'); time.sleep(60)"
@@ -85,8 +86,10 @@ def test_cloudflare_quick_tunnel_drains_pipe_and_closes_stdout(monkeypatch, tmp_
                 "-c",
                 (
                     "import os, pathlib, sys, time; "
+                    "os.write(2, b'\\xff\\xfe\\n'); "
                     "sys.stderr.write('https://quick-test.trycloudflare.com\\n'); "
                     "sys.stderr.flush(); "
+                    "os.write(2, b'\\xff\\xfe\\n'); "
                     "os.write(1, b'x' * 1048576 + b'\\n'); "
                     "os.write(2, b'y' * 1048576 + b'\\n'); "
                     "pathlib.Path(sys.argv[1]).write_text('done'); time.sleep(60)"
@@ -135,6 +138,7 @@ def test_cloudflare_named_tunnel_drains_pipe_and_closes_stdout(monkeypatch, tmp_
                 "-c",
                 (
                     "import os, pathlib, sys, time; "
+                    "os.write(2, b'\\xff\\xfe\\n'); "
                     "os.write(1, b'x' * 1048576 + b'\\n'); "
                     "os.write(2, b'y' * 1048576 + b'\\n'); "
                     "pathlib.Path(sys.argv[1]).write_text('done'); time.sleep(60)"
