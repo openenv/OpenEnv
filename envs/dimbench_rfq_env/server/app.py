@@ -33,17 +33,22 @@ app = create_app(
 )
 
 
-def main(host: str = "0.0.0.0", port: int = 8000):
-    """Run the server: `uv run --project . server` or `python -m dimbench_rfq_env.server.app`."""
+def main() -> None:
+    """Run the server: `uv run --project . server [--host H] [--port P]`.
+
+    The `server` console script calls `main()` with no arguments, so it reads
+    its options from the command line itself.
+    """
+    import argparse
+
     import uvicorn
 
-    uvicorn.run(app, host=host, port=port)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8000)
+    args = parser.parse_args()
+    uvicorn.run(app, host=args.host, port=args.port)
 
 
 if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, default=8000)
-    args = parser.parse_args()
-    main(port=args.port)
+    main()
