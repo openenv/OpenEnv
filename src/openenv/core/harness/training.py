@@ -18,6 +18,7 @@ class TrainingTurn(BaseModel):
     prompt_token_ids: list[int]
     completion_token_ids: list[int]
     per_token_logps: list[float]
+    per_token_top_logps: list[dict[int, float]] | None = None
     loss_mask: list[int]
     request: dict[str, Any] = Field(default_factory=dict)
     response: dict[str, Any] = Field(default_factory=dict)
@@ -32,6 +33,7 @@ class TrainingTurn(BaseModel):
             self.completion_token_ids,
             self.per_token_logps,
             self.loss_mask,
+            self.per_token_top_logps,
         )
         return self
 
@@ -65,6 +67,7 @@ class TrainingTrace(BaseModel):
                     prompt_token_ids=entry["prompt_token_ids"],
                     completion_token_ids=entry["completion_token_ids"],
                     per_token_logps=entry["per_token_logps"],
+                    per_token_top_logps=entry.get("per_token_top_logps"),
                     loss_mask=entry["loss_mask"],
                     request=entry.get("request", {}),
                     response=entry.get("response", {}),

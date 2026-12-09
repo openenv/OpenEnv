@@ -143,7 +143,9 @@ def check_turn(
     return report
 
 
-def validate_training_turn(prompt_ids, sampled_ids, logprobs, loss_mask) -> None:
+def validate_training_turn(
+    prompt_ids, sampled_ids, logprobs, loss_mask, top_logprobs=None
+) -> None:
     """Reject a malformed trainer-facing turn, preserving partial completion masks.
 
     The mask covers prompt plus completion. Masked completion tokens may retain their real
@@ -160,6 +162,12 @@ def validate_training_turn(prompt_ids, sampled_ids, logprobs, loss_mask) -> None
         )
     elif any(loss_mask[: len(prompt_ids)]):
         report.add(FATAL, "trainable_prompt", "prompt tokens must remain context")
+    if top_logprobs is not None and len(top_logprobs) != len(sampled_ids):
+        report.add(
+            FATAL,
+            "length_mismatch",
+            "per_token_top_logps must have one entry per completion token",
+        )
     if not report.ok:
         raise ValueError(
             "invalid training turn: " + "; ".join(str(f) for f in report.fatal)

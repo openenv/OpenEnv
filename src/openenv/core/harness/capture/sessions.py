@@ -171,6 +171,7 @@ class Session:
     max_model_calls: int = 0
     budget_stop_count: int = 0
     sampling: dict[str, float | int] = field(default_factory=dict)
+    top_logprobs: int = 0
 
     @property
     def over_budget(self) -> bool:
@@ -201,10 +202,13 @@ class SessionRegistry:
         eval_sampling: dict[str, Any] | None = None,
         max_model_calls: int = 0,
         sampling: dict[str, Any] | None = None,
+        top_logprobs: int = 0,
         **metadata: Any,
     ) -> Session:
         if type(max_model_calls) is not int or max_model_calls < 0:
             raise ValueError("max_model_calls must be a non-negative integer")
+        if type(top_logprobs) is not int or top_logprobs < 0:
+            raise ValueError("top_logprobs must be a non-negative integer")
         if purpose not in {"auto", "eval", "train"}:
             raise ValueError("purpose must be auto, eval, or train")
         if purpose == "eval" and sampling is not None:
@@ -231,6 +235,8 @@ class SessionRegistry:
                 session.max_model_calls = max_model_calls
             if policy:
                 session.sampling = policy
+            if top_logprobs:
+                session.top_logprobs = top_logprobs
             self._sessions[sid] = session
         return session
 

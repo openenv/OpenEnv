@@ -795,6 +795,7 @@ def create_app(
             "sampling",
             "purpose",
             "eval_sampling",
+            "top_logprobs",
         } & metadata.keys()
         if reserved:
             noun = "key" if len(reserved) == 1 else "keys"
@@ -804,6 +805,9 @@ def create_app(
         budget = payload.get("max_model_calls", app.state.max_model_calls)
         if type(budget) is not int or budget < 0:
             return _invalid_request("max_model_calls must be a non-negative integer")
+        top_logprobs = payload.get("top_logprobs", 0)
+        if type(top_logprobs) is not int or top_logprobs < 0:
+            return _invalid_request("top_logprobs must be a non-negative integer")
         try:
             policy = training_sampling(payload.get("sampling"))
         except ValueError as exc:
@@ -847,6 +851,7 @@ def create_app(
             # callers knowing, and a caller can still tighten it per rollout.
             max_model_calls=budget,
             sampling=policy or None,
+            top_logprobs=top_logprobs,
             **metadata,
         )
         effective = _level_of(session)
@@ -1108,6 +1113,13 @@ def create_app(
             )
 
         upstream_client, session_level = await _upstream_for(session)
+        harness_top_logprobs = chat_request.get("top_logprobs") or 0
+        harness_token_ids = chat_request.get("return_tokens_as_token_ids")
+        if session.top_logprobs and session_level == "tokens":
+            chat_request["top_logprobs"] = max(
+                session.top_logprobs, harness_top_logprobs
+            )
+            chat_request["return_tokens_as_token_ids"] = True
         if session.sampling and session_level != "tokens":
             return _invalid_request(
                 "training sampling requires an endpoint with token capture"
@@ -1260,6 +1272,14 @@ def create_app(
                 session_level,
                 requested_sampling,
             )
+            if session.top_logprobs and session_level == "tokens":
+                for choice in response.get("choices") or []:
+                    for entry in (choice.get("logprobs") or {}).get("content") or []:
+                        entry["top_logprobs"] = entry["top_logprobs"][
+                            :harness_top_logprobs
+                        ]
+                        if not harness_token_ids:
+                            entry["token"] = bytes(entry["bytes"]).decode()
 
             if native_response is not None and api_type == APIType.ANTHROPIC:
                 if client_wants_stream:
@@ -1327,6 +1347,7 @@ def create_app(
             sampled_ids = choice.get("token_ids") or []
             prompt_ids = response.get("prompt_token_ids") or []
             index = session.graph.stats()["n_turns"]
+            top_logprobs = None
 
             if capture_level != "tokens":
                 # An eval turn. Grade what an eval turn can be graded on and keep going: running
@@ -1362,6 +1383,14 @@ def create_app(
                     # Still recorded, with logprobs dropped: the tokens are real context for later
                     # turns, and `sequence_for` masks a turn whose logprobs it cannot trust.
                     logprobs = None
+                if session.top_logprobs and logprobs is not None:
+                    top_logprobs = [
+                        {
+                            int(top["token"].removeprefix("token_id:")): top["logprob"]
+                            for top in entry["top_logprobs"]
+                        }
+                        for entry in logprob_entries
+                    ]
 
             # A rewritten request is how an eval number becomes unreproducible, so say so — once per
             # session, since every turn of a given harness sends the same knobs.
@@ -1384,6 +1413,7 @@ def create_app(
                     prompt_ids=list(prompt_ids),
                     sampled_ids=list(sampled_ids),
                     sampled_logprobs=list(logprobs) if logprobs else None,
+                    sampled_top_logprobs=top_logprobs,
                     model=chat_request.get("model"),
                     finish_reason=choice.get("finish_reason"),
                     harness_session_id=extract_harness_session({}, chat_request),

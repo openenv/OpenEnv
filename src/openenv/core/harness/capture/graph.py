@@ -163,6 +163,7 @@ class TurnNode:
     prompt_ids: list[int]
     sampled_ids: list[int]
     sampled_logprobs: list[float] | None = None
+    sampled_top_logprobs: list[dict[int, float]] | None = None
     parent_id: str | None = None
 
     # Provenance, for attribution and for the per-harness notes. Never used in token math.

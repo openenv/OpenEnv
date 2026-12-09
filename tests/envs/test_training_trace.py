@@ -23,9 +23,16 @@ def turn(**changes):
 
 
 def test_partial_mask_and_zero_mask_survive_wire_round_trip():
-    original = TrainingTrace(turns=[turn(), turn(node_id="context", loss_mask=[0] * 5)])
+    top_logps = [{3: -0.1, 7: -2.5}, {4: -0.2, 8: -1.9}, {5: -0.3, 9: -1.4}]
+    original = TrainingTrace(
+        turns=[
+            turn(per_token_top_logps=top_logps),
+            turn(node_id="context", loss_mask=[0] * 5),
+        ]
+    )
     restored = TrainingTrace.model_validate_json(original.model_dump_json())
     assert restored == original
+    assert restored.turns[0].per_token_top_logps == top_logps
     assert restored.turns[0].loss_mask == [0, 0, 1, 0, 1]
     assert restored.turns[1].per_token_logps == [-0.1, -0.2, -0.3]
 
@@ -43,6 +50,7 @@ def test_partial_mask_and_zero_mask_survive_wire_round_trip():
         {"per_token_logps": [-0.1, 0.2, -0.3]},
         {"per_token_logps": [-0.1, True, -0.3]},
         {"prompt_token_ids": []},
+        {"per_token_top_logps": [{3: -0.1}]},
     ],
 )
 def test_malformed_capture_fails_at_producer_boundary(changes):
