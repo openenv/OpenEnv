@@ -20,7 +20,9 @@ Two request params do all the work, and both are easy to get subtly wrong:
                             tokenising locally.
     top_logprobs=0          must be SET, not omitted. vLLM only populates `logprobs.content[]` when
                             `top_logprobs` is not None, even with `logprobs=True`. Zero returns just
-                            the sampled token's logprob, which is all training needs.
+                            the sampled token's logprob, which is all an importance ratio needs. A
+                            session may ask for more (`Session.top_logprobs`): score centering needs
+                            the sampler's most likely tokens at every position, keyed by token id.
 
 Neither is standard, so neither can be sent unconditionally. `capture_level` says how much this
 particular endpoint tolerates, and it is discovered by probing rather than configured (see
@@ -42,6 +44,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -388,6 +391,34 @@ def _pairing_mismatch(
         if declared != str(token_id):
             return position, token_id, declared
     return None
+
+
+def top_logprobs_by_id(entries: list[Any]) -> list[dict[int, float]] | None:
+    """Each sampled position's top logprobs keyed by token id, or `None` if any position is unusable.
+
+    vLLM spells a token `token_id:{id}` when the request sets `return_tokens_as_token_ids`. An engine
+    that ignores the parameter returns token text, which cannot be mapped back to an id without the
+    tokenizer this design does not load. A position with no top logprobs is unusable too.
+
+    Args:
+        entries (`list`):
+            `choices[0].logprobs.content`, one entry per sampled token.
+
+    Returns:
+        `list[dict[int, float]]` or `None`: One dict per sampled token.
+    """
+    by_id: list[dict[int, float]] = []
+    for entry in entries:
+        top: dict[int, float] = {}
+        for candidate in entry.get("top_logprobs") or []:
+            match = re.fullmatch(r"token_id:(\d+)", str(candidate.get("token")))
+            if match is None:
+                return None
+            top[int(match.group(1))] = candidate.get("logprob")
+        if not top:
+            return None
+        by_id.append(top)
+    return by_id
 
 
 def _retry_after_seconds(response: httpx.Response) -> float | None:

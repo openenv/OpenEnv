@@ -22,12 +22,28 @@ def turn(**changes):
     )
 
 
+# The sampler's most likely tokens at each completion position, keyed by token id.
+TOP = [{3: -0.1, 9: -2.5}, {4: -0.2, 8: -3.0}, {5: -0.3, 7: -1.5}]
+
+
 def test_partial_mask_and_zero_mask_survive_wire_round_trip():
     original = TrainingTrace(turns=[turn(), turn(node_id="context", loss_mask=[0] * 5)])
     restored = TrainingTrace.model_validate_json(original.model_dump_json())
     assert restored == original
     assert restored.turns[0].loss_mask == [0, 0, 1, 0, 1]
     assert restored.turns[1].per_token_logps == [-0.1, -0.2, -0.3]
+
+
+def test_top_logprobs_survive_wire_round_trip_and_trace_entries():
+    original = TrainingTrace(turns=[turn(per_token_top_logps=TOP), turn(node_id="b")])
+    restored = TrainingTrace.model_validate_json(original.model_dump_json())
+    assert restored == original
+    assert restored.turns[0].per_token_top_logps == TOP
+    assert restored.turns[1].per_token_top_logps is None
+    rebuilt = TrainingTrace.from_entries(original.to_trace_entries())
+    assert [t.per_token_top_logps for t in rebuilt.turns] == [TOP, None]
+    # A trace that did not ask for top logprobs serializes exactly as before the field existed.
+    assert "per_token_top_logps" not in turn().model_dump_json()
 
 
 @pytest.mark.parametrize(
@@ -43,6 +59,11 @@ def test_partial_mask_and_zero_mask_survive_wire_round_trip():
         {"per_token_logps": [-0.1, 0.2, -0.3]},
         {"per_token_logps": [-0.1, True, -0.3]},
         {"prompt_token_ids": []},
+        {"per_token_top_logps": TOP[:2]},
+        {"per_token_top_logps": [*TOP[:2], {5: 0.3}]},
+        {"per_token_top_logps": [*TOP[:2], {5: float("nan")}]},
+        {"per_token_top_logps": [*TOP[:2], {-5: -0.3}]},
+        {"per_token_top_logps": [*TOP[:2], {"5": -0.3}]},
     ],
 )
 def test_malformed_capture_fails_at_producer_boundary(changes):
@@ -123,6 +144,16 @@ def test_harbor_masks_do_not_change_reward_or_drop_zero_masked_agent_calls():
         with pytest.raises(ValueError, match="explicit loss_mask"):
             to_training_trace(result)
         result.turns[0].loss_mask = [0, 0, 1, 0, 1]
+
+
+def test_harbor_top_logprobs_survive_the_wire_into_the_training_trace():
+    fields = turn(per_token_top_logps=TOP).model_dump(
+        exclude={"request", "response", "metadata"}
+    )
+    result = HarborRolloutResult(turns=[HarborTurn(turn=0, **fields)])
+    # JSON object keys are strings, so the client must turn them back into token ids.
+    restored = HarborRolloutResult.model_validate_json(result.model_dump_json())
+    assert to_training_trace(restored).turns[0].per_token_top_logps == TOP
 
 
 def test_eval_and_fatal_capture_are_not_empty_successful_training():

@@ -10,7 +10,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class TrainingTurn(BaseModel):
-    """One engine call. The required loss mask covers prompt plus completion."""
+    """One engine call. The required loss mask covers prompt plus completion.
+
+    `per_token_top_logps` is set when the capture session asked for top log-probabilities. It holds
+    one dict per completion token that maps the sampler's most likely token ids at that position to
+    their log-probabilities.
+    """
 
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -18,6 +23,10 @@ class TrainingTurn(BaseModel):
     prompt_token_ids: list[int]
     completion_token_ids: list[int]
     per_token_logps: list[float]
+    # Left out of serialized output when unset, so traces without it still load in older releases.
+    per_token_top_logps: list[dict[int, float]] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     loss_mask: list[int]
     request: dict[str, Any] = Field(default_factory=dict)
     response: dict[str, Any] = Field(default_factory=dict)
@@ -32,6 +41,7 @@ class TrainingTurn(BaseModel):
             self.completion_token_ids,
             self.per_token_logps,
             self.loss_mask,
+            top_logprobs=self.per_token_top_logps,
         )
         return self
 
@@ -65,6 +75,7 @@ class TrainingTrace(BaseModel):
                     prompt_token_ids=entry["prompt_token_ids"],
                     completion_token_ids=entry["completion_token_ids"],
                     per_token_logps=entry["per_token_logps"],
+                    per_token_top_logps=entry.get("per_token_top_logps"),
                     loss_mask=entry["loss_mask"],
                     request=entry.get("request", {}),
                     response=entry.get("response", {}),

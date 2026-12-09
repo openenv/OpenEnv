@@ -139,7 +139,11 @@ def to_trace_entries(
             continue
         mask = [0] * len(node.prompt_ids) + masks[node.node_id]
         validate_training_turn(
-            node.prompt_ids, node.sampled_ids, node.sampled_logprobs, mask
+            node.prompt_ids,
+            node.sampled_ids,
+            node.sampled_logprobs,
+            mask,
+            top_logprobs=node.sampled_top_logprobs,
         )
         entries.append(
             {
@@ -158,6 +162,7 @@ def to_trace_entries(
                 "prompt_token_ids": node.prompt_ids,
                 "completion_token_ids": node.sampled_ids,
                 "per_token_logps": node.sampled_logprobs or [],
+                "per_token_top_logps": node.sampled_top_logprobs,
                 # Deterministic here because `_usable` already skipped every turn whose logprobs
                 # were rejected on ingest -- so anything that reaches this line is fully trainable,
                 # and the mask is simply context across the prompt, train across the sample. The
