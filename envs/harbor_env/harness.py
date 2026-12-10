@@ -32,7 +32,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import threading
-from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from openenv.core.env_server.mcp_types import Tool
@@ -53,7 +53,8 @@ from openenv.harbor.models import HarborRolloutResult
 logger = logging.getLogger(__name__)
 
 # Guards each factory's per-server session counts. Module-level so a factory still pickles.
-_servers_lock = threading.Lock()
+# GC may release another client on a thread that is already allocating a slot.
+_servers_lock = threading.RLock()
 
 
 def instruction_id(instruction: str) -> str:
@@ -188,13 +189,11 @@ class HarborSession(ResourceSession):
         purpose: str = "auto",
         eval_sampling: dict[str, Any] | None = None,
         owns_env: bool = False,
-        on_close: Callable[[HarborEnv], None] | None = None,
     ) -> None:
         self._env = env
         # Whether closing this session should close the client too. True when the factory handed this
         # session a client of its own, which it does for every rollout — see `create`.
         self._owns_env = owns_env
-        self._on_close = on_close
         self._split = split
         self._task_index = task_index
         self._instruction = instruction
@@ -246,14 +245,16 @@ class HarborSession(ResourceSession):
         # The server owns the sandbox and tears it down with the trial, so there is nothing to release
         # there. The CLIENT is ours, though: one websocket per session, and leaving it open holds an
         # env session on the server until `max_concurrent_envs` is exhausted.
-        if self._owns_env and self._env is not None:
-            try:
-                self._env.close()
-            except Exception:  # noqa: BLE001 - a client that will not close must not fail a rollout
-                logger.warning("closing this session's client failed", exc_info=True)
-            if self._on_close is not None:
-                self._on_close(self._env)
-            self._env = None
+        if self._owns_env:
+            with _servers_lock:
+                env, self._env = self._env, None
+            if env is not None:
+                try:
+                    env.close()
+                except Exception:  # noqa: BLE001 - a client that will not close must not fail a rollout
+                    logger.warning(
+                        "closing this session's client failed", exc_info=True
+                    )
 
     # --- loop-owning extensions ---------------------------------------------
 
@@ -437,11 +438,12 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
         # A session is an HTTP MCP session plus a websocket attached to it by id, two connections that
         # must reach the same server, so the spreading happens here, per client, not in a TCP balancer.
         self.server_urls = [url.strip().rstrip("/") for url in server_url.split(",")]
+        if not all(self.server_urls):
+            raise ValueError("server_url contains an empty server URL")
         self.server_url = self.server_urls[0]
         # Rollouts on a slower server last longer, so handing servers out in turn piles sessions up
         # there. Counting open sessions here is enough: one process creates all of them.
         self._open = [0] * len(self.server_urls)
-        self._server_of: dict[HarborEnv, int] = {}
         self._next_server = 0
         self.harness = harness
         self.sandbox = sandbox
@@ -498,6 +500,8 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
         """
         state = dict(self.__dict__)
         state["_env"] = None
+        state["_open"] = [0] * len(self.server_urls)
+        state["_next_server"] = 0
         return state
 
     # Built lazily so it is created in whichever process actually uses it, and dropped on pickling by
@@ -522,20 +526,20 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
             first = self._next_server
             i = min(range(n), key=lambda k: (self._open[k], (k - first) % n))
             self._next_server = (i + 1) % n
-            env = HarborEnv(
+            self._open[i] += 1
+        try:
+            return HarborEnv(
                 base_url=self.server_urls[i],
                 max_message_size_mb=self._max_message_size_mb,
+                _release_slot=partial(self._release, i),
             )
-            self._open[i] += 1
-            self._server_of[env] = i
-        return env
+        except BaseException:
+            self._release(i)
+            raise
 
-    def _release(self, env: HarborEnv) -> None:
-        """One session fewer on `env`'s server. A second call for the same client does nothing."""
+    def _release(self, index: int) -> None:
         with _servers_lock:
-            i = self._server_of.pop(env, None)
-            if i is not None:
-                self._open[i] -= 1
+            self._open[index] -= 1
 
     def tasks(self) -> list[dict[str, Any]]:
         """The tasks this factory can run, fetched once from the server."""
@@ -619,7 +623,6 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
         return HarborSession(
             env=self.new_client(),
             owns_env=True,
-            on_close=self._release,
             split=self._split,
             task_index=index,
             instruction=instruction,
