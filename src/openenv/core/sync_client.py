@@ -39,6 +39,8 @@ if TYPE_CHECKING:
 ActT = TypeVar("ActT")
 ObsT = TypeVar("ObsT")
 
+_SHUTDOWN_TIMEOUT = 5
+
 
 class SyncEnvClient(Generic[ActT, ObsT, StateT]):
     """
@@ -84,7 +86,10 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
         self._loop: asyncio.AbstractEventLoop | None = None
         self._loop_thread: threading.Thread | None = None
         self._loop_ready = threading.Event()
-        self._loop_init_lock = threading.Lock()
+        self._close_lock = threading.Condition()
+        self._opening_sessions = 0
+        self._pending_calls: set[asyncio.Task[Any]] = set()
+        self._closing = False
         self._async_wrapper_cache: Dict[str, Any] = {}
         self._child_clients: list[SyncEnvClient[ActT, ObsT, StateT]] = []
 
@@ -95,26 +100,21 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
         asyncio.set_event_loop(loop)
         self._loop_ready.set()
         loop.run_forever()
-        loop.close()
+        # Like asyncio.run(): cancel what is still pending so every waiting
+        # caller gets an answer instead of blocking on a closed loop.
+        while tasks := asyncio.all_tasks(loop):
+            for task in tasks:
+                task.cancel()
+            loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
+        with self._close_lock:
+            loop.close()
+            self._loop = None
+            self._loop_thread = None
+            self._closing = False
 
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
-        """Start background loop thread on first use."""
-        if (
-            self._loop is not None
-            and self._loop_thread
-            and self._loop_thread.is_alive()
-        ):
-            return self._loop
-
-        # Protect loop initialization when multiple threads race on first use.
-        with self._loop_init_lock:
-            if (
-                self._loop is not None
-                and self._loop_thread
-                and self._loop_thread.is_alive()
-            ):
-                return self._loop
-
+        """Start the background loop while the caller owns _close_lock."""
+        if self._loop is None:
             self._loop_ready.clear()
             self._loop_thread = threading.Thread(
                 target=self._run_loop_forever,
@@ -124,36 +124,60 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
             self._loop_thread.start()
             if not self._loop_ready.wait(timeout=5):
                 raise RuntimeError("Timed out starting sync client event loop")
-            assert self._loop is not None
-            return self._loop
+        assert self._loop is not None
+        return self._loop
 
     def _claim_sync_mode(self) -> None:
         if hasattr(self._async, "_claim_execution_mode"):
             self._async._claim_execution_mode("sync")
 
+    async def _track_call(self, coro: Any) -> Any:
+        task = asyncio.current_task()
+        assert task is not None
+        self._pending_calls.add(task)
+        try:
+            return await coro
+        finally:
+            self._pending_calls.remove(task)
+
     def _run(self, coro: Any) -> Any:
         """Run coroutine on dedicated loop and block for result."""
-        self._claim_sync_mode()
-        loop = self._ensure_loop()
-        future: concurrent.futures.Future[Any] = asyncio.run_coroutine_threadsafe(
-            coro, loop
-        )
-        return future.result()
+        # Queue before close starts, or reject before touching the loop.
+        with self._close_lock:
+            try:
+                if self._closing:
+                    raise RuntimeError("Client is closing")
+                self._claim_sync_mode()
+                loop = self._ensure_loop()
+            except BaseException:
+                coro.close()
+                raise
+            future = asyncio.run_coroutine_threadsafe(self._track_call(coro), loop)
+        try:
+            return future.result()
+        except concurrent.futures.CancelledError:
+            raise RuntimeError(
+                "Client was closed while this call was pending"
+            ) from None
+
+    @staticmethod
+    def _join_loop(thread: threading.Thread) -> None:
+        thread.join(timeout=_SHUTDOWN_TIMEOUT)
+        if thread.is_alive():
+            raise TimeoutError("Timed out stopping sync client event loop")
 
     def _stop_loop(self) -> None:
-        """Stop and join background loop thread."""
-        loop = self._loop
-        thread = self._loop_thread
-        if loop is None:
-            return
-
-        if loop.is_running():
+        """Stop the background loop. The loop releases ownership after draining."""
+        with self._close_lock:
+            loop = self._loop
+            thread = self._loop_thread
+            if loop is None:
+                self._closing = False
+                return
+            self._closing = True
             loop.call_soon_threadsafe(loop.stop)
         if thread is not None:
-            thread.join(timeout=5)
-
-        self._loop = None
-        self._loop_thread = None
+            self._join_loop(thread)
 
     @property
     def async_client(self) -> "EnvClient[ActT, ObsT, StateT]":
@@ -216,17 +240,60 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
         self._claim_sync_mode()
         return self._run(self._async._state_async())
 
-    def close(self) -> None:
-        """Close the connection and clean up resources."""
+    async def _finish_close(self, calls_drained: threading.Event) -> None:
+        # A cancelled connect can itself await client.close() to release its
+        # server session. Wait for that cleanup before closing resources here.
+        pending = tuple(self._pending_calls)
+        for task in pending:
+            task.cancel()
         try:
+            await asyncio.gather(*pending, return_exceptions=True)
+        finally:
+            calls_drained.set()
+        await self._async._close_async()
+
+    def close(self) -> None:
+        """Close the connection and clean up resources.
+
+        A close() from another thread while one is in progress returns at once.
+        Calls arriving during shutdown raise RuntimeError. If cancellation or
+        loop shutdown exceeds five seconds, cleanup continues on its original
+        loop and close() raises TimeoutError.
+        """
+        with self._close_lock:
+            if self._closing:
+                return
+            self._closing = True
+        try:
+            # Child connections run on separate loops. Let each opener register
+            # or clean up its child before stopping the parent.
+            with self._close_lock:
+                self._close_lock.wait_for(lambda: self._opening_sessions == 0)
             for child in list(self._child_clients):
                 with suppress(Exception):
                     child.close()
             self._child_clients.clear()
             self._claim_sync_mode()
-            self._run(self._async._close_async())
-        finally:
+            with self._close_lock:
+                loop = self._ensure_loop()
+                thread = self._loop_thread
+                assert thread is not None
+                calls_drained = threading.Event()
+                future = asyncio.run_coroutine_threadsafe(
+                    self._finish_close(calls_drained), loop
+                )
+        except BaseException:
             self._stop_loop()
+            raise
+
+        # The coordinator still owns shutdown if the caller times out.
+        future.add_done_callback(lambda _: loop.call_soon_threadsafe(loop.stop))
+        if not calls_drained.wait(timeout=_SHUTDOWN_TIMEOUT):
+            raise TimeoutError("Timed out cancelling pending sync client calls")
+        try:
+            future.result()
+        finally:
+            self._join_loop(thread)
 
     def new_session(self) -> "SyncEnvClient[ActT, ObsT, StateT]":
         """
@@ -242,18 +309,27 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
         applies: when the server is at `MAX_CONCURRENT_ENVS`, opening the child
         WebSocket can fail and is surfaced as a connection error.
         """
-        async_client = self._async._create_session_client()
-        client = async_client.sync()
+        with self._close_lock:
+            if self._closing:
+                raise RuntimeError("Client is closing")
+            self._opening_sessions += 1
         try:
-            client.connect()
-        except Exception:
-            # No caller receives this child on failure. Release its loop here
-            # while preserving the connection error if cleanup also fails.
-            with suppress(Exception):
-                client.close()
-            raise
-        self._child_clients.append(client)
-        return client
+            async_client = self._async._create_session_client()
+            client = async_client.sync()
+            try:
+                client.connect()
+            except Exception:
+                # No caller receives the child on failure. Preserve its error.
+                with suppress(Exception):
+                    client.close()
+                raise
+            with self._close_lock:
+                self._child_clients.append(client)
+            return client
+        finally:
+            with self._close_lock:
+                self._opening_sessions -= 1
+                self._close_lock.notify_all()
 
     def __enter__(self) -> "SyncEnvClient[ActT, ObsT, StateT]":
         """Enter context manager, establishing connection."""
