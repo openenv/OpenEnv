@@ -41,6 +41,7 @@ from .manifest import ManifestError, NormalizedManifest, NormalizedManifestV2
 from .parsers import ParserRegistry
 from .parsers.harbor_toml import HarborTaskParser
 from .parsers.openenv_yaml import OpenEnvYamlParser
+from .parsers.posttrain_md import PostTrainTaskParser
 from .policy import apply_policy, load_policy, PolicyError, SeverityPolicy
 from .providers import CleanupError, ProviderError, StartupError, UnsupportedCapability
 from .report import CheckResult, ValidationReport, ValidationReportV2
@@ -123,6 +124,7 @@ def default_parser_registry() -> ParserRegistry:
     registry = ParserRegistry()
     registry.register(OpenEnvYamlParser())
     registry.register(HarborTaskParser())
+    registry.register(PostTrainTaskParser())
     return registry
 
 
@@ -621,7 +623,7 @@ def run_validation(
         report_target (`str`, *optional*):
             Durable source identity for the report; defaults to the package path.
         sandbox (`str`, *optional*, defaults to `"docker"`):
-            Where native Harbor trials run: `"docker"` on the local daemon or
+            Where Harbor and `task.md` trials run: `"docker"` on the local daemon or
             `"hf-sandbox"`, one Hugging Face Job per trial. Served packages run
             on `"docker"` or `provider` only.
         flavor (`str`, *optional*, defaults to `"cpu-basic"`):
@@ -707,13 +709,15 @@ def run_validation(
             )
         )
         if wants_runtime:
-            if (
-                isinstance(manifest, NormalizedManifestV2)
-                and manifest.execution.kind == "harbor_task"
+            if isinstance(manifest, NormalizedManifestV2) and (
+                manifest.execution.kind in ("harbor_task", "posttrain_task")
             ):
-                from .harbor import validate_harbor
+                if manifest.execution.kind == "harbor_task":
+                    from .harbor import validate_harbor as validate_task
+                else:
+                    from .posttrain import validate_posttrain as validate_task
 
-                return validate_harbor(
+                return validate_task(
                     subject,
                     max_level=max_level,
                     policy=policy,

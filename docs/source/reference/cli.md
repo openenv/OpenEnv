@@ -191,6 +191,58 @@ same as on Docker, and no image is retained. A served package gives a named
 `runtime.startup` SKIP with `--sandbox hf-sandbox`; validate a served Space with
 `--space` instead.
 
+PostTrain/BenchFlow `task.md` directories are recognized too. They need no extra
+dependency and no contract file:
+
+```bash
+openenv validate path/to/task
+openenv validate path/to/task --sandbox hf-sandbox --namespace my-org
+```
+
+The `posttrain-task-md-v1` profile reads a package as BenchFlow 0.10.5 does: the
+YAML header of `task.md`, including its older `environment:`, `version:` and
+`solution:` spellings; the prompt under `## prompt`, or the whole body;
+`environment/Dockerfile` or `sandbox.docker_image`; `verifier/test.sh`; and
+`oracle/solve.sh`. The legacy `tests/` and `solution/` folders are read as well.
+An unknown header key, a missing `agent.timeout_sec`, a Dockerfile that does not
+start with `FROM` or a missing `test.sh` fails `static.manifest`, and every finding
+is listed. Tasks with roles or scenes, a simulated user or an LLM-judge verifier
+exit 2.
+
+The header supplies the reward range (`verifier.reward_range`, `[0, 1]` by
+default), the sandbox resources and the network mode. The profile fixes the
+thresholds at BenchFlow's acceptance gate: an oracle tolerance of 0.01 and a floor
+margin of 0.9 of the range. On `[0, 1]` the oracle must earn at least 0.99 and doing
+nothing at most 0.1. Canaries are the `*.sh` files in `validation/canaries/`, each a
+known-wrong replacement for `oracle/solve.sh`.
+
+Each trial is a fresh container from one image: a do-nothing trial, the oracle, an
+oracle replay and one trial per canary. The oracle folder is uploaded to `/oracle`,
+and `bash /oracle/solve.sh` runs within `agent.timeout_sec`, as BenchFlow's oracle does.
+Then `/logs/verifier` is cleared, `verifier/` is uploaded to `/verifier` with
+`/tests` linked to it, and `test.sh` runs as root within `verifier.timeout_sec`
+(600 seconds by default) with `TEST_DIR=/verifier`. The graded reward is the
+`reward` key of `/logs/verifier/reward.json`, or else `/logs/verifier/reward.txt`;
+when both are written they must agree. A `no-network` task runs every phase with
+`--network=none`, and `sandbox.cpus` and `sandbox.memory_mb` become container
+limits. The image build gets `sandbox.build_timeout_sec`, 600 seconds by default. A
+failed build or a phase that runs out of time is a package FAIL that names the
+trial and the phase. The validator keeps `openenv-validation:<run id>` only when the
+run has no FAIL or ERROR, as it does for Harbor tasks.
+
+Multi-step tasks, a `sandbox.docker_image` without a digest, a task-authored
+`docker-compose.yaml`, GPU/TPU or MCP requirements, `${VAR}` host substitutions or
+other task environment variables, allowlist or differing phase networks,
+healthchecks, setup commands, skills, verifier collection, artifacts, separate
+verifiers and `verifier.md` strategies other than a script running `./test.sh` give
+`runtime.startup` SKIP with the reason. A `denylist` network has no RFC 008 network
+policy and fails `static.manifest`. `posttrain-evidence.json` in the report
+bundle keeps each trial's container, image, exit codes and raw reward files, with
+the last 64 KiB of the build, oracle and verifier output. With `--sandbox
+hf-sandbox`, each trial is a Hugging Face Job started from the task's digest-pinned
+`sandbox.docker_image`. A `no-network` task gets the sandbox's network block, and
+agent or verifier users are unsupported.
+
 The 16 implemented runtime checks cover startup, rewards, observation schemas,
 state continuity, network policy, host containment, resource bounds, episode isolation,
 oracle containment, seed forwarding, determinism, emitted trajectory records, tool
@@ -199,7 +251,7 @@ with unsupported capabilities or incomplete evidence appear as `SKIP`; they make
 the result `WARN`, which exits zero and does not mean Level 2 is complete.
 `FAIL` exits 1, unsupported package formats exit 2, and internal or policy errors
 exit 3. `--level semantic`
-runs the semantic checks for Harbor tasks. Served packages have no oracle execution
+runs the semantic checks for Harbor and `task.md` tasks. Served packages have no oracle execution
 yet, so their semantic checks are named SKIPs.
 `--skip-build` runs declaration checks and skips runtime execution entirely.
 The Docker provider supports CPU workloads in `public` and `no-network` modes;

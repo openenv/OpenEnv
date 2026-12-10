@@ -234,7 +234,7 @@ def validate(
         typer.Option(
             "--sandbox",
             help=(
-                "Where Harbor task trials run: docker (local daemon) or "
+                "Where Harbor and task.md trials run: docker (local daemon) or "
                 "hf-sandbox (one HF Job per trial)"
             ),
         ),
@@ -251,7 +251,8 @@ def validate(
     Validate a local package or a running OpenEnv server.
 
     Local validation detects the package format by its well-known file (the
-    formats this build can parse: `openenv.yaml` or Harbor `task.toml`), parses it into the
+    formats this build can parse: `openenv.yaml`, Harbor `task.toml` or PostTrain/BenchFlow
+    `task.md`), parses it into the
     normalized manifest, runs the applicable graders up to the requested level,
     applies the severity policy, and emits a report.
 
@@ -259,8 +260,10 @@ def validate(
     `validation/openenv.json` contract. Fresh trials grade the oracle, the
     do-nothing floor and any declared canaries under the semantic check ids. They
     run on the local Docker daemon, or with `--sandbox hf-sandbox` as one Hugging
-    Face Job per trial from the task's digest-pinned image. Checks without an
-    implementation are named SKIPs, so the report is WARN at best.
+    Face Job per trial from the task's digest-pinned image. `task.md` packages need
+    neither: the `posttrain-task-md-v1` profile reads them as BenchFlow 0.10.5 does and
+    runs the same trials. Checks without an implementation are named SKIPs, so the
+    report is WARN at best.
 
     Exit codes: 0 pass/warn · 1 fail · 2 unrecognized/unsupported package · 3
     internal or policy error.
@@ -283,7 +286,10 @@ def validate(
     # Validate a Hub Space on HF Jobs GPU hardware
     openenv validate --space openenv/echo_env --level runtime --flavor t4-small
 
-    # Run a Harbor task's trials as HF Jobs instead of local Docker
+    # Grade a BenchFlow task.md package: do-nothing, oracle, replay and canaries
+    openenv validate path/to/benchflow-task
+
+    # Run a Harbor or task.md task's trials as HF Jobs instead of local Docker
     openenv validate path/to/task --sandbox hf-sandbox --flavor cpu-upgrade
     ```
     """

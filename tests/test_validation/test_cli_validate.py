@@ -113,6 +113,23 @@ def test_harbor_without_trusted_contract_fails_manifest_validation():
     assert "Harbor contract" in result.stdout
 
 
+def test_task_md_packages_validate_statically():
+    valid = _validate(str(FIXTURES / "posttrain_task_valid"), "--level", "static")
+    assert valid.returncode == 0, valid.stdout + valid.stderr
+    assert "(signature: task.md)" in valid.stdout
+    assert "Verdict: WARN" in valid.stdout
+    bad = _validate(str(FIXTURES / "posttrain_task_bad_structure"), "--level", "static")
+    assert bad.returncode == 1, bad.stdout + bad.stderr
+    assert "task.md has unknown key 'verifer'" in bad.stdout
+
+
+def test_multi_agent_task_md_exits_two(tmp_path):
+    (tmp_path / "task.md").write_text("---\nagents:\n  roles: {}\n---\nGo.\n")
+    result = _validate(str(tmp_path), "--level", "static")
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "unsupported package (multi-agent)" in result.stderr
+
+
 def test_nonexistent_path_exits_two(tmp_path):
     result = _validate(str(tmp_path / "nope"))
     assert result.returncode == 2, result.stdout + result.stderr

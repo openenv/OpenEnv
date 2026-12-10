@@ -224,6 +224,39 @@
       "title": "OracleDeclaration",
       "type": "object"
     },
+    "PostTrainExecutionDeclaration": {
+      "additionalProperties": false,
+      "description": "One-shot execution of a PostTrain/BenchFlow `task.md` package in fresh containers.",
+      "properties": {
+        "agent_boundary": {
+          "const": "process",
+          "default": "process",
+          "title": "Agent Boundary",
+          "type": "string"
+        },
+        "kind": {
+          "const": "posttrain_task",
+          "title": "Kind",
+          "type": "string"
+        },
+        "profile": {
+          "const": "posttrain-task-md-v1",
+          "default": "posttrain-task-md-v1",
+          "title": "Profile",
+          "type": "string"
+        },
+        "requires_credentials": {
+          "default": false,
+          "title": "Requires Credentials",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "PostTrainExecutionDeclaration",
+      "type": "object"
+    },
     "ResourceDeclaration": {
       "additionalProperties": false,
       "description": "Declared resource budget; measured usage must fall within it (#778 test #10).\n\nGPU needs are declarations, not disqualifiers: a package declaring `gpus`\nvalidates on a sandbox provider with the GPU capability; on providers without\nit, runtime+ checks SKIP with the capability named.",
@@ -443,6 +476,9 @@
         },
         {
           "$ref": "#/$defs/HarborExecutionDeclaration"
+        },
+        {
+          "$ref": "#/$defs/PostTrainExecutionDeclaration"
         }
       ],
       "title": "Execution"

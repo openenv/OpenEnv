@@ -15,20 +15,16 @@ def test_openenv_yaml_detects_the_served_format():
 
 
 def test_the_table_lists_exactly_the_implemented_parsers():
-    assert set(WELL_KNOWN_FILES) == {
-        SignatureKind.OPENENV_SERVED,
-        SignatureKind.HARBOR_TASK,
-    }
+    assert set(WELL_KNOWN_FILES) == set(SignatureKind)
 
 
 def test_harbor_task_detects_the_native_format():
     assert detect_signature(FIXTURES / "harbor_task_min") is SignatureKind.HARBOR_TASK
 
 
-@pytest.mark.parametrize("fixture", ["posttrain_task_min"])
-def test_formats_without_parsers_are_unrecognized_not_guessed(fixture):
-    with pytest.raises(SignatureError, match="unrecognized"):
-        detect_signature(FIXTURES / fixture)
+@pytest.mark.parametrize("fixture", ["posttrain_task_min", "posttrain_task_valid"])
+def test_task_md_with_frontmatter_detects_the_posttrain_format(fixture):
+    assert detect_signature(FIXTURES / fixture) is SignatureKind.POSTTRAIN_TASK
 
 
 def test_no_well_known_file_is_unrecognized():
