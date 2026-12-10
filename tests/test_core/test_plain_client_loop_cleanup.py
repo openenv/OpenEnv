@@ -5,10 +5,12 @@ and a close() in another thread does not strand a pending call."""
 
 import asyncio
 import threading
+import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from openenv.core.generic_client import GenericEnvClient
+from openenv.core.sync_client import SyncEnvClient
 from websockets.protocol import State
 
 
@@ -149,3 +151,235 @@ def test_plain_close_from_two_threads_runs_once():
     finally:
         release_first_close.set()
         client._sync_client._stop_loop()
+
+
+def test_connect_cannot_reopen_socket_during_close(connected_client):
+    closing = threading.Event()
+    release = threading.Event()
+    close_async = connected_client._close_async
+
+    async def slow_close():
+        await close_async()
+        closing.set()
+        await asyncio.to_thread(release.wait)
+
+    with patch.object(connected_client, "_close_async", slow_close):
+        thread = threading.Thread(target=connected_client.close, daemon=True)
+        thread.start()
+        try:
+            assert closing.wait(5)
+            with pytest.raises(RuntimeError, match="Client is closing"):
+                connected_client.connect()
+            assert connected_client._ws is None
+        finally:
+            release.set()
+            thread.join(5)
+    assert not thread.is_alive()
+    assert connected_client.connect() is connected_client
+
+
+def test_slow_drain_keeps_ownership_until_finished(connected_client):
+    sync = connected_client._sync_client
+    loop = sync._loop
+    thread = sync._loop_thread
+    draining = threading.Event()
+    release = threading.Event()
+
+    async def task():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            draining.set()
+            await asyncio.to_thread(release.wait)
+
+    background = asyncio.run_coroutine_threadsafe(task(), loop)
+    try:
+        # Simulate the join deadline expiring while cancellation cleanup runs.
+        with patch.object(thread, "join", side_effect=lambda timeout: draining.wait(5)):
+            with pytest.raises(TimeoutError, match="stopping"):
+                connected_client.close()
+        assert draining.is_set()
+        assert sync._loop_thread is thread
+        with pytest.raises(RuntimeError, match="Client is closing"):
+            connected_client.connect()
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert background.cancelled()
+    assert connected_client.connect() is connected_client
+
+
+def test_close_cancels_pending_connection_before_tearing_down(connected_client):
+    connected_client.disconnect()
+    connecting = threading.Event()
+    release_handshake = asyncio.Event()
+    close_async = connected_client._close_async
+    errors = []
+
+    async def handshake(*args, **kwargs):
+        connecting.set()
+        await release_handshake.wait()
+        socket = AsyncMock()
+        socket.state = State.OPEN
+        return socket
+
+    async def slow_close():
+        await close_async()
+        # A delayed handshake becomes ready after the socket has been detached.
+        release_handshake.set()
+        await asyncio.sleep(0)
+
+    def connect():
+        try:
+            connected_client.connect()
+        except RuntimeError as exc:
+            errors.append(str(exc))
+
+    with (
+        patch("openenv.core.env_client.ws_connect", side_effect=handshake),
+        patch.object(connected_client, "_close_async", slow_close),
+    ):
+        thread = threading.Thread(target=connect, daemon=True)
+        thread.start()
+        assert connecting.wait(5)
+        connected_client.close()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert errors == ["Client was closed while this call was pending"]
+    assert connected_client._ws is None
+
+
+def test_new_session_racing_parent_close_releases_child(connected_client):
+    parent = connected_client._sync_client
+    child = GenericEnvClient(base_url="http://localhost:9999").sync()
+    connecting = threading.Event()
+    release = threading.Event()
+    children = []
+
+    async def handshake(*args, **kwargs):
+        connecting.set()
+        await asyncio.to_thread(release.wait)
+        socket = AsyncMock()
+        socket.state = State.OPEN
+        return socket
+
+    def new_session():
+        children.append(parent.new_session())
+
+    with (
+        patch.object(
+            connected_client, "_create_session_client", return_value=child.async_client
+        ),
+        patch("openenv.core.env_client.ws_connect", side_effect=handshake),
+    ):
+        opener = threading.Thread(target=new_session, daemon=True)
+        closer = threading.Thread(target=parent.close, daemon=True)
+        opener.start()
+        try:
+            assert connecting.wait(5)
+            closer.start()
+            deadline = time.monotonic() + 5
+            while closer.is_alive() and not parent._closing:
+                assert time.monotonic() < deadline
+                time.sleep(0.001)
+        finally:
+            release.set()
+            opener.join(5)
+            closer.join(5)
+    try:
+        assert not opener.is_alive() and not closer.is_alive()
+        assert children == [child]
+        assert child.async_client._ws is None
+        assert child._loop_thread is None
+    finally:
+        child.close()
+
+
+def test_close_waits_for_cancelled_connect_cleanup(connected_client, monkeypatch):
+    sync = connected_client._sync_client
+    loop_thread = sync._loop_thread
+    connecting = threading.Event()
+    release = threading.Event()
+    calls = []
+    errors = []
+
+    async def connect():
+        connecting.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            # Production MCP connects close their allocated session here.
+            await connected_client.close()
+            raise
+
+    async def close():
+        calls.append("start")
+        await asyncio.to_thread(release.wait, 3)
+        calls.append("end")
+
+    def open_connection():
+        try:
+            connected_client.connect()
+        except RuntimeError as exc:
+            errors.append(str(exc))
+
+    monkeypatch.setattr(
+        "openenv.core.sync_client._SHUTDOWN_TIMEOUT", 0.2, raising=False
+    )
+    with (
+        patch.object(connected_client, "_connect_async", connect),
+        patch.object(connected_client, "_close_async", close),
+    ):
+        opener = threading.Thread(target=open_connection, daemon=True)
+        opener.start()
+        try:
+            assert connecting.wait(5)
+            with pytest.raises(TimeoutError, match="cancelling"):
+                connected_client.close()
+            assert sync._loop_thread is loop_thread
+            assert calls == ["start"]
+            with pytest.raises(RuntimeError, match="Client is closing"):
+                connected_client.connect()
+        finally:
+            release.set()
+            opener.join(5)
+            loop_thread.join(5)
+    assert calls == ["start", "end", "start", "end"]
+    assert errors == ["Client was closed while this call was pending"]
+    assert not loop_thread.is_alive()
+
+
+def test_concurrent_first_sync_returns_one_wrapper(monkeypatch):
+    client = GenericEnvClient(base_url="http://localhost:9999")
+    original_init = SyncEnvClient.__init__
+    constructing = threading.Event()
+    release = threading.Event()
+    second_started = threading.Event()
+    wrappers = []
+
+    def delayed_init(wrapper, env):
+        if not constructing.is_set():
+            constructing.set()
+            assert release.wait(5)
+        original_init(wrapper, env)
+
+    def second_caller():
+        second_started.set()
+        wrappers.append(client.sync())
+
+    monkeypatch.setattr(SyncEnvClient, "__init__", delayed_init)
+    first = threading.Thread(target=lambda: wrappers.append(client.sync()))
+    second = threading.Thread(target=second_caller)
+    first.start()
+    try:
+        assert constructing.wait(5)
+        second.start()
+        assert second_started.wait(5)
+        second.join(0.1)
+    finally:
+        release.set()
+        first.join(5)
+        second.join(5)
+    assert len(wrappers) == 2
+    assert wrappers[0] is wrappers[1] is client.sync()
