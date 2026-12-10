@@ -19,6 +19,8 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import weakref
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -55,6 +57,7 @@ class HarborEnv(MCPToolClient):
         base_url: str,
         *,
         message_timeout_s: float | None = None,
+        _release_slot: Callable[[], None] | None = None,
         **kwargs: Any,
     ) -> None:
         if message_timeout_s is None:
@@ -63,6 +66,9 @@ class HarborEnv(MCPToolClient):
             base_url=base_url, message_timeout_s=message_timeout_s, **kwargs
         )
         self._http = httpx.Client(base_url=base_url.rstrip("/"), timeout=120.0)
+        self._release_slot = (
+            weakref.finalize(self, _release_slot) if _release_slot is not None else None
+        )
 
     # --- discovery (Task API) --------------------------------------------
     def splits(self) -> list[dict[str, Any]]:
@@ -207,11 +213,23 @@ class HarborEnv(MCPToolClient):
     def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         return self._http.post(path, json=body).raise_for_status().json()
 
-    def close(self) -> None:
+    def close(self) -> Any:
+        # Harbor's task/discovery API and ResourceSession.close() are synchronous.
+        # A client that has only used HTTP has no execution mode yet, even if its
+        # caller has a running event loop. Finish closing it before returning.
+        if self._execution_mode is None:
+            return self._run_sync(self._close_async, stop_loop=True)
+        return super().close()
+
+    async def _close_async(self) -> None:
         try:
-            self._http.close()
+            try:
+                self._http.close()
+            finally:
+                await super()._close_async()
         finally:
-            super().close()
+            if self._release_slot is not None:
+                self._release_slot()  # A finalizer runs at most once.
 
 
 def _as_text(raw: Any) -> str:
