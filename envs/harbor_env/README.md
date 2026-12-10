@@ -296,6 +296,36 @@ sampling policy, opens one session per rollout and trains on each session's vali
   and its [models, datasets and environments](https://huggingface.co/collections/FineEnvs/smoldataenvs-multi-harness-rl-6abdfaaa8d74dacd481d5212)
   are in one collection.
 
+## Teams (multi-agent swarms)
+
+The same tasks run with a team of agents instead of one: the team is the Trial's agent phase, every member
+calls the model through the capture proxy under its own session, and the verifier grades the team once.
+Teams are Python objects (or presets); TRL's stock `HarnessAsyncGRPOTrainer` trains them through
+`TeamSessionFactory`, one GRPO sample per team.
+
+```bash
+openenv harbor team presets
+openenv harbor team check lead-workers
+openenv harbor team rollout --task ./tasks/t1 --team lead-workers --llm-url $LLM --sandbox docker
+```
+
+```python
+from openenv.harbor.swarm import Role, presets, run_team_rollout, team
+
+result = await run_team_rollout("tasks/t1", team=presets.lead_workers(workers=3), llm_url=LLM, sandbox="docker")
+result.reward, result.credit, [(m.name, len(m.turns)) for m in result.members]
+```
+
+Members share the task sandbox by default. With `Role(..., sandbox="own")` each member works on its own copy
+of the task (its own Trial, graded on its own) while the board and other worlds stay shared: Legion's swarm
+model, so a Legion `team.yaml` loads as is. `presets.organisation()` is Avalon-M1's agent organisation (a CEO
+who hires specialists, channels, an archive) on any task.
+
+Worked examples (a toy team task, Legion's escape room, the organisation, the TRL script and HF Jobs
+runner):
+[`examples/harbor_swarm`](https://github.com/openenv/OpenEnv/tree/main/examples/harbor_swarm). Design:
+[RFC 016](https://github.com/openenv/OpenEnv/blob/main/rfcs/016-harbor-swarm-training.md).
+
 ## The web UI
 
 `serve` (and a Space made with `push`) serves a UI at `/web`, in four tabs.
