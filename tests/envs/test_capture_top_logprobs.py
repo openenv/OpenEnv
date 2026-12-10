@@ -113,7 +113,13 @@ def _run(app, session_payload: dict[str, Any], **chat: Any):
 def test_session_records_the_samplers_top_logprobs_by_token_id(harness_top, sent_top):
     app, sent = _app()
     chat = (
-        {} if harness_top is None else {"logprobs": True, "top_logprobs": harness_top}
+        {}
+        if harness_top is None
+        else {
+            "logprobs": True,
+            "top_logprobs": harness_top,
+            "return_tokens_as_token_ids": True,
+        }
     )
     session = _run(app, {"top_logprobs": 8}, **chat)
 

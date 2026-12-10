@@ -78,6 +78,30 @@ from .validate import check_turn, check_turn_eval, FATAL
 logger = logging.getLogger("intercept")
 
 
+def _restore_logprob_view(response: dict, count: int, injected_token_ids: bool) -> None:
+    for choice in response.get("choices") or []:
+        logprobs = choice.get("logprobs") if isinstance(choice, dict) else None
+        entries = logprobs.get("content") if isinstance(logprobs, dict) else None
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            alternatives = entry.get("top_logprobs")
+            if isinstance(alternatives, list):
+                entry["top_logprobs"] = alternatives[:count]
+            token_bytes = entry.get("bytes")
+            if (
+                injected_token_ids
+                and isinstance(token_bytes, list)
+                and entry.get("token") == f"token_id:{entry.get('token_id')}"
+            ):
+                try:
+                    entry["token"] = bytes(token_bytes).decode(errors="replace")
+                except (TypeError, ValueError):
+                    pass  # Keep the engine's token when its bytes are unusable.
+
+
 def _system_digest(messages: list[dict[str, Any]]) -> str | None:
     """Cheap identity for 'which conversation is this'. Recorded, never used for routing."""
     import hashlib
@@ -1115,24 +1139,36 @@ def create_app(
             )
 
         upstream_client, session_level = await _upstream_for(session)
+        harness_top_logprobs = chat_request.get("top_logprobs")
+        if harness_top_logprobs is None:
+            harness_top_logprobs = 0
+        harness_token_ids = chat_request.get("return_tokens_as_token_ids")
+        # vLLM encodes alternative bytes from its rendered token, which in ID mode is
+        # the placeholder itself. Preserve native text alternatives, full-vocabulary
+        # requests (-1), and explicit candidate sets, whose semantics differ from top-k.
+        capture_top = (
+            session.top_logprobs > 0
+            and session_level == "tokens"
+            and type(harness_top_logprobs) is int
+            and harness_top_logprobs >= 0
+            and not chat_request.get("logprob_token_ids")
+        )
+        inject_token_ids = (
+            capture_top
+            and harness_top_logprobs == 0
+            and harness_token_ids is None
+            and chat_request.get("logprobs") is not True
+        )
+        if capture_top:
+            chat_request["top_logprobs"] = max(
+                session.top_logprobs, harness_top_logprobs
+            )
+            if inject_token_ids:
+                chat_request["return_tokens_as_token_ids"] = True
         if session.sampling and session_level != "tokens":
             return _invalid_request(
                 "training sampling requires an endpoint with token capture"
             )
-        if (
-            session.top_logprobs
-            and session_level == "tokens"
-            and not chat_request.get("logprob_token_ids")
-        ):
-            # Ask for the tokens by id, not text: an id needs no tokenizer to recover. A harness
-            # that asked for more top logprobs than the session still gets its own count.
-            requested = chat_request.get("top_logprobs")
-            # vLLM uses -1 to request the full vocabulary.
-            if requested is None or (
-                type(requested) is int and 0 <= requested < session.top_logprobs
-            ):
-                chat_request["top_logprobs"] = session.top_logprobs
-            chat_request["return_tokens_as_token_ids"] = True
         if upstream_client is None:
             # No engine on the session and none on the server. Saying so beats forwarding to an empty
             # base URL, which surfaces as a connection error that names neither cause.
@@ -1280,7 +1316,10 @@ def create_app(
                 api_type,
                 session_level,
                 requested_sampling,
+                capture_top=capture_top,
             )
+            if capture_top:
+                _restore_logprob_view(response, harness_top_logprobs, inject_token_ids)
 
             if native_response is not None and api_type == APIType.ANTHROPIC:
                 if client_wants_stream:
@@ -1313,6 +1352,8 @@ def create_app(
         api_type: APIType,
         capture_level: str,
         requested_sampling: dict[str, Any] | None = None,
+        *,
+        capture_top: bool,
     ) -> None:
         """Turn one upstream response into a graph node, validating before it lands.
 
@@ -1368,8 +1409,11 @@ def create_app(
             else:
                 top_logprob_error = None
                 if session.top_logprobs and logprobs is not None:
-                    # vLLM returns only the explicit labels when logprob_token_ids is set.
-                    if not chat_request.get("logprob_token_ids"):
+                    # Only interpret labels as IDs when the sampled labels match the engine's IDs.
+                    if capture_top and all(
+                        entry.get("token") == f"token_id:{token_id}"
+                        for entry, token_id in zip(logprob_entries, sampled_ids)
+                    ):
                         try:
                             top_logprobs = top_logprobs_by_id(logprob_entries)
                         except ValueError as exc:
