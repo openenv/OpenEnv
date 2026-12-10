@@ -1,0 +1,22 @@
+spec_version: 1
+name: forecasting_env
+version: 0.1.0
+type: space
+runtime: fastapi
+app: server.app:app
+port: 8000
+validation:
+  reward:
+    range: [-1.0, 1.0]
+    floor_margin: 0.1
+  resources:
+    cpu: 1.0
+    memory_mb: 1024
+    disk_mb: 1024
+    episode_timeout_s: 60.0
+  capabilities:
+    verifier:
+      kind: reward_channel
+    declared_tools: [get_task, analyze_history, submit_forecast]
+  types:
+    tags: [forecasting, time-series, uncertainty, calibration]
