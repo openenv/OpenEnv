@@ -138,15 +138,6 @@ available as context. Tokens, masks and finite nonpositive logprobs are validate
 when the object is built or deserialized. Missing masks and duplicate call IDs
 are errors. Tokens are never reconstructed from text.
 
-A token-capture session can request `top_logprobs` at creation. Its training
-turns carry `per_token_top_logps` when the engine supplies token-ID alternatives
-at every sampled position. Missing or unusable alternatives leave this field
-`None` and preserve the sampled logprobs. A harness requesting logprobs keeps
-its native token rendering. For harnesses that leave logprobs and rendering
-unspecified, capture requests IDs and renders the sampled label from its bytes
-when available. On engines that default to ID labels, this may display text.
-Explicit candidate sets and full-vocabulary requests retain the engine's response.
-
 The environment selects agent calls and excludes auxiliary calls and discarded
 retries before returning this object. Shared graph nodes appear once. Selection
 uses the existing capture classifier; its tool-manifest and retry heuristics are
@@ -166,6 +157,23 @@ metadata after generation. When logprob entries identify their tokens
 (`token_id:N`), training export checks that each one pairs with its token. A disagreement on an agent turn rejects the training trace; raw
 capture stays available for inspection. Plain token text is not
 re-tokenized to infer an ID.
+
+Some objectives need more than the sampled token's logprob. Score centering
+subtracts each sampled token's expected score under the sampler, which needs the
+sampler's most likely tokens at every position. Create the capture session with
+`top_logprobs=k`, or pass `top_logprobs` to Harbor's `HarborSessionFactory` or
+`run_rollout`. The proxy raises the requested count to at least `k` for ordinary top-k requests.
+A harness that requests logprobs keeps its native token rendering and sees its
+requested number of alternatives. Explicit candidate sets and full-vocabulary
+requests retain their native responses. When the harness leaves logprobs and
+rendering unspecified, the proxy requests IDs and restores the sampled label
+from its bytes when available. This can display text on engines that default to ID labels.
+
+Each `TrainingTurn` carries `per_token_top_logps`,
+one dict per completion token that maps token IDs to logprobs. If the engine
+returns no top logprobs, or names their tokens by text, the turn keeps
+`per_token_top_logps=None` and the capture records a `no_top_logprobs` warning.
+The sampled logprobs are unaffected.
 
 Migration from TRL selection hooks: use `fetch_training_trace()` instead of a raw
 trace, move whole-turn exclusions into the producer's `loss_mask`, and keep final

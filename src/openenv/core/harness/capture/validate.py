@@ -68,7 +68,13 @@ class Report:
 
 # --- per model call ----------------------------------------------------
 def check_turn(
-    prompt_ids, sampled_ids, logprobs, *, finish_reason=None, index=0
+    prompt_ids,
+    sampled_ids,
+    logprobs,
+    *,
+    top_logprobs=None,
+    finish_reason=None,
+    index=0,
 ) -> Report:
     """Validate one captured call before it becomes a graph node."""
     report = Report()
@@ -140,6 +146,31 @@ def check_turn(
             f"{tag}: {len(logprobs)} logprobs vs {len(sampled_ids)} sampled ids. An off-by-one "
             "here shifts credit onto the wrong tokens and still trains.",
         )
+
+    # One dict per sampled token: the sampler's top-k logprobs at that position, keyed by token id.
+    if top_logprobs is not None:
+        if len(top_logprobs) != len(sampled_ids):
+            report.add(
+                FATAL,
+                "top_logprob_misalign",
+                f"{tag}: {len(top_logprobs)} top-logprob positions vs {len(sampled_ids)} "
+                "sampled ids",
+            )
+        elif any(
+            type(token) is not int
+            or token < 0
+            or isinstance(lp, bool)
+            or not isinstance(lp, (int, float))
+            or not math.isfinite(lp)
+            or lp > 0
+            for top in top_logprobs
+            for token, lp in top.items()
+        ):
+            report.add(
+                FATAL,
+                "invalid_top_logprob",
+                f"{tag}: top logprobs must map token ids to finite, non-positive numbers",
+            )
     return report
 
 
@@ -151,7 +182,7 @@ def validate_training_turn(
     The mask covers prompt plus completion. Masked completion tokens may retain their real
     logprobs; the mask controls supervision, while the logprobs retain capture provenance.
     """
-    report = check_turn(prompt_ids, sampled_ids, logprobs)
+    report = check_turn(prompt_ids, sampled_ids, logprobs, top_logprobs=top_logprobs)
     if len(loss_mask) != len(prompt_ids) + len(sampled_ids):
         report.add(
             FATAL, "length_mismatch", "loss_mask must cover prompt plus completion"
@@ -162,12 +193,6 @@ def validate_training_turn(
         )
     elif any(loss_mask[: len(prompt_ids)]):
         report.add(FATAL, "trainable_prompt", "prompt tokens must remain context")
-    if top_logprobs is not None and len(top_logprobs) != len(sampled_ids):
-        report.add(
-            FATAL,
-            "length_mismatch",
-            "per_token_top_logps must have one entry per completion token",
-        )
     if not report.ok:
         raise ValueError(
             "invalid training turn: " + "; ".join(str(f) for f in report.fatal)

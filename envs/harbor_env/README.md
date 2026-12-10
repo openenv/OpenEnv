@@ -48,7 +48,12 @@ Against vLLM or SGLang you also get the training contract, per model call:
 turn.prompt_token_ids       # the engine's own tokenisation of everything before this turn
 turn.completion_token_ids   # what it sampled
 turn.per_token_logps        # the behaviour-policy logprob of each sampled token
+turn.per_token_top_logps    # with top_logprobs=k: the sampler's top tokens per position, by id
 ```
+
+`per_token_top_logps` is filled only when a rollout asks for it with `top_logprobs=k`, on
+`run_rollout` or `HarborSessionFactory`. Score centering needs it. vLLM caps `k` with
+`--max-logprobs`.
 
 Which of the two you got is on the result as `rollout_type` (`"train"` or `"eval"`) and
 `capture_level`, decided by probing the endpoint before the server starts. Against a hosted provider

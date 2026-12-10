@@ -6,23 +6,41 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    model_validator,
+    StrictFloat,
+    StrictInt,
+    TypeAdapter,
+)
 
 
-def _token_id_key(value: Any) -> Any:
-    # JSON object keys arrive as strings when /trace_entries is read with response.json().
-    if isinstance(value, str) and value.isascii() and value.isdecimal():
-        if value == "0" or not value.startswith("0"):
-            return int(value)
-    return value
+def _decode_token_key(key: Any) -> Any:
+    # JSON object keys are strings. Accept the decimal spelling produced by JSON encoders.
+    if isinstance(key, str):
+        token_id = int(key)
+        if str(token_id) != key:
+            raise ValueError(f"invalid token id key {key!r}")
+        return token_id
+    return key
 
 
-_TokenIdKey = Annotated[int, Field(ge=0), BeforeValidator(_token_id_key)]
-_Logprob = Annotated[float, Field(le=0, allow_inf_nan=False)]
+WireTopLogprobs = list[
+    dict[Annotated[StrictInt, BeforeValidator(_decode_token_key)], StrictFloat]
+]
+_wire_top_logprobs = TypeAdapter(WireTopLogprobs | None)
 
 
 class TrainingTurn(BaseModel):
-    """One engine call. The required loss mask covers prompt plus completion."""
+    """One engine call. The required loss mask covers prompt plus completion.
+
+    `per_token_top_logps` is set when the capture session asked for top log-probabilities. It holds
+    one dict per completion token that maps the sampler's most likely token ids at that position to
+    their log-probabilities.
+    """
 
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -30,7 +48,8 @@ class TrainingTurn(BaseModel):
     prompt_token_ids: list[int]
     completion_token_ids: list[int]
     per_token_logps: list[float]
-    per_token_top_logps: list[dict[_TokenIdKey, _Logprob]] | None = Field(
+    # Left out of serialized output when unset, so traces without it still load in older releases.
+    per_token_top_logps: list[dict[int, float]] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     loss_mask: list[int]
@@ -47,7 +66,7 @@ class TrainingTurn(BaseModel):
             self.completion_token_ids,
             self.per_token_logps,
             self.loss_mask,
-            self.per_token_top_logps,
+            top_logprobs=self.per_token_top_logps,
         )
         return self
 
@@ -81,7 +100,9 @@ class TrainingTrace(BaseModel):
                     prompt_token_ids=entry["prompt_token_ids"],
                     completion_token_ids=entry["completion_token_ids"],
                     per_token_logps=entry["per_token_logps"],
-                    per_token_top_logps=entry.get("per_token_top_logps"),
+                    per_token_top_logps=_wire_top_logprobs.validate_python(
+                        entry.get("per_token_top_logps")
+                    ),
                     loss_mask=entry["loss_mask"],
                     request=entry.get("request", {}),
                     response=entry.get("response", {}),

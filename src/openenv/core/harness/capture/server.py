@@ -40,7 +40,6 @@ import argparse
 import asyncio
 import logging
 import os
-import re
 import secrets
 import threading
 import uuid
@@ -67,48 +66,16 @@ from .sessions import (
 )
 from .upstream import (
     InferenceClient,
+    top_logprobs_by_id,
     training_sampling,
     truncating_params,
     UpstreamError,
     UpstreamHTTPError,
     UpstreamRequestError,
 )
-from .validate import check_turn, check_turn_eval
+from .validate import check_turn, check_turn_eval, FATAL
 
 logger = logging.getLogger("intercept")
-
-
-def _parse_top_logprobs(entries: list[dict]) -> list[dict[int, float]] | None:
-    """Keep the sampled turn usable when an endpoint omits or misformats alternatives."""
-    positions = []
-    for entry in entries:
-        if entry.get("token") != f"token_id:{entry.get('token_id')}":
-            return None
-        alternatives = entry.get("top_logprobs")
-        if not isinstance(alternatives, list) or not alternatives:
-            return None
-        position = {}
-        for candidate in alternatives:
-            if not isinstance(candidate, dict):
-                return None
-            token = candidate.get("token")
-            logprob = candidate.get("logprob")
-            if (
-                not isinstance(token, str)
-                or not re.fullmatch(r"token_id:(0|[1-9][0-9]*)", token)
-                or type(logprob) not in (int, float)
-                or not -float("inf") < logprob <= 0
-            ):
-                return None
-            try:
-                token_id = int(token.removeprefix("token_id:"))
-            except ValueError:
-                return None
-            if token_id in position:
-                return None
-            position[token_id] = logprob
-        positions.append(position)
-    return positions
 
 
 def _restore_logprob_view(response: dict, count: int, injected_token_ids: bool) -> None:
@@ -918,6 +885,7 @@ def create_app(
             "capture_level": effective,
             "rollout_type": rollout_type,
             "max_model_calls": session.max_model_calls,
+            **({"top_logprobs": session.top_logprobs} if session.top_logprobs else {}),
             "llm_url": upstream.llm_url if upstream else app.state.llm_url,
             "model": upstream.model if upstream else app.state.model,
         }
@@ -1439,13 +1407,37 @@ def create_app(
                 )
                 session.findings.extend(str(f) for f in report.findings)
             else:
+                top_logprob_error = None
+                if session.top_logprobs and logprobs is not None:
+                    # Only interpret labels as IDs when the sampled labels match the engine's IDs.
+                    if capture_top and all(
+                        entry.get("token") == f"token_id:{token_id}"
+                        for entry, token_id in zip(logprob_entries, sampled_ids)
+                    ):
+                        try:
+                            top_logprobs = top_logprobs_by_id(logprob_entries)
+                        except ValueError as exc:
+                            top_logprob_error = str(exc)
+                    if top_logprobs is None and top_logprob_error is None:
+                        # The sampled logprobs are intact, so the turn stays trainable without them.
+                        session.findings.append(
+                            f"[WARN] no_top_logprobs: turn {index}: the session asked for top "
+                            "logprobs, but the engine did not provide the top tokens by id"
+                        )
                 report = check_turn(
                     prompt_ids,
                     sampled_ids,
                     logprobs,
+                    top_logprobs=top_logprobs,
                     finish_reason=choice.get("finish_reason"),
                     index=index,
                 )
+                if top_logprob_error is not None:
+                    report.add(
+                        FATAL,
+                        "invalid_top_logprob",
+                        f"turn {index}: {top_logprob_error}",
+                    )
                 session.findings.extend(str(f) for f in report.findings)
                 if not report.ok:
                     logger.warning(
@@ -1457,12 +1449,7 @@ def create_app(
                     # Still recorded, with logprobs dropped: the tokens are real context for later
                     # turns, and `sequence_for` masks a turn whose logprobs it cannot trust.
                     logprobs = None
-                if capture_top and logprobs is not None:
-                    top_logprobs = _parse_top_logprobs(logprob_entries)
-                    if top_logprobs is None:
-                        session.findings.append(
-                            f"[WARN] top_logprobs_unavailable: turn {index} lacks usable token-ID alternatives"
-                        )
+                    top_logprobs = None
 
             # A rewritten request is how an eval number becomes unreproducible, so say so — once per
             # session, since every turn of a given harness sends the same knobs.

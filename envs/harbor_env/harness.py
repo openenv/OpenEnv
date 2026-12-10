@@ -182,6 +182,7 @@ class HarborSession(ResourceSession):
         provider: str = "openai",
         purpose: str = "auto",
         eval_sampling: dict[str, Any] | None = None,
+        top_logprobs: int = 0,
         owns_env: bool = False,
     ) -> None:
         self._env = env
@@ -204,6 +205,7 @@ class HarborSession(ResourceSession):
         self._provider = provider
         self._purpose = purpose
         self._eval_sampling = eval_sampling
+        self._top_logprobs = top_logprobs
         self.result: HarborRolloutResult | None = None
 
     # --- ResourceSession -----------------------------------------------------
@@ -274,6 +276,7 @@ class HarborSession(ResourceSession):
                 provider=self._provider,
                 purpose=self._purpose,
                 eval_sampling=self._eval_sampling,
+                top_logprobs=self._top_logprobs,
                 # `is not None`, not `or`: 0 is a documented value meaning "defer to the task
                 # file", and `or` silently replaces it with the factory default.
                 agent_step_limit=self._agent_step_limit,
@@ -387,6 +390,10 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
             training contract. `"auto"` takes whatever the engine's probed tier gives.
         eval_sampling (`dict`, *optional*):
             Sampling for eval rollouts (`temperature`, `top_p`, `top_k`). Requires `purpose="eval"`.
+        top_logprobs (`int`, *optional*, defaults to `0`):
+            How many of the sampler's most likely tokens to record, with their logprobs, at each
+            sampled position. Training traces then carry `per_token_top_logps`, which score
+            centering needs. The engine caps it; vLLM's cap is `--max-logprobs`.
 
     Examples:
 
@@ -418,6 +425,7 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
         provider: str = "openai",
         purpose: str = "auto",
         eval_sampling: dict[str, Any] | None = None,
+        top_logprobs: int = 0,
         num_tasks: int | None = None,
         indices: list[int] | None = None,
         max_message_size_mb: float = 4096.0,
@@ -441,9 +449,12 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
             raise ValueError("eval purpose cannot apply a training sampling override")
         if evaluation_sampling(eval_sampling) and purpose != "eval":
             raise ValueError("eval_sampling requires explicit eval purpose")
+        if type(top_logprobs) is not int or top_logprobs < 0:
+            raise ValueError("top_logprobs must be a non-negative integer")
         self.provider = provider
         self.purpose = purpose
         self.eval_sampling = eval_sampling
+        self.top_logprobs = top_logprobs
         self._num_tasks = num_tasks
         # Specific tasks, rather than the first N of the split. Which tasks a group trains on decides
         # whether it can learn anything at all: a task every generation solves and one none solves both
@@ -599,6 +610,7 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
             provider=self.provider,
             purpose=self.purpose,
             eval_sampling=self.eval_sampling,
+            top_logprobs=self.top_logprobs,
         )
 
 

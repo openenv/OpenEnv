@@ -577,7 +577,7 @@ def test_requested_logprobs_keep_native_token_rendering(
     assert (turn.per_token_top_logps is not None) == ids_by_default
 
 
-@pytest.mark.parametrize("top_token", ["42", "word", "token_id:-1"])
+@pytest.mark.parametrize("top_token", ["42", "word"])
 def test_unusable_top_token_preserves_sampled_turn(top_token):
     def invalid_candidate(entry):
         entry["top_logprobs"][0]["token"] = top_token

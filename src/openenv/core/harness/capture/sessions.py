@@ -171,6 +171,8 @@ class Session:
     max_model_calls: int = 0
     budget_stop_count: int = 0
     sampling: dict[str, float | int] = field(default_factory=dict)
+    # How many of the sampler's most likely tokens to record, with their logprobs, at each sampled
+    # position. 0 records none. Requested upstream at the `tokens` level only.
     top_logprobs: int = 0
 
     @property
