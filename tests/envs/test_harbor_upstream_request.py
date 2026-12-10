@@ -419,7 +419,7 @@ def _logprob(position, token_id):
     return -(token_id + 1) / 10 - position
 
 
-def _fake_vllm(bodies):
+def _fake_vllm(bodies, change_entry, ids_by_default):
     """A chat completion shaped like vLLM's, honouring `top_logprobs` and `return_tokens_as_token_ids`."""
 
     def respond(request):
@@ -427,7 +427,7 @@ def _fake_vllm(bodies):
         bodies.append(body)
 
         def token(token_id):
-            if body.get("return_tokens_as_token_ids"):
+            if body.get("return_tokens_as_token_ids", ids_by_default):
                 return f"token_id:{token_id}"
             return TOKEN_TEXT[token_id]
 
@@ -442,11 +442,20 @@ def _fake_vllm(bodies):
                         "logprob": _logprob(position, token_id),
                         "bytes": list(token(token_id).encode()),
                     }
-                    for token_id in _ranked(sampled)[: body["top_logprobs"]]
+                    for token_id in (
+                        body.get("logprob_token_ids")
+                        or _ranked(sampled)[
+                            : None
+                            if body["top_logprobs"] == -1
+                            else body["top_logprobs"]
+                        ]
+                    )
                 ],
             }
             for position, sampled in enumerate(SAMPLED)
         ]
+        if change_entry:
+            change_entry(content[0])
         return httpx.Response(
             200,
             json={
@@ -470,18 +479,20 @@ def _fake_vllm(bodies):
     return respond
 
 
-def _capture(top_logprobs, harness_request):
+def _capture(top_logprobs, harness_request, change_entry=None, *, ids_by_default=False):
     from fastapi.testclient import TestClient
 
     server = pytest.importorskip("openenv.core.harness.capture.server")
     contract = pytest.importorskip("openenv.core.harness.capture.contract")
+    from openenv.core.harness import TrainingTrace
+
     export = pytest.importorskip("openenv.core.harness.capture.export")
 
     app = server.create_app(llm_url="http://engine.test/v1", model="m")
     bodies = []
     app.state.inference._client = httpx.AsyncClient(
         base_url=app.state.inference.base_url,
-        transport=httpx.MockTransport(_fake_vllm(bodies)),
+        transport=httpx.MockTransport(_fake_vllm(bodies, change_entry, ids_by_default)),
     )
     with TestClient(app) as client:
         session_id = client.post(
@@ -496,12 +507,17 @@ def _capture(top_logprobs, harness_request):
             },
             headers={"Authorization": f"Bearer {session_id}"},
         )
+        entries = client.get(f"/sessions/{session_id}/trace_entries").json()["entries"]
     assert reply.status_code == 200
     session = app.state.registry.get(session_id)
     document = export.export_session(
         session, include_messages=True, capture_level="tokens"
     )
     (turn,) = contract.to_training_trace(session.graph, document).turns
+    assert TrainingTrace.from_entries(entries).turns == [turn]
+    assert ("per_token_top_logps" in entries[0]) == (
+        turn.per_token_top_logps is not None
+    )
     return bodies[0], reply.json(), turn
 
 
@@ -528,3 +544,60 @@ def test_top_logprobs_are_recorded_without_changing_what_the_agent_sees(
         for position, sampled in enumerate(SAMPLED)
     ]
     assert reply == plain_reply
+
+
+@pytest.mark.parametrize(
+    "harness_request",
+    [
+        {"top_logprobs": -1, "return_tokens_as_token_ids": True},
+        {
+            "logprob_token_ids": [5, 6],
+            "logprobs": True,
+            "return_tokens_as_token_ids": True,
+        },
+    ],
+)
+def test_harness_alternatives_preserve_native_response(harness_request):
+    plain_body, plain_reply, _ = _capture(0, harness_request)
+    body, reply, turn = _capture(8, harness_request)
+    assert body == plain_body
+    assert reply == plain_reply
+    assert turn.per_token_top_logps is None
+
+
+@pytest.mark.parametrize("ids_by_default", [True, False])
+@pytest.mark.parametrize("harness_request", [{"logprobs": True}, {"top_logprobs": 2}])
+def test_requested_logprobs_keep_native_token_rendering(
+    harness_request, ids_by_default
+):
+    _, plain_reply, _ = _capture(0, harness_request, ids_by_default=ids_by_default)
+    body, reply, turn = _capture(8, harness_request, ids_by_default=ids_by_default)
+    assert "return_tokens_as_token_ids" not in body
+    assert reply == plain_reply
+    assert (turn.per_token_top_logps is not None) == ids_by_default
+
+
+@pytest.mark.parametrize("top_token", ["42", "word", "token_id:-1"])
+def test_unusable_top_token_preserves_sampled_turn(top_token):
+    def invalid_candidate(entry):
+        entry["top_logprobs"][0]["token"] = top_token
+
+    _, _, turn = _capture(8, {}, invalid_candidate)
+    assert turn.completion_token_ids == SAMPLED
+    assert turn.per_token_top_logps is None
+
+
+@pytest.mark.parametrize("token_bytes", [None, [0xC3]])
+def test_unavailable_token_text_does_not_fail_generation(token_bytes):
+    def incomplete_text(entry):
+        entry["bytes"] = token_bytes
+
+    _, reply, turn = _capture(8, {}, incomplete_text)
+    assert reply["choices"][0]["message"]["content"] == "t5 ét7"
+    assert turn.per_token_top_logps is not None
+
+
+def test_missing_alternatives_preserve_sampled_turn():
+    _, _, turn = _capture(8, {}, lambda entry: entry.pop("top_logprobs"))
+    assert turn.completion_token_ids == SAMPLED
+    assert turn.per_token_top_logps is None

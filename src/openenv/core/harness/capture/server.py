@@ -40,6 +40,7 @@ import argparse
 import asyncio
 import logging
 import os
+import re
 import secrets
 import threading
 import uuid
@@ -75,6 +76,63 @@ from .upstream import (
 from .validate import check_turn, check_turn_eval
 
 logger = logging.getLogger("intercept")
+
+
+def _parse_top_logprobs(entries: list[dict]) -> list[dict[int, float]] | None:
+    """Keep the sampled turn usable when an endpoint omits or misformats alternatives."""
+    positions = []
+    for entry in entries:
+        if entry.get("token") != f"token_id:{entry.get('token_id')}":
+            return None
+        alternatives = entry.get("top_logprobs")
+        if not isinstance(alternatives, list) or not alternatives:
+            return None
+        position = {}
+        for candidate in alternatives:
+            if not isinstance(candidate, dict):
+                return None
+            token = candidate.get("token")
+            logprob = candidate.get("logprob")
+            if (
+                not isinstance(token, str)
+                or not re.fullmatch(r"token_id:(0|[1-9][0-9]*)", token)
+                or type(logprob) not in (int, float)
+                or not -float("inf") < logprob <= 0
+            ):
+                return None
+            try:
+                token_id = int(token.removeprefix("token_id:"))
+            except ValueError:
+                return None
+            if token_id in position:
+                return None
+            position[token_id] = logprob
+        positions.append(position)
+    return positions
+
+
+def _restore_logprob_view(response: dict, count: int, injected_token_ids: bool) -> None:
+    for choice in response.get("choices") or []:
+        logprobs = choice.get("logprobs") if isinstance(choice, dict) else None
+        entries = logprobs.get("content") if isinstance(logprobs, dict) else None
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            alternatives = entry.get("top_logprobs")
+            if isinstance(alternatives, list):
+                entry["top_logprobs"] = alternatives[:count]
+            token_bytes = entry.get("bytes")
+            if (
+                injected_token_ids
+                and isinstance(token_bytes, list)
+                and entry.get("token") == f"token_id:{entry.get('token_id')}"
+            ):
+                try:
+                    entry["token"] = bytes(token_bytes).decode(errors="replace")
+                except (TypeError, ValueError):
+                    pass  # Keep the engine's token when its bytes are unusable.
 
 
 def _system_digest(messages: list[dict[str, Any]]) -> str | None:
@@ -1113,13 +1171,32 @@ def create_app(
             )
 
         upstream_client, session_level = await _upstream_for(session)
-        harness_top_logprobs = chat_request.get("top_logprobs") or 0
+        harness_top_logprobs = chat_request.get("top_logprobs")
+        if harness_top_logprobs is None:
+            harness_top_logprobs = 0
         harness_token_ids = chat_request.get("return_tokens_as_token_ids")
-        if session.top_logprobs and session_level == "tokens":
+        # vLLM encodes alternative bytes from its rendered token, which in ID mode is
+        # the placeholder itself. Preserve native text alternatives, full-vocabulary
+        # requests (-1), and explicit candidate sets, whose semantics differ from top-k.
+        capture_top = (
+            session.top_logprobs > 0
+            and session_level == "tokens"
+            and type(harness_top_logprobs) is int
+            and harness_top_logprobs >= 0
+            and not chat_request.get("logprob_token_ids")
+        )
+        inject_token_ids = (
+            capture_top
+            and harness_top_logprobs == 0
+            and harness_token_ids is None
+            and chat_request.get("logprobs") is not True
+        )
+        if capture_top:
             chat_request["top_logprobs"] = max(
                 session.top_logprobs, harness_top_logprobs
             )
-            chat_request["return_tokens_as_token_ids"] = True
+            if inject_token_ids:
+                chat_request["return_tokens_as_token_ids"] = True
         if session.sampling and session_level != "tokens":
             return _invalid_request(
                 "training sampling requires an endpoint with token capture"
@@ -1271,15 +1348,10 @@ def create_app(
                 api_type,
                 session_level,
                 requested_sampling,
+                capture_top=capture_top,
             )
-            if session.top_logprobs and session_level == "tokens":
-                for choice in response.get("choices") or []:
-                    for entry in (choice.get("logprobs") or {}).get("content") or []:
-                        entry["top_logprobs"] = entry["top_logprobs"][
-                            :harness_top_logprobs
-                        ]
-                        if not harness_token_ids:
-                            entry["token"] = bytes(entry["bytes"]).decode()
+            if capture_top:
+                _restore_logprob_view(response, harness_top_logprobs, inject_token_ids)
 
             if native_response is not None and api_type == APIType.ANTHROPIC:
                 if client_wants_stream:
@@ -1312,6 +1384,8 @@ def create_app(
         api_type: APIType,
         capture_level: str,
         requested_sampling: dict[str, Any] | None = None,
+        *,
+        capture_top: bool,
     ) -> None:
         """Turn one upstream response into a graph node, validating before it lands.
 
@@ -1383,14 +1457,12 @@ def create_app(
                     # Still recorded, with logprobs dropped: the tokens are real context for later
                     # turns, and `sequence_for` masks a turn whose logprobs it cannot trust.
                     logprobs = None
-                if session.top_logprobs and logprobs is not None:
-                    top_logprobs = [
-                        {
-                            int(top["token"].removeprefix("token_id:")): top["logprob"]
-                            for top in entry["top_logprobs"]
-                        }
-                        for entry in logprob_entries
-                    ]
+                if capture_top and logprobs is not None:
+                    top_logprobs = _parse_top_logprobs(logprob_entries)
+                    if top_logprobs is None:
+                        session.findings.append(
+                            f"[WARN] top_logprobs_unavailable: turn {index} lacks usable token-ID alternatives"
+                        )
 
             # A rewritten request is how an eval number becomes unreproducible, so say so — once per
             # session, since every turn of a given harness sends the same knobs.

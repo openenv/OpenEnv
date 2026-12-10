@@ -4,9 +4,21 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+
+
+def _token_id_key(value: Any) -> Any:
+    # JSON object keys arrive as strings when /trace_entries is read with response.json().
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        if value == "0" or not value.startswith("0"):
+            return int(value)
+    return value
+
+
+_TokenIdKey = Annotated[int, Field(ge=0), BeforeValidator(_token_id_key)]
+_Logprob = Annotated[float, Field(le=0, allow_inf_nan=False)]
 
 
 class TrainingTurn(BaseModel):
@@ -18,7 +30,9 @@ class TrainingTurn(BaseModel):
     prompt_token_ids: list[int]
     completion_token_ids: list[int]
     per_token_logps: list[float]
-    per_token_top_logps: list[dict[int, float]] | None = None
+    per_token_top_logps: list[dict[_TokenIdKey, _Logprob]] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     loss_mask: list[int]
     request: dict[str, Any] = Field(default_factory=dict)
     response: dict[str, Any] = Field(default_factory=dict)

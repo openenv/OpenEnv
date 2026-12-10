@@ -138,6 +138,15 @@ available as context. Tokens, masks and finite nonpositive logprobs are validate
 when the object is built or deserialized. Missing masks and duplicate call IDs
 are errors. Tokens are never reconstructed from text.
 
+A token-capture session can request `top_logprobs` at creation. Its training
+turns carry `per_token_top_logps` when the engine supplies token-ID alternatives
+at every sampled position. Missing or unusable alternatives leave this field
+`None` and preserve the sampled logprobs. A harness requesting logprobs keeps
+its native token rendering. For harnesses that leave logprobs and rendering
+unspecified, capture requests IDs and renders the sampled label from its bytes
+when available. On engines that default to ID labels, this may display text.
+Explicit candidate sets and full-vocabulary requests retain the engine's response.
+
 The environment selects agent calls and excludes auxiliary calls and discarded
 retries before returning this object. Shared graph nodes appear once. Selection
 uses the existing capture classifier; its tool-manifest and retry heuristics are

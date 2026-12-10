@@ -51,6 +51,10 @@ def test_partial_mask_and_zero_mask_survive_wire_round_trip():
         {"per_token_logps": [-0.1, True, -0.3]},
         {"prompt_token_ids": []},
         {"per_token_top_logps": [{3: -0.1}]},
+        {"per_token_top_logps": [{"03": -0.1}] * 3},
+        {"per_token_top_logps": [{-1: -0.1}] * 3},
+        {"per_token_top_logps": [{3: float("nan")}] * 3},
+        {"per_token_top_logps": [{3: 0.1}] * 3},
     ],
 )
 def test_malformed_capture_fails_at_producer_boundary(changes):

@@ -162,7 +162,6 @@ def to_trace_entries(
                 "prompt_token_ids": node.prompt_ids,
                 "completion_token_ids": node.sampled_ids,
                 "per_token_logps": node.sampled_logprobs or [],
-                "per_token_top_logps": node.sampled_top_logprobs,
                 # Deterministic here because `_usable` already skipped every turn whose logprobs
                 # were rejected on ingest -- so anything that reaches this line is fully trainable,
                 # and the mask is simply context across the prompt, train across the sample. The
@@ -181,6 +180,8 @@ def to_trace_entries(
                 },
             }
         )
+        if node.sampled_top_logprobs is not None:
+            entries[-1]["per_token_top_logps"] = node.sampled_top_logprobs
     return entries
 
 
