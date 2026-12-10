@@ -226,3 +226,52 @@ def test_a_space_that_cannot_probe_does_not_claim_to_be_trainable(
     assert built.get("capture_level") == "text", (
         "an unprobed endpoint must default to the weakest tier, never to tokens"
     )
+
+
+def test_serve_harbor_matches_client_websocket_keepalive(monkeypatch):
+    """Concurrent rollouts can stall the event loop >20s; server and HarborEnv must match at 60s/600s."""
+    from types import SimpleNamespace
+
+    import uvicorn
+    from openenv.harbor import startup
+    from openenv.harbor.client import HarborEnv
+
+    monkeypatch.delenv("ENABLE_WEB_INTERFACE", raising=False)
+    seen_uvicorn: dict = {}
+    stopped: list[bool] = []
+
+    class FakeService:
+        mounted = True
+
+        def __init__(self, **_kwargs):
+            pass
+
+        def start(self):
+            return "http://capture.local"
+
+        def stop(self):
+            stopped.append(True)
+
+        @classmethod
+        def set_current(cls, _service):
+            pass
+
+    monkeypatch.setattr(startup, "prepare", lambda **_kwargs: SimpleNamespace(llm={}))
+    monkeypatch.setattr(serving, "HarborService", FakeService)
+    monkeypatch.setattr(serving, "build_app", lambda **_kwargs: "fake-app")
+    monkeypatch.setattr(
+        uvicorn, "run", lambda app, **kwargs: seen_uvicorn.update(app=app, **kwargs)
+    )
+
+    serving.serve_harbor(datasets=[], host="127.0.0.1", port=8765)
+
+    assert seen_uvicorn["ws_ping_interval"] == 60.0
+    assert seen_uvicorn["ws_ping_timeout"] == 600.0
+    assert stopped == [True]
+
+    env = HarborEnv(base_url="http://localhost:8765")
+    try:
+        assert env._websocket_ping_interval_s == 60.0
+        assert env._websocket_ping_timeout_s == 600.0
+    finally:
+        env._http.close()

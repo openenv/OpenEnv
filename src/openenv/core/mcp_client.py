@@ -109,8 +109,8 @@ class MCPClientBase(EnvClient[Any, Observation, State]):
         base_url: str,
         connect_timeout_s: float = 10.0,
         message_timeout_s: float = 60.0,
-        websocket_ping_interval_s: Optional[float] = 20.0,
-        websocket_ping_timeout_s: Optional[float] = 20.0,
+        websocket_ping_interval_s: Optional[float] = 60.0,
+        websocket_ping_timeout_s: Optional[float] = 600.0,
         provider: Optional[Any] = None,
         mode: Optional[str] = None,
         max_message_size_mb: float = 100.0,
@@ -126,9 +126,9 @@ class MCPClientBase(EnvClient[Any, Observation, State]):
                 Timeout for establishing WebSocket connection.
             message_timeout_s (`float`, *optional*, defaults to `60.0`):
                 Timeout for receiving responses to messages.
-            websocket_ping_interval_s (`float` or `None`, *optional*, defaults to `20.0`):
+            websocket_ping_interval_s (`float` or `None`, *optional*, defaults to `60.0`):
                 WebSocket keepalive ping interval. Pass `None` to disable.
-            websocket_ping_timeout_s (`float` or `None`, *optional*, defaults to `20.0`):
+            websocket_ping_timeout_s (`float` or `None`, *optional*, defaults to `600.0`):
                 WebSocket keepalive pong timeout. Pass `None` to disable.
             provider (*optional*):
                 Container/runtime provider for lifecycle management.
