@@ -158,6 +158,17 @@ metadata after generation. When logprob entries identify their tokens
 capture stays available for inspection. Plain token text is not
 re-tokenized to infer an ID.
 
+Some objectives need more than the sampled token's logprob. Score centering
+subtracts each sampled token's expected score under the sampler, which needs the
+sampler's most likely tokens at every position. Create the capture session with
+`top_logprobs=k`, or pass `top_logprobs` to Harbor's `HarborSessionFactory` or
+`run_rollout`. The proxy then asks the engine for at least `k` top logprobs, by
+token ID rather than text. Each `TrainingTurn` carries `per_token_top_logps`,
+one dict per completion token that maps token IDs to logprobs. If the engine
+returns no top logprobs, or names their tokens by text, the turn keeps
+`per_token_top_logps=None` and the capture records a `no_top_logprobs` warning.
+The sampled logprobs are unaffected.
+
 Migration from TRL selection hooks: use `fetch_training_trace()` instead of a raw
 trace, move whole-turn exclusions into the producer's `loss_mask`, and keep final
 answers eligible unless your task explicitly masks them. The old Harbor export

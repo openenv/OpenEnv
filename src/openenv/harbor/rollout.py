@@ -359,6 +359,7 @@ async def run_rollout(
     upstream: Any = None,
     inference: Any = None,
     sampling: dict[str, Any] | None = None,
+    top_logprobs: int = 0,
     purpose: str = "auto",
     eval_sampling: dict[str, Any] | None = None,
     harness_profile: str | None = None,
@@ -408,6 +409,10 @@ async def run_rollout(
             sampling. Overrides harness sampling settings and records both requested and submitted
             values. Must match the trainer's recompute temperature. Also selects the seam's native
             training settings; OpenCode disables delegation, questions and web fetch.
+        top_logprobs (`int`, *optional*, defaults to `0`):
+            How many of the sampler's most likely tokens to record, with their logprobs, at each
+            sampled position. Turns then carry `per_token_top_logps`. Recorded at the `tokens`
+            capture level only.
         on_session_created (`Callable[[str], None]`, *optional*):
             Receive this rollout's capture session ID before the agent starts. Live views must
             follow this ID rather than discover unrelated sessions from the shared registry.
@@ -451,6 +456,7 @@ async def run_rollout(
             capture_level=capture_level,
             max_model_calls=agent_step_limit or 0,
             sampling=sampling,
+            top_logprobs=top_logprobs,
             purpose=purpose,
             eval_sampling=eval_sampling,
             harness=harness,
