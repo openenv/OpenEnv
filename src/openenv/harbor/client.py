@@ -112,6 +112,7 @@ class HarborEnv(MCPToolClient):
         agent_timeout_sec: float = 0.0,
         agent_step_limit: int = 0,
         sampling: dict[str, Any] | None = None,
+        top_logprobs: int = 0,
     ) -> HarborRolloutResult:
         """Run one rollout and return its result.
 
@@ -149,6 +150,9 @@ class HarborEnv(MCPToolClient):
             sampling (`dict`, *optional*):
                 Explicit full-vocabulary training policy, e.g. `{"temperature": 0.8}`. Use the
                 trainer's recompute temperature. Requested and submitted policies remain separate.
+            top_logprobs (`int`, *optional*, defaults to `0`):
+                How many of the sampler's most likely tokens to record, with their logprobs, at
+                each sampled position. Turns then carry `per_token_top_logps`.
 
         Returns:
             [`HarborRolloutResult`]: Reward, per-turn token ids and logprobs, and findings.
@@ -175,6 +179,7 @@ class HarborEnv(MCPToolClient):
             agent_timeout_sec=agent_timeout_sec,
             agent_step_limit=agent_step_limit,
             **({"sampling": sampling} if sampling is not None else {}),
+            **({"top_logprobs": top_logprobs} if top_logprobs else {}),
         )
         return HarborRolloutResult.model_validate_json(_as_text(raw))
 

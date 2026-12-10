@@ -148,6 +148,19 @@ def test_factory_forwards_provider_to_each_rollout():
     assert env.calls[0]["provider"] == "anthropic"
 
 
+def test_factory_forwards_top_logprobs_to_each_rollout():
+    env = FakeEnv(result())
+    factory_with(env, top_logprobs=8).create(
+        [{"role": "user", "content": "first task"}]
+    ).wait_for_completion()
+    assert env.calls[0]["top_logprobs"] == 8
+
+
+def test_factory_rejects_an_invalid_top_logprobs_before_opening_a_client():
+    with pytest.raises(ValueError, match="top_logprobs"):
+        harness.HarborSessionFactory("http://unused.invalid", top_logprobs=-1)
+
+
 def test_factory_forwards_eval_sampling_with_eval_purpose():
     env = FakeEnv(result(rollout_type="eval", capture_level="text", turns=[]))
     factory_with(env, purpose="eval", eval_sampling={"temperature": 0.0}).create(
