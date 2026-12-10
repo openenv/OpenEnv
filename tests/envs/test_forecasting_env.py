@@ -1,4 +1,5 @@
 import json
+import time
 
 import numpy as np
 import pytest
@@ -13,6 +14,7 @@ from forecasting_env.server.forecasting_environment import (
     MAX_ANALYSES,
     PUBLIC_TRAIN_SECRET,
     SECRET_ENV_VAR,
+    resolve_secret,
 )
 from forecasting_env.server.generator import make_task, oracle_quantiles
 from openenv.core.env_server.mcp_types import CallToolAction
@@ -133,6 +135,37 @@ def test_invalid_forecasts_are_rejected_without_ending_episode(mutate):
         assert retry.error is None and retry.done
     finally:
         env.close()
+
+
+def test_integer_quantiles_are_accepted():
+    env = make_env()
+    try:
+        view = env.reset(seed=4).metadata
+        q = np.round(naive(view)).astype(int)
+        q = np.maximum.accumulate(q, axis=1)
+        result = call(env, "submit_forecast", quantiles=q.tolist())
+        assert result.error is None and result.done
+    finally:
+        env.close()
+
+
+def test_process_secret_is_shared_across_threads(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import forecasting_env.server.forecasting_environment as fe
+
+    monkeypatch.delenv(SECRET_ENV_VAR, raising=False)
+    monkeypatch.setattr(fe, "_PROCESS_SECRET", None)
+    token_hex = fe.secrets.token_hex
+
+    def slow_token_hex(n):  # widen the window between the check and the set
+        time.sleep(0.01)
+        return token_hex(n)
+
+    monkeypatch.setattr(fe.secrets, "token_hex", slow_token_hex)
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        got = set(pool.map(lambda _: resolve_secret(split="test"), range(64)))
+    assert len(got) == 1
 
 
 def test_second_submission_is_rejected_and_reward_emitted_once():

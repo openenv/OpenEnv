@@ -3,6 +3,7 @@
 import logging
 import os
 import secrets
+import threading
 from uuid import uuid4
 
 import numpy as np
@@ -41,6 +42,7 @@ PUBLIC_TRAIN_SECRET = "forecasting-env-public-train"
 
 logger = logging.getLogger(__name__)
 _PROCESS_SECRET: str | None = None
+_PROCESS_SECRET_LOCK = threading.Lock()
 
 
 def resolve_secret(secret: str | None = None, split: str = "train") -> str:
@@ -57,15 +59,16 @@ def resolve_secret(secret: str | None = None, split: str = "train") -> str:
         return secret
     if split == "train":
         return PUBLIC_TRAIN_SECRET
-    if _PROCESS_SECRET is None:
-        _PROCESS_SECRET = secrets.token_hex(32)
-        logger.warning(
-            "%s is not set; the %s split uses a random per-process secret, so its "
-            "tasks are not reproducible across restarts",
-            SECRET_ENV_VAR,
-            split,
-        )
-    return _PROCESS_SECRET
+    with _PROCESS_SECRET_LOCK:
+        if _PROCESS_SECRET is None:
+            _PROCESS_SECRET = secrets.token_hex(32)
+            logger.warning(
+                "%s is not set; the %s split uses a random per-process secret, so "
+                "its tasks are not reproducible across restarts",
+                SECRET_ENV_VAR,
+                split,
+            )
+        return _PROCESS_SECRET
 
 
 def analyze(history: np.ndarray, periods: list[int], kind: str) -> dict:
