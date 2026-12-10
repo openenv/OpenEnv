@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openenv-forecasting-env"
+version = "0.1.0"
+readme = "README.md"
+description = "Probabilistic time-series forecasting scored with a proper scoring rule"
+requires-python = ">=3.11"
+license = "BSD-3-Clause"
+authors = [{name = "Yuyao Wang"}]
+dependencies = ["openenv>=0.11.0", "numpy>=1.26"]
+
+[project.optional-dependencies]
+dev = ["pytest==9.0.3", "ruff==0.14.13"]
+
+[project.scripts]
+server = "forecasting_env.server.app:main"
+
+[tool.setuptools]
+packages = ["forecasting_env", "forecasting_env.server"]
+package-dir = { "forecasting_env" = ".", "forecasting_env.server" = "server" }
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
