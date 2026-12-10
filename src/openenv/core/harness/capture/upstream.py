@@ -44,7 +44,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -409,14 +408,29 @@ def top_logprobs_by_id(entries: list[Any]) -> list[dict[int, float]] | None:
     """
     by_id: list[dict[int, float]] = []
     for entry in entries:
-        top: dict[int, float] = {}
-        for candidate in entry.get("top_logprobs") or []:
-            match = re.fullmatch(r"token_id:(\d+)", str(candidate.get("token")))
-            if match is None:
-                return None
-            top[int(match.group(1))] = candidate.get("logprob")
-        if not top:
+        candidates = entry.get("top_logprobs")
+        if candidates is None or candidates == []:
             return None
+        if not isinstance(candidates, list):
+            raise ValueError("top_logprobs must be a list")
+        top: dict[int, float] = {}
+        for candidate in candidates:
+            if not isinstance(candidate, dict) or not isinstance(
+                candidate.get("token"), str
+            ):
+                raise ValueError("a top-logprob candidate must have a token string")
+            token = candidate["token"]
+            if not token.startswith("token_id:"):
+                return None
+            raw_id = token.removeprefix("token_id:")
+            if not raw_id.isascii() or not raw_id.isdecimal():
+                raise ValueError(
+                    "a top-logprob token id must be a non-negative integer"
+                )
+            token_id = int(raw_id)
+            if token_id in top:
+                raise ValueError("top_logprobs repeats a token id at one position")
+            top[token_id] = candidate.get("logprob")
         by_id.append(top)
     return by_id
 

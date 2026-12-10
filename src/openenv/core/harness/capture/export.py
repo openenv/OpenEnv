@@ -183,7 +183,11 @@ def export_session(
             "sampling_params": node.sampling_params,
             "requested_sampling_params": node.requested_sampling_params,
             "sampled_logprobs": node.sampled_logprobs,
-            "sampled_top_logprobs": node.sampled_top_logprobs,
+            **(
+                {"sampled_top_logprobs": node.sampled_top_logprobs}
+                if node.sampled_top_logprobs is not None
+                else {}
+            ),
             "discarded": node.node_id in discarded_ids,
             **(
                 {

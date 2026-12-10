@@ -4,9 +4,34 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    model_validator,
+    StrictFloat,
+    StrictInt,
+    TypeAdapter,
+)
+
+
+def _decode_token_key(key: Any) -> Any:
+    # JSON object keys are strings. Accept the decimal spelling produced by JSON encoders.
+    if isinstance(key, str):
+        token_id = int(key)
+        if str(token_id) != key:
+            raise ValueError(f"invalid token id key {key!r}")
+        return token_id
+    return key
+
+
+WireTopLogprobs = list[
+    dict[Annotated[StrictInt, BeforeValidator(_decode_token_key)], StrictFloat]
+]
+_wire_top_logprobs = TypeAdapter(WireTopLogprobs | None)
 
 
 class TrainingTurn(BaseModel):
@@ -75,7 +100,9 @@ class TrainingTrace(BaseModel):
                     prompt_token_ids=entry["prompt_token_ids"],
                     completion_token_ids=entry["completion_token_ids"],
                     per_token_logps=entry["per_token_logps"],
-                    per_token_top_logps=entry.get("per_token_top_logps"),
+                    per_token_top_logps=_wire_top_logprobs.validate_python(
+                        entry.get("per_token_top_logps")
+                    ),
                     loss_mask=entry["loss_mask"],
                     request=entry.get("request", {}),
                     response=entry.get("response", {}),

@@ -73,7 +73,7 @@ from .upstream import (
     UpstreamHTTPError,
     UpstreamRequestError,
 )
-from .validate import check_turn, check_turn_eval
+from .validate import check_turn, check_turn_eval, FATAL
 
 logger = logging.getLogger("intercept")
 
@@ -861,7 +861,7 @@ def create_app(
             "capture_level": effective,
             "rollout_type": rollout_type,
             "max_model_calls": session.max_model_calls,
-            "top_logprobs": session.top_logprobs,
+            **({"top_logprobs": session.top_logprobs} if session.top_logprobs else {}),
             "llm_url": upstream.llm_url if upstream else app.state.llm_url,
             "model": upstream.model if upstream else app.state.model,
         }
@@ -1119,11 +1119,18 @@ def create_app(
             return _invalid_request(
                 "training sampling requires an endpoint with token capture"
             )
-        if session.top_logprobs and session_level == "tokens":
+        if (
+            session.top_logprobs
+            and session_level == "tokens"
+            and not chat_request.get("logprob_token_ids")
+        ):
             # Ask for the tokens by id, not text: an id needs no tokenizer to recover. A harness
             # that asked for more top logprobs than the session still gets its own count.
             requested = chat_request.get("top_logprobs")
-            if type(requested) is not int or requested < session.top_logprobs:
+            # vLLM uses -1 to request the full vocabulary.
+            if requested is None or (
+                type(requested) is int and 0 <= requested < session.top_logprobs
+            ):
                 chat_request["top_logprobs"] = session.top_logprobs
             chat_request["return_tokens_as_token_ids"] = True
         if upstream_client is None:
@@ -1359,14 +1366,19 @@ def create_app(
                 )
                 session.findings.extend(str(f) for f in report.findings)
             else:
+                top_logprob_error = None
                 if session.top_logprobs and logprobs is not None:
-                    top_logprobs = top_logprobs_by_id(logprob_entries)
-                    if top_logprobs is None:
+                    # vLLM returns only the explicit labels when logprob_token_ids is set.
+                    if not chat_request.get("logprob_token_ids"):
+                        try:
+                            top_logprobs = top_logprobs_by_id(logprob_entries)
+                        except ValueError as exc:
+                            top_logprob_error = str(exc)
+                    if top_logprobs is None and top_logprob_error is None:
                         # The sampled logprobs are intact, so the turn stays trainable without them.
                         session.findings.append(
                             f"[WARN] no_top_logprobs: turn {index}: the session asked for top "
-                            "logprobs, but the engine returned none or named tokens by text "
-                            "rather than by id"
+                            "logprobs, but the engine did not provide the top tokens by id"
                         )
                 report = check_turn(
                     prompt_ids,
@@ -1376,6 +1388,12 @@ def create_app(
                     finish_reason=choice.get("finish_reason"),
                     index=index,
                 )
+                if top_logprob_error is not None:
+                    report.add(
+                        FATAL,
+                        "invalid_top_logprob",
+                        f"turn {index}: {top_logprob_error}",
+                    )
                 session.findings.extend(str(f) for f in report.findings)
                 if not report.ok:
                     logger.warning(

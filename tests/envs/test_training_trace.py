@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 
+import json
+
 import pytest
 from openenv.core.harness import TrainingTrace, TrainingTurn
 from openenv.core.harness.capture.contract import to_training_trace as graph_trace
 from openenv.core.harness.capture.graph import RolloutGraph, TurnNode
-from openenv.harbor.contract import to_training_trace
+from openenv.harbor.contract import export_training_contract, to_training_trace
 from openenv.harbor.models import HarborRolloutResult, HarborTurn
 
 
@@ -40,7 +42,9 @@ def test_top_logprobs_survive_wire_round_trip_and_trace_entries():
     assert restored == original
     assert restored.turns[0].per_token_top_logps == TOP
     assert restored.turns[1].per_token_top_logps is None
-    rebuilt = TrainingTrace.from_entries(original.to_trace_entries())
+    rebuilt = TrainingTrace.from_entries(
+        json.loads(json.dumps(original.to_trace_entries()))
+    )
     assert [t.per_token_top_logps for t in rebuilt.turns] == [TOP, None]
     # A trace that did not ask for top logprobs serializes exactly as before the field existed.
     assert "per_token_top_logps" not in turn().model_dump_json()
@@ -154,6 +158,22 @@ def test_harbor_top_logprobs_survive_the_wire_into_the_training_trace():
     # JSON object keys are strings, so the client must turn them back into token ids.
     restored = HarborRolloutResult.model_validate_json(result.model_dump_json())
     assert to_training_trace(restored).turns[0].per_token_top_logps == TOP
+    contract = export_training_contract(restored)
+    assert contract["trace_entries"][0]["per_token_top_logps"] == TOP
+    assert contract["turns"][0]["per_token_top_logps"] == TOP
+    restored.turns[0].per_token_top_logps = None
+    assert "per_token_top_logps" not in restored.model_dump_json()
+    assert "per_token_top_logps" not in json.dumps(export_training_contract(restored))
+
+
+@pytest.mark.parametrize("top", [[{"5.0": -0.5}], [{True: -0.5}], [{5: False}]])
+def test_wire_adapters_reject_malformed_top_logprobs(top):
+    entry = TrainingTrace(turns=[turn()]).to_trace_entries()[0]
+    entry["per_token_top_logps"] = top * 3
+    with pytest.raises(ValueError):
+        TrainingTrace.from_entries([entry])
+    with pytest.raises(ValueError):
+        HarborTurn(turn=0, per_token_top_logps=top)
 
 
 def test_eval_and_fatal_capture_are_not_empty_successful_training():

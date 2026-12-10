@@ -25,7 +25,7 @@ MODEL = "test-model"
 SAMPLED = [11, 12]
 
 
-def _app(*, by_id: bool = True, top_logprob: float | None = None):
+def _app(*, by_id: bool = True, top_logprob: float | None = None, malformed_top=None):
     """The capture app in front of a mocked vLLM chat route, and the bodies sent to it.
 
     The engine names tokens `token_id:<id>` when the request sets `return_tokens_as_token_ids` and
@@ -58,6 +58,8 @@ def _app(*, by_id: bool = True, top_logprob: float | None = None):
             }
             for token_id in SAMPLED
         ]
+        if malformed_top is not None:
+            content[-1]["top_logprobs"] = malformed_top
         return httpx.Response(
             200,
             json={
@@ -88,7 +90,12 @@ def _run(app, session_payload: dict[str, Any], **chat: Any):
     with TestClient(app) as client:
         created = client.post("/sessions", json=session_payload)
         assert created.status_code == 200, created.text
-        session_id = created.json()["session_id"]
+        session_info = created.json()
+        if session_payload.get("top_logprobs"):
+            assert session_info["top_logprobs"] == session_payload["top_logprobs"]
+        else:
+            assert "top_logprobs" not in session_info
+        session_id = session_info["session_id"]
         response = client.post(
             "/v1/chat/completions",
             headers={"Authorization": f"Bearer {session_id}"},
@@ -124,6 +131,28 @@ def test_session_records_the_samplers_top_logprobs_by_token_id(harness_top, sent
     assert turns_from_document(document)[0].per_token_top_logps == expected
 
 
+def test_whole_vocabulary_request_is_preserved():
+    app, sent = _app()
+    _run(app, {"top_logprobs": 2}, logprobs=True, top_logprobs=-1)
+
+    assert sent[0]["top_logprobs"] == -1
+
+
+def test_harness_selected_logprob_ids_are_not_reported_as_top_tokens():
+    app, sent = _app()
+    session = _run(
+        app, {"top_logprobs": 2}, logprobs=True, top_logprobs=1, logprob_token_ids=[11]
+    )
+
+    assert sent[0]["logprob_token_ids"] == [11]
+    assert sent[0]["top_logprobs"] == 1
+    assert "return_tokens_as_token_ids" not in sent[0]
+    assert any("no_top_logprobs" in f for f in session.findings)
+    trace = to_training_trace(session.graph, export_session(session))
+    assert trace.turns[0].per_token_top_logps is None
+    assert trace.turns[0].per_token_logps == [-0.5, -0.5]
+
+
 def test_session_without_top_logprobs_leaves_the_request_alone():
     app, sent = _app()
     session = _run(app, {})
@@ -151,6 +180,25 @@ def test_invalid_top_logprobs_are_rejected_on_ingest():
 
     assert any("invalid_top_logprob" in finding for finding in session.findings)
     node = session.graph.nodes()[0]
+    assert node.sampled_logprobs is None and node.sampled_top_logprobs is None
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        5,
+        [None],
+        [{"token": "token_id:-1", "logprob": -0.5}],
+        [{"token": "token_id:1", "logprob": -0.5}] * 2,
+    ],
+)
+def test_malformed_top_logprobs_preserve_context_tokens(malformed):
+    app, _ = _app(malformed_top=malformed)
+    session = _run(app, {"top_logprobs": 2})
+
+    assert any("[FATAL] invalid_top_logprob" in f for f in session.findings)
+    node = session.graph.nodes()[0]
+    assert node.prompt_ids == [1, 2, 3] and node.sampled_ids == SAMPLED
     assert node.sampled_logprobs is None and node.sampled_top_logprobs is None
 
 

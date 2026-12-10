@@ -120,7 +120,7 @@ def to_trace_entries(result: HarborRolloutResult) -> list[dict[str, Any]]:
                 "prompt_token_ids": list(turn.prompt_token_ids),
                 "completion_token_ids": list(turn.completion_token_ids),
                 "per_token_logps": list(turn.per_token_logps),
-                "per_token_top_logps": turn.per_token_top_logps,
+                **turn.model_dump(include={"per_token_top_logps"}),
                 # Preserve partial completion masks after reconciliation; eligibility is not
                 # inferable from token ids or the turn-level trainable flag.
                 "loss_mask": list(mask),
@@ -215,6 +215,7 @@ def export_training_contract(result: HarborRolloutResult) -> dict[str, Any]:
                 "prompt_token_ids": list(turn.prompt_token_ids),
                 "completion_token_ids": list(turn.completion_token_ids),
                 "per_token_logps": list(turn.per_token_logps),
+                **turn.model_dump(include={"per_token_top_logps"}),
                 "loss_mask": list(mask),
                 "finish_reason": turn.finish_reason,
                 "discarded": turn.discarded,
