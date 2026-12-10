@@ -428,9 +428,12 @@ def top_logprobs_by_id(entries: list[Any]) -> list[dict[int, float]] | None:
                     "a top-logprob token id must be a non-negative integer"
                 )
             token_id = int(raw_id)
-            if token_id in top:
-                raise ValueError("top_logprobs repeats a token id at one position")
-            top[token_id] = candidate.get("logprob")
+            logprob = candidate.get("logprob")
+            if type(logprob) not in (int, float):
+                raise ValueError("a top-logprob candidate must have a numeric logprob")
+            if token_id in top and top[token_id] != logprob:
+                raise ValueError("conflicting top logprobs for the same token id")
+            top[token_id] = logprob
         by_id.append(top)
     return by_id
 

@@ -25,7 +25,7 @@ MODEL = "test-model"
 SAMPLED = [11, 12]
 
 
-def _app(*, by_id: bool = True, top_logprob: float | None = None, malformed_top=None):
+def _app(*, by_id: bool = True, top_logprob: float | None = None, last_candidates=None):
     """The capture app in front of a mocked vLLM chat route, and the bodies sent to it.
 
     The engine names tokens `token_id:<id>` when the request sets `return_tokens_as_token_ids` and
@@ -58,8 +58,8 @@ def _app(*, by_id: bool = True, top_logprob: float | None = None, malformed_top=
             }
             for token_id in SAMPLED
         ]
-        if malformed_top is not None:
-            content[-1]["top_logprobs"] = malformed_top
+        if last_candidates is not None:
+            content[-1]["top_logprobs"] = last_candidates
         return httpx.Response(
             200,
             json={
@@ -174,6 +174,17 @@ def test_top_logprobs_named_by_text_are_dropped_and_the_turn_stays_trainable():
     assert trace.turns[0].per_token_logps == [-0.5, -0.5]
 
 
+def test_repeated_sampled_token_stays_trainable():
+    sampled = {"token": "token_id:12", "logprob": -0.5}
+    other = {"token": "token_id:41", "logprob": -1.5}
+    app, _ = _app(last_candidates=[sampled, other, sampled])
+    session = _run(app, {"top_logprobs": 2})
+
+    turn = to_training_trace(session.graph, export_session(session)).turns[0]
+    assert turn.per_token_logps == [-0.5, -0.5]
+    assert turn.per_token_top_logps[-1] == {12: -0.5, 41: -1.5}
+
+
 def test_invalid_top_logprobs_are_rejected_on_ingest():
     app, _ = _app(top_logprob=0.5)
     session = _run(app, {"top_logprobs": 8})
@@ -189,11 +200,14 @@ def test_invalid_top_logprobs_are_rejected_on_ingest():
         5,
         [None],
         [{"token": "token_id:-1", "logprob": -0.5}],
-        [{"token": "token_id:1", "logprob": -0.5}] * 2,
+        [
+            {"token": "token_id:1", "logprob": -0.5},
+            {"token": "token_id:1", "logprob": -1.5},
+        ],
     ],
 )
 def test_malformed_top_logprobs_preserve_context_tokens(malformed):
-    app, _ = _app(malformed_top=malformed)
+    app, _ = _app(last_candidates=malformed)
     session = _run(app, {"top_logprobs": 2})
 
     assert any("[FATAL] invalid_top_logprob" in f for f in session.findings)
