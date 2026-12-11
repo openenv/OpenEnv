@@ -463,8 +463,9 @@ class RubricDict(Rubric):
 
     def __setitem__(self, key: str, rubric: Rubric) -> None:
         """Add a rubric with the given key."""
-        setattr(self, key, rubric)
         self._rubric_dict[key] = rubric
+        if isinstance(rubric, Rubric):
+            self._rubric_children[key] = rubric
 
     def __getitem__(self, key: str) -> Rubric:
         """Get rubric by key."""
