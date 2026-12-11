@@ -30,6 +30,17 @@ This environment requires a Serper.dev API key to function.
 
    > **Important:** Never commit your API key to code. Always use environment variables or secrets management.
 
+### Using You.com instead of Serper (optional)
+
+Serper stays the default. To search with the [You.com Search API](https://you.com/docs) instead, set `WEBSEARCH_PROVIDER=you` and provide a `YDC_API_KEY` (get one at [you.com/platform](https://you.com/platform)):
+
+```bash
+export WEBSEARCH_PROVIDER=you
+export YDC_API_KEY="your-you-com-api-key"
+```
+
+With the You.com provider, `SERPER_API_KEY` is not used, and `temp_api_key` on the action is sent as the You.com key. Results already include page text, so the environment skips its own page fetch for this provider. For Docker and Hugging Face Spaces, pass both variables the same way as `SERPER_API_KEY` above (for example `openenv push --repo-id my-org/websearch-env --secret WEBSEARCH_PROVIDER=you --secret YDC_API_KEY=...`).
+
 ## Quick Start
 
 The simplest way to use the Web Search environment is through the `WebSearchEnv` client:
