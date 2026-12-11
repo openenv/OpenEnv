@@ -66,15 +66,40 @@ from .sessions import (
 )
 from .upstream import (
     InferenceClient,
+    top_logprobs_by_id,
     training_sampling,
     truncating_params,
     UpstreamError,
     UpstreamHTTPError,
     UpstreamRequestError,
 )
-from .validate import check_turn, check_turn_eval
+from .validate import check_turn, check_turn_eval, FATAL
 
 logger = logging.getLogger("intercept")
+
+
+def _restore_logprob_view(response: dict, count: int, injected_token_ids: bool) -> None:
+    for choice in response.get("choices") or []:
+        logprobs = choice.get("logprobs") if isinstance(choice, dict) else None
+        entries = logprobs.get("content") if isinstance(logprobs, dict) else None
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            alternatives = entry.get("top_logprobs")
+            if isinstance(alternatives, list):
+                entry["top_logprobs"] = alternatives[:count]
+            token_bytes = entry.get("bytes")
+            if (
+                injected_token_ids
+                and isinstance(token_bytes, list)
+                and entry.get("token") == f"token_id:{entry.get('token_id')}"
+            ):
+                try:
+                    entry["token"] = bytes(token_bytes).decode(errors="replace")
+                except (TypeError, ValueError):
+                    pass  # Keep the engine's token when its bytes are unusable.
 
 
 def _system_digest(messages: list[dict[str, Any]]) -> str | None:
@@ -795,6 +820,7 @@ def create_app(
             "sampling",
             "purpose",
             "eval_sampling",
+            "top_logprobs",
         } & metadata.keys()
         if reserved:
             noun = "key" if len(reserved) == 1 else "keys"
@@ -804,6 +830,9 @@ def create_app(
         budget = payload.get("max_model_calls", app.state.max_model_calls)
         if type(budget) is not int or budget < 0:
             return _invalid_request("max_model_calls must be a non-negative integer")
+        top_logprobs = payload.get("top_logprobs", 0)
+        if type(top_logprobs) is not int or top_logprobs < 0:
+            return _invalid_request("top_logprobs must be a non-negative integer")
         try:
             policy = training_sampling(payload.get("sampling"))
         except ValueError as exc:
@@ -847,6 +876,7 @@ def create_app(
             # callers knowing, and a caller can still tighten it per rollout.
             max_model_calls=budget,
             sampling=policy or None,
+            top_logprobs=top_logprobs,
             **metadata,
         )
         effective = _level_of(session)
@@ -855,6 +885,7 @@ def create_app(
             "capture_level": effective,
             "rollout_type": rollout_type,
             "max_model_calls": session.max_model_calls,
+            **({"top_logprobs": session.top_logprobs} if session.top_logprobs else {}),
             "llm_url": upstream.llm_url if upstream else app.state.llm_url,
             "model": upstream.model if upstream else app.state.model,
         }
@@ -1108,6 +1139,32 @@ def create_app(
             )
 
         upstream_client, session_level = await _upstream_for(session)
+        harness_top_logprobs = chat_request.get("top_logprobs")
+        if harness_top_logprobs is None:
+            harness_top_logprobs = 0
+        harness_token_ids = chat_request.get("return_tokens_as_token_ids")
+        # vLLM encodes alternative bytes from its rendered token, which in ID mode is
+        # the placeholder itself. Preserve native text alternatives, full-vocabulary
+        # requests (-1), and explicit candidate sets, whose semantics differ from top-k.
+        capture_top = (
+            session.top_logprobs > 0
+            and session_level == "tokens"
+            and type(harness_top_logprobs) is int
+            and harness_top_logprobs >= 0
+            and not chat_request.get("logprob_token_ids")
+        )
+        inject_token_ids = (
+            capture_top
+            and harness_top_logprobs == 0
+            and harness_token_ids is None
+            and chat_request.get("logprobs") is not True
+        )
+        if capture_top:
+            chat_request["top_logprobs"] = max(
+                session.top_logprobs, harness_top_logprobs
+            )
+            if inject_token_ids:
+                chat_request["return_tokens_as_token_ids"] = True
         if session.sampling and session_level != "tokens":
             return _invalid_request(
                 "training sampling requires an endpoint with token capture"
@@ -1259,7 +1316,10 @@ def create_app(
                 api_type,
                 session_level,
                 requested_sampling,
+                capture_top=capture_top,
             )
+            if capture_top:
+                _restore_logprob_view(response, harness_top_logprobs, inject_token_ids)
 
             if native_response is not None and api_type == APIType.ANTHROPIC:
                 if client_wants_stream:
@@ -1292,6 +1352,8 @@ def create_app(
         api_type: APIType,
         capture_level: str,
         requested_sampling: dict[str, Any] | None = None,
+        *,
+        capture_top: bool,
     ) -> None:
         """Turn one upstream response into a graph node, validating before it lands.
 
@@ -1327,6 +1389,7 @@ def create_app(
             sampled_ids = choice.get("token_ids") or []
             prompt_ids = response.get("prompt_token_ids") or []
             index = session.graph.stats()["n_turns"]
+            top_logprobs = None
 
             if capture_level != "tokens":
                 # An eval turn. Grade what an eval turn can be graded on and keep going: running
@@ -1344,13 +1407,37 @@ def create_app(
                 )
                 session.findings.extend(str(f) for f in report.findings)
             else:
+                top_logprob_error = None
+                if session.top_logprobs and logprobs is not None:
+                    # Only interpret labels as IDs when the sampled labels match the engine's IDs.
+                    if capture_top and all(
+                        entry.get("token") == f"token_id:{token_id}"
+                        for entry, token_id in zip(logprob_entries, sampled_ids)
+                    ):
+                        try:
+                            top_logprobs = top_logprobs_by_id(logprob_entries)
+                        except ValueError as exc:
+                            top_logprob_error = str(exc)
+                    if top_logprobs is None and top_logprob_error is None:
+                        # The sampled logprobs are intact, so the turn stays trainable without them.
+                        session.findings.append(
+                            f"[WARN] no_top_logprobs: turn {index}: the session asked for top "
+                            "logprobs, but the engine did not provide the top tokens by id"
+                        )
                 report = check_turn(
                     prompt_ids,
                     sampled_ids,
                     logprobs,
+                    top_logprobs=top_logprobs,
                     finish_reason=choice.get("finish_reason"),
                     index=index,
                 )
+                if top_logprob_error is not None:
+                    report.add(
+                        FATAL,
+                        "invalid_top_logprob",
+                        f"turn {index}: {top_logprob_error}",
+                    )
                 session.findings.extend(str(f) for f in report.findings)
                 if not report.ok:
                     logger.warning(
@@ -1362,6 +1449,7 @@ def create_app(
                     # Still recorded, with logprobs dropped: the tokens are real context for later
                     # turns, and `sequence_for` masks a turn whose logprobs it cannot trust.
                     logprobs = None
+                    top_logprobs = None
 
             # A rewritten request is how an eval number becomes unreproducible, so say so — once per
             # session, since every turn of a given harness sends the same knobs.
@@ -1384,6 +1472,7 @@ def create_app(
                     prompt_ids=list(prompt_ids),
                     sampled_ids=list(sampled_ids),
                     sampled_logprobs=list(logprobs) if logprobs else None,
+                    sampled_top_logprobs=top_logprobs,
                     model=chat_request.get("model"),
                     finish_reason=choice.get("finish_reason"),
                     harness_session_id=extract_harness_session({}, chat_request),

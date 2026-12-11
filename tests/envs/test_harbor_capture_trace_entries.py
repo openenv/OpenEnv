@@ -78,6 +78,7 @@ def test_trace_entry_carries_exactly_the_documented_keys() -> None:
         "completion_token_ids",
         "completion_tokens",
         "per_token_logps",
+        "per_token_top_logps",
         "loss_mask",
         "reward",
         "metadata",
