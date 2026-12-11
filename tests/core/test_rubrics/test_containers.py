@@ -367,6 +367,87 @@ class TestRubricDict:
         with pytest.raises(NotImplementedError):
             rubric("action", "obs")
 
+    @pytest.mark.parametrize("key", ["items", "keys", "values", "reset"])
+    def test_method_name_keys_do_not_shadow_methods(self, key):
+        """Keys matching RubricDict/Rubric methods do not shadow them."""
+        child = EpisodeRubric()
+        rubric = RubricDict()
+        rubric[key] = child
+        child("action", "obs")
+
+        assert key in rubric
+        assert rubric[key] is child
+        assert list(rubric.keys()) == [key]
+        assert list(rubric.values()) == [child]
+        assert list(rubric.items()) == [(key, child)]
+        assert dict(rubric.named_children()) == {key: child}
+        assert rubric.get_rubric(key) is child
+
+        rubric.reset()
+        assert child.actions == []
+
+    @pytest.mark.parametrize("key", ["_rubric_dict", "_rubric_children"])
+    def test_internal_attribute_keys_do_not_clobber_storage(self, key):
+        """Keys matching internal attributes keep storage and child tracking intact."""
+        first = EpisodeRubric()
+        second = FixedRubric(0.8)
+        rubric = RubricDict()
+
+        rubric[key] = first
+        rubric["other"] = second
+        first("action", "obs")
+
+        assert len(rubric) == 2
+        assert rubric[key] is first
+        assert rubric["other"] is second
+        assert dict(rubric.items()) == {key: first, "other": second}
+        assert dict(rubric.named_children()) == {key: first, "other": second}
+        assert rubric.get_rubric(key) is first
+        assert rubric.get_rubric("other") is second
+
+        rubric.reset()
+        assert first.actions == []
+
+    def test_colliding_keys_in_init_update_and_nesting(self):
+        """Colliding keys work through __init__, update(), and nested traversal."""
+        r_items = FixedRubric(0.1)
+        r_dict = FixedRubric(0.2)
+        r_children = FixedRubric(0.3)
+
+        inner = RubricDict({"items": r_items})
+        inner.update({"_rubric_dict": r_dict, "_rubric_children": r_children})
+        outer = RubricDict({"reset": inner})
+
+        assert list(inner.keys()) == ["items", "_rubric_dict", "_rubric_children"]
+        assert outer.get_rubric("reset.items") is r_items
+        assert outer.get_rubric("reset._rubric_dict") is r_dict
+        assert outer.get_rubric("reset._rubric_children") is r_children
+        assert dict(outer.named_rubrics()) == {
+            "reset": inner,
+            "reset.items": r_items,
+            "reset._rubric_dict": r_dict,
+            "reset._rubric_children": r_children,
+        }
+
+    def test_overwrite_key_updates_child_registration(self):
+        """Overwriting a key updates lookup, iteration, and child introspection."""
+        first = EpisodeRubric()
+        second = EpisodeRubric()
+        rubric = RubricDict({"items": first})
+
+        rubric["items"] = second
+        first("a1", "o1")
+        second("a2", "o2")
+
+        assert rubric["items"] is second
+        assert list(rubric.items()) == [("items", second)]
+        assert list(rubric.children()) == [second]
+        assert dict(rubric.named_children()) == {"items": second}
+
+        rubric.reset()
+        assert second.actions == []
+        assert first.actions == ["a1"]
+
 
 class TestContainerComposition:
     """Test composing containers together."""
