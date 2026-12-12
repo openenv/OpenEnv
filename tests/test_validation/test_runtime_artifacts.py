@@ -713,6 +713,38 @@ def test_rewriting_bundle_removes_stale_optional_evidence(tmp_path):
     assert "replays.json" not in (tmp_path / "SHA256SUMS").read_text()
 
 
+@pytest.mark.parametrize("keep_isolation", [False, True])
+def test_rewriting_bundle_removes_stale_isolation_artifacts(tmp_path, keep_isolation):
+    original = replace(measured(), telemetry_json='{"schema_version": 1}')
+    isolation = IsolationEvidence(sequential=original, fresh=original)
+    write_runtime_bundle(tmp_path, report(), isolation=isolation)
+    sessions = ("isolation-sequential", "isolation-fresh")
+    telemetry_names = {f"{session}-telemetry.json" for session in sessions}
+    session_names = {
+        f"{session}-{kind}.json"
+        for session in sessions
+        for kind in ("trace", "evidence")
+    }
+    assert all((tmp_path / name).is_file() for name in telemetry_names | session_names)
+    note = tmp_path / "user-note.txt"
+    note.write_text("keep this")
+
+    subsequent = IsolationEvidence(sequential=measured(), fresh=measured())
+    write_runtime_bundle(
+        tmp_path, report(), isolation=subsequent if keep_isolation else None
+    )
+
+    current = {path.name for path in tmp_path.iterdir()}
+    assert telemetry_names.isdisjoint(current)
+    assert session_names & current == (session_names if keep_isolation else set())
+    names_in_checksums = {
+        line.split("  ", 1)[1]
+        for line in (tmp_path / "SHA256SUMS").read_text().splitlines()
+    }
+    assert names_in_checksums == current - {"SHA256SUMS", note.name}
+    assert note.read_text() == "keep this"
+
+
 def test_discovery_artifact_retains_true_counts_bounded_previews_and_digest(tmp_path):
     tools = {"tools": []}
     tasks = {
