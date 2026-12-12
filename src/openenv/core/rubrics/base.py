@@ -49,10 +49,16 @@ class Rubric(ABC):
         object.__setattr__(self, "_evaluation_count", 0)
 
     def __setattr__(self, name: str, value: Any) -> None:
-        # Auto-register child rubrics when assigned as attributes
+        object.__setattr__(self, name, value)
         if isinstance(value, Rubric):
             self._rubric_children[name] = value
-        object.__setattr__(self, name, value)
+        elif "_rubric_children" in self.__dict__:
+            self._rubric_children.pop(name, None)
+
+    def __delattr__(self, name: str) -> None:
+        object.__delattr__(self, name)
+        if "_rubric_children" in self.__dict__:
+            self._rubric_children.pop(name, None)
 
     def __call__(self, action: Any, observation: Any):
         """Evaluate the rubric with hooks.

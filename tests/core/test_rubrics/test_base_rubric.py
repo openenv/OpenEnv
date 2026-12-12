@@ -76,6 +76,27 @@ class TestChildRegistration:
         assert named["child1"].score == 0.5
         assert named["child2"].score == 0.7
 
+    @pytest.mark.parametrize("remove", [False, True], ids=["replace", "delete"])
+    def test_child_deregistered(self, remove):
+        rubric = CompositeRubric()
+
+        if remove:
+            del rubric.child1
+        else:
+            rubric.child1 = None
+
+        assert dict(rubric.named_children()) == {"child2": rubric.child2}
+        with pytest.raises(KeyError, match="child1"):
+            rubric.get_rubric("child1")
+
+    def test_child_replacement_updates_registration(self):
+        rubric = CompositeRubric()
+        replacement = SimpleRubric(0.9)
+
+        rubric.child1 = replacement
+
+        assert rubric.get_rubric("child1") is replacement
+
     def test_rubrics_recursive(self):
         """rubrics() returns all descendants."""
 
