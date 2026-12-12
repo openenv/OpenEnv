@@ -14,12 +14,14 @@ from __future__ import annotations
 import base64
 import json
 import pathlib
+import threading
 
 import pytest
 
 pytest.importorskip("datasets", reason="datasets is not installed")
 
 from envs.dimbench_rfq_env.models import DimBenchRfqAction, DimBenchRfqState
+from envs.dimbench_rfq_env.server import data as data_module
 from envs.dimbench_rfq_env.server.data import load_table
 from envs.dimbench_rfq_env.server.dimbench_rfq_environment import DimBenchRfqEnvironment
 from envs.dimbench_rfq_env.server.scoring import parse_answer, score
@@ -83,6 +85,19 @@ class TestScoring:
         gold = {"type": "prismatic", "length": 120, "width": 80, "height": 20}
         swapped = dict(gold, length=80, width=120)
         assert score(wrap(json.dumps(swapped)), gold, "envelope") == 1.0
+
+    def test_records_count_non_object_entries_as_extra(self):
+        hole = {"kind": "plain", "count": 2, "dia": 6.6, "depth": "THRU"}
+        assert score(wrap(json.dumps([hole])), [hole], "records") == 1.0
+        assert score(wrap(json.dumps([hole, "junk"])), [hole], "records") == 0.5
+
+    def test_records_with_empty_key_and_junk_reply_scores_zero(self):
+        assert score(wrap(json.dumps(["junk", 3])), [], "records") == 0.0
+        assert score(wrap("[]"), [], "records") == 1.0
+
+    def test_generated_envelope_items_keep_the_fields_scorer(self):
+        envelopes = [item for item in ITEMS if item["kind"] == "extract_envelope"]
+        assert all(item["scorer"] == "fields" for item in envelopes)
 
     def test_spelling_variants_are_equal(self):
         gold = ["4X Ø6.6 THRU"]
@@ -162,6 +177,33 @@ class TestEnvironment:
         assert load_table(str(FIXTURES), "rfq2", "test") is load_table(
             str(FIXTURES), "rfq2", "test"
         )
+
+    def test_slow_load_does_not_block_a_loaded_split(self, tmp_path, monkeypatch):
+        loaded = load_table(str(FIXTURES), "rfq2", "test")
+        started, release = threading.Event(), threading.Event()
+
+        class SlowTable:
+            def __init__(self, directory, split):
+                started.set()
+                release.wait(timeout=10)
+
+        monkeypatch.setattr(data_module, "LocalTable", SlowTable)
+        worker = threading.Thread(
+            target=load_table, args=(str(tmp_path), "rfq2", "hard")
+        )
+        worker.start()
+        try:
+            assert started.wait(timeout=10)
+            result = []
+            reader = threading.Thread(
+                target=lambda: result.append(load_table(str(FIXTURES), "rfq2", "test"))
+            )
+            reader.start()
+            reader.join(timeout=2)
+            assert result == [loaded], "a cached split waited for another split's load"
+        finally:
+            release.set()
+            worker.join(timeout=10)
 
     def test_web_view_shows_the_drawing(self):
         env = make_env()

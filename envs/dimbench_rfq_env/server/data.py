@@ -130,7 +130,8 @@ class LocalTable:
 
 
 _TABLES: dict[tuple[str, str, str], ItemTable] = {}
-_LOCK = threading.Lock()
+_LOCK = threading.Lock()  # guards the two dicts below, held only briefly
+_KEY_LOCKS: dict[tuple[str, str, str], threading.Lock] = {}
 
 
 def load_table(source: str, config: str, split: str) -> ItemTable:
@@ -151,12 +152,25 @@ def load_table(source: str, config: str, split: str) -> ItemTable:
         raise ValueError(f"unknown split {split!r}, expected one of {SPLITS}")
     key = (source, config, split)
     with _LOCK:
-        if key not in _TABLES:
-            if os.path.isdir(source):
-                _TABLES[key] = LocalTable(source, split)
-            else:
-                _TABLES[key] = HubTable(source, config, split)
-        return _TABLES[key]
+        table = _TABLES.get(key)
+        if table is not None:
+            return table
+        key_lock = _KEY_LOCKS.setdefault(key, threading.Lock())
+    # Load outside the global lock, so a slow download of one split does not hold
+    # up sessions that want a split already loaded; one lock per split still makes
+    # concurrent first requests for the same split load it once.
+    with key_lock:
+        with _LOCK:
+            table = _TABLES.get(key)
+        if table is None:
+            table = (
+                LocalTable(source, split)
+                if os.path.isdir(source)
+                else HubTable(source, config, split)
+            )
+            with _LOCK:
+                _TABLES[key] = table
+        return table
 
 
 def describe(table: ItemTable) -> dict[str, Any]:
