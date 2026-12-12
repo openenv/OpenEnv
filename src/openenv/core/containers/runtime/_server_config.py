@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 
 import yaml
 
@@ -82,7 +83,7 @@ def parse_dockerfile_cmd(dockerfile_content: str) -> str | None:
         try:
             parts = json.loads(last_cmd)
             if isinstance(parts, list) and all(isinstance(p, str) for p in parts):
-                return " ".join(parts)
+                return shlex.join(parts)
         except (json.JSONDecodeError, TypeError):
             # Invalid exec-form JSON falls back to the raw CMD below.
             pass
