@@ -36,6 +36,7 @@ class Rubric(ABC):
     """
 
     _rubric_children: Dict[str, "Rubric"]
+    _container_child_names: set[str]
     _forward_hooks: List[Callable]
     _forward_pre_hooks: List[Callable]
     last_score: Optional[float]
@@ -43,12 +44,15 @@ class Rubric(ABC):
     def __init__(self):
         # Use object.__setattr__ to avoid triggering __setattr__ during init
         object.__setattr__(self, "_rubric_children", {})
+        object.__setattr__(self, "_container_child_names", set())
         object.__setattr__(self, "_forward_hooks", [])
         object.__setattr__(self, "_forward_pre_hooks", [])
         object.__setattr__(self, "last_score", None)
         object.__setattr__(self, "_evaluation_count", 0)
 
     def __setattr__(self, name: str, value: Any) -> None:
+        if name in self.__dict__.get("_container_child_names", ()):
+            raise AttributeError(f"Container-managed child {name!r} is read-only")
         object.__setattr__(self, name, value)
         if isinstance(value, Rubric):
             self._rubric_children[name] = value
@@ -56,9 +60,17 @@ class Rubric(ABC):
             self._rubric_children.pop(name, None)
 
     def __delattr__(self, name: str) -> None:
+        if name in self.__dict__.get("_container_child_names", ()):
+            raise AttributeError(f"Container-managed child {name!r} is read-only")
         object.__delattr__(self, name)
         if "_rubric_children" in self.__dict__:
             self._rubric_children.pop(name, None)
+
+    def _register_container_child(self, name: str, rubric: "Rubric") -> None:
+        """Register a child whose mutation goes through its container."""
+        object.__setattr__(self, name, rubric)
+        self._rubric_children[name] = rubric
+        self._container_child_names.add(name)
 
     def __call__(self, action: Any, observation: Any):
         """Evaluate the rubric with hooks.
