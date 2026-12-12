@@ -103,9 +103,9 @@ def test_typed_download_matches_session_capture_and_keeps_audit_separate():
         model="test",
     )
     session.result = result
-    download = TrainingTrace.model_validate_json(
-        json.dumps(_training_trace(result.model_dump()))
-    )
+    wire_trace = _training_trace(result.model_dump())
+    assert all("per_token_top_logps" not in entry for entry in wire_trace["turns"])
+    download = TrainingTrace.model_validate_json(json.dumps(wire_trace))
     assert download == session.fetch_training_trace()
     assert [t.node_id for t in download.turns] == ["agent", "context"]
     assert [t.loss_mask for t in download.turns] == [[0, 0, 1, 0], [0, 0, 0, 0]]
