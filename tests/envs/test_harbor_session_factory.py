@@ -148,6 +148,19 @@ def test_factory_forwards_provider_to_each_rollout():
     assert env.calls[0]["provider"] == "anthropic"
 
 
+def test_factory_forwards_top_logprobs_to_each_rollout():
+    env = FakeEnv(result())
+    factory_with(env, top_logprobs=8).create(
+        [{"role": "user", "content": "first task"}]
+    ).wait_for_completion()
+    assert env.calls[0]["top_logprobs"] == 8
+
+
+def test_factory_rejects_an_invalid_top_logprobs_before_opening_a_client():
+    with pytest.raises(ValueError, match="top_logprobs"):
+        harness.HarborSessionFactory("http://unused.invalid", top_logprobs=-1)
+
+
 def test_factory_forwards_eval_sampling_with_eval_purpose():
     env = FakeEnv(result(rollout_type="eval", capture_level="text", turns=[]))
     factory_with(env, purpose="eval", eval_sampling={"temperature": 0.0}).create(
@@ -482,6 +495,115 @@ def test_each_session_gets_its_own_client():
     assert a._env is not b._env, "two sessions must not share one websocket"
     assert a._owns_env and b._owns_env, "and each must own (and therefore close) it"
     assert a._env is not f._env, "nor share the factory's metadata client"
+
+
+def test_a_new_session_goes_to_the_server_with_the_fewest_open():
+    """Rollouts on a slower server last longer. Handed out in turn, sessions piled up there until it
+    ran out of env slots while the other servers had room."""
+    f = harness.HarborSessionFactory(
+        "http://a:8000, http://b:8000", split="train-split"
+    )
+    f._env = FakeEnv(result())
+    prompt = [{"role": "user", "content": "first task"}]
+    s1, s2, s3 = f.create(prompt), f.create(prompt), f.create(prompt)
+    assert [s._env.base_url for s in (s1, s2, s3)] == [
+        "http://a:8000",
+        "http://b:8000",
+        "http://a:8000",
+    ], "with equal counts, servers are taken in turn"
+    s2.close()
+    s2.close()
+    s4, s5 = f.create(prompt), f.create(prompt)
+    assert [s4._env.base_url, s5._env.base_url] == ["http://b:8000", "http://b:8000"]
+    s6 = f.create(prompt)
+    assert s6._env.base_url == "http://a:8000"
+    for session in (s1, s3, s4, s5, s6):
+        session.close()
+
+
+def test_direct_client_close_releases_load_and_live_factory_pickles(monkeypatch):
+    import pickle
+
+    f = harness.HarborSessionFactory("http://a,http://b")
+    first = f.new_client()
+    second = f.new_client()
+    assert [first.base_url, second.base_url] == ["http://a", "http://b"]
+
+    def fail_close():
+        raise RuntimeError("transport close failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(second._http, "close", fail_close)
+        with pytest.raises(RuntimeError, match="transport close failed"):
+            second.close()
+    second.close()
+
+    revived = pickle.loads(pickle.dumps(f))
+    replacement = f.new_client()
+    fresh = revived.new_client()
+    assert replacement.base_url == "http://b"
+    assert fresh.base_url == "http://a"
+    first.close()
+    replacement.sync().close()
+    fresh.close()
+    assert f._open == [0, 0]
+
+
+@pytest.mark.asyncio
+async def test_synchronous_session_close_finishes_on_an_async_caller():
+    f = harness.HarborSessionFactory("http://a,http://b", split="train-split")
+    f._env = FakeEnv(result())
+    session = f.create("first task")
+    client = session._env
+    session.close()
+    assert client._http.is_closed
+    assert f._open == [0, 0]
+
+
+@pytest.mark.asyncio
+async def test_async_client_close_releases_load(monkeypatch):
+    async def connect_without_network():
+        pass
+
+    f = harness.HarborSessionFactory("http://a,http://b")
+    first = f.new_client()
+    monkeypatch.setattr(first, "_connect_async", connect_without_network)
+    async with first:
+        assert f._open == [1, 0]
+    assert first._http.is_closed
+    assert f._open == [0, 0]
+
+
+@pytest.mark.parametrize("urls", ["", "http://a,", "http://a, ,http://b"])
+def test_factory_rejects_empty_server_urls(urls):
+    with pytest.raises(ValueError, match="empty server URL"):
+        harness.HarborSessionFactory(urls)
+
+
+def test_overlapping_session_closes_close_a_custom_transport_once():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    started = Event()
+    finish = Event()
+    calls = []
+
+    class Blocking(FakeEnv):
+        def close(self):
+            calls.append(1)
+            started.set()
+            assert finish.wait(5)
+
+    session = factory_with(Blocking()).create("first task")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first_close = pool.submit(session.close)
+        try:
+            assert started.wait(5)
+            session.close()
+        finally:
+            finish.set()
+        first_close.result()
+    assert calls == [1]
 
 
 def test_a_session_closes_the_client_it_owns():
