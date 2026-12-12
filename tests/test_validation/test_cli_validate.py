@@ -88,6 +88,20 @@ def test_failing_manifest_exits_one():
     assert "static.manifest" in result.stdout
 
 
+def test_non_utf8_manifest_fails_validation_with_a_report(tmp_path):
+    (tmp_path / "openenv.yaml").write_bytes(b"name: caf\xe9\n")
+
+    result = _validate(str(tmp_path), "--level", "static", "--skip-build", "--json")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    report = ValidationReport.model_validate_json(result.stdout)
+    manifest_check = next(
+        check for check in report.results if check.check_id == "static.manifest"
+    )
+    assert manifest_check.status.value == "fail"
+    assert "UTF-8" in " ".join(manifest_check.evidence)
+
+
 def test_ambiguous_package_exits_two():
     result = _validate(
         str(FIXTURES / "ambiguous_package"), "--level", "static", "--skip-build"
