@@ -221,6 +221,8 @@ The environment normalizes many dataset formats automatically:
 | `problem_type` | `str` | Problem type |
 | `metadata` | `dict` | Contains `verifier_metrics`, `base_reward`, `shaped_reward` |
 
+Once a submission ends the episode (`done=True`), further `submit_proof` calls are not graded: they return that final submission again until the next `reset()`.
+
 ## MCP Tools
 
 | Tool | Description | Parameters |
