@@ -5,14 +5,14 @@ shape a vLLM server understands.
 
 | dialect | spoken by |
 |---|---|
-| `openai_chat` | opencode, qwen-coder, goose, swe-agent, mini-swe-agent, terminus-2, vibe, mimo, kimi-cli, hermes, openclaw, openhands-sdk, pi |
-| `openai_responses` | codex, trae-agent |
+| `openai_chat` | opencode, qwen-coder, goose, swe-agent, mini-swe-agent, terminus-2, vibe, mimo, kimi-cli, openclaw, openhands-sdk, pi |
+| `openai_responses` | codex, trae-agent, hermes |
 | `anthropic` | claude-code |
 | `google` | gemini-cli, antigravity-sdk |
 
-Without this layer the intercept only works for chat-completions agents, which is 13 of the 16
-validated harnesses — but the three it loses (claude-code, codex, gemini-cli) are the ones whose
-capture is hardest to get right, so they are also the ones most worth having covered.
+Without this layer the intercept only works for chat-completions agents, which is 11 of the 15
+validated harnesses — but the four it loses (claude-code, codex, trae-agent, gemini-cli) are the ones
+whose capture is hardest to get right, so they are also the ones most worth having covered.
 
 ## Provenance
 
