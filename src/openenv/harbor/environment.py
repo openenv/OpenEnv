@@ -141,6 +141,7 @@ class HarborEnvironment(MCPEnvironment):
             provider: str = "openai",
             purpose: str = "auto",
             eval_sampling: dict[str, Any] | None = None,
+            top_logprobs: int = 0,
         ) -> str:
             """Run one Harbor rollout and return a JSON `HarborRolloutResult`.
 
@@ -151,6 +152,8 @@ class HarborEnvironment(MCPEnvironment):
             captured model calls, including auxiliary calls, and sets a native step limit where
             supported. Zero leaves calls uncapped. `sampling={"temperature": ...}` pins an explicit
             full-vocabulary training policy; use the same temperature as the trainer.
+            `top_logprobs` records that many of the sampler's most likely tokens, with their
+            logprobs, at each sampled position.
 
             Naming `llm_url` probes that engine (once per engine, then cached) and decides this
             rollout's tier from what it can actually return: token ids and processed logprobs mean
@@ -176,6 +179,7 @@ class HarborEnvironment(MCPEnvironment):
                 provider,
                 purpose,
                 eval_sampling,
+                top_logprobs,
             )
 
         @mcp.tool
@@ -289,6 +293,7 @@ class HarborEnvironment(MCPEnvironment):
         provider: str = "openai",
         purpose: str = "auto",
         eval_sampling: dict[str, Any] | None = None,
+        top_logprobs: int = 0,
     ) -> str:
         from .models import HarborRolloutResult
         from .rollout import run_rollout as _run
@@ -402,6 +407,7 @@ class HarborEnvironment(MCPEnvironment):
                 agent_timeout_sec=agent_timeout_sec or None,
                 agent_step_limit=agent_step_limit or None,
                 sampling=sampling,
+                top_logprobs=top_logprobs,
             )
 
         _size_default_executor()
