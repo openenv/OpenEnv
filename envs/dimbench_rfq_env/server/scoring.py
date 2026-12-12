@@ -11,15 +11,19 @@ names one of four scorers:
   extra records score zero (hole table).
 - `multiset`: F1 between printed strings, counting repeats (dimension and callout
   lists, where copying the text exactly is the task).
-- `envelope`: `fields`, with length and width accepted in either order, because
-  a drawing does not say which side is the length.
+- `envelope`: `fields`, with length and width accepted in either order. The
+  reference repository uses it for its hand-labelled real drawings. The dataset's
+  generated drawings use `fields` for `extract_envelope`, because their answer
+  key fixes the length as the part's horizontal extent as drawn; the env keeps the
+  scorer each item names, so rewards stay equal to the published scores.
 
 Numbers match within 0.0051. Strings compare after case folding, removing
 whitespace and unifying common spellings (`⌀`/`Ø`, `THROUGH`/`THRU`, `×`/`X`).
 
 This is the reference scorer from https://github.com/Deepesh1024/DimBench-RL
 (`scoring.py`), unchanged in behaviour, so rewards here equal the scores reported
-for the dataset's baselines.
+for the dataset's baselines. (Both copies count non-object entries in a hole list
+as extra records; no published reply contains one, so no published score moved.)
 """
 
 from __future__ import annotations
@@ -164,11 +168,16 @@ def score_fields(pred: Any, gold: Any) -> float:
 
 
 def score_records(pred: Any, gold: Any) -> float:
-    """Records matched one to one, greedily by field score; missing and extra records score 0."""
+    """Records matched one to one, greedily by field score; missing and extra records score 0.
+
+    Entries that are not objects can never match, but they still count as extra
+    records, so they lower the score instead of being ignored.
+    """
     if not isinstance(pred, list):
         return 0.0
     if not gold and not pred:
         return 1.0
+    predicted = len(pred)
     pred = [record for record in pred if isinstance(record, dict)]
     pairs = sorted(
         (
@@ -184,7 +193,7 @@ def score_records(pred: Any, gold: Any) -> float:
             used_gold.add(i)
             used_pred.add(j)
             total += value
-    return total / max(len(gold), len(pred))
+    return total / max(len(gold), predicted)
 
 
 def score_multiset(pred: Any, gold: Any) -> float:
