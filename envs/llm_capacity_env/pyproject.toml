@@ -10,11 +10,11 @@ license-files = ["THIRD_PARTY_NOTICES.md", "server/data/LICENSE-BurstGPT.txt"]
 description = "Causal LLM serving-capacity reservation with BurstGPT trace replay"
 requires-python = ">=3.11"
 license = "BSD-3-Clause AND CC-BY-4.0"
-authors = [{name = "Huaiming Li", email = "lihuaiming01@baidu.com"}]
+authors = [{name = "Huaiming Li (Famou Agent Team, Baidu AI Cloud)", email = "lihuaiming01@baidu.com"}]
 dependencies = ["openenv>=0.11.0"]
 
 [project.optional-dependencies]
-dev = ["pytest==8.4.2", "ruff==0.14.13"]
+dev = ["pytest==9.0.3", "ruff==0.14.13"]
 
 [project.scripts]
 server = "llm_capacity_env.server.app:main"

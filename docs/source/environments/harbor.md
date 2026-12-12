@@ -15,7 +15,7 @@ The usual cost of supporting several is one integration per agent. Here it is on
 
 | | |
 |---|---|
-| **16 harnesses** | validated end to end, across 4 wire dialects |
+| **15 harnesses** | validated end to end, across 4 wire dialects |
 | **23 sandbox backends** | from Harbor, 4 with credential checks wired in |
 | **any Harbor dataset** | HF repo, local directory, or Harbor registry name |
 
@@ -36,7 +36,12 @@ Against vLLM or SGLang you also get the training contract, per model call:
 turn.prompt_token_ids       # the engine's own tokenisation of everything before this turn
 turn.completion_token_ids   # what it sampled
 turn.per_token_logps        # the behaviour-policy logprob of each sampled token
+turn.per_token_top_logps    # with top_logprobs=k: the sampler's top tokens per position, by id
 ```
+
+`per_token_top_logps` is filled only when a rollout asks for it with `top_logprobs=k`, on
+`run_rollout` or `HarborSessionFactory`. Score centering needs it. vLLM caps `k` with
+`--max-logprobs`.
 
 Which of the two you got is on the result as `rollout_type` (`"train"` or `"eval"`) and
 `capture_level`, decided by probing the endpoint before the server starts. Against a hosted provider
@@ -147,6 +152,11 @@ long conversation into several short ones.
 Responses, Anthropic Messages and Google `generateContent` are all translated to a single upstream
 shape and replayed in the dialect the agent expects, streaming included. That is what makes codex,
 claude-code and gemini-cli work rather than only the chat-completions agents.
+
+A Responses request's `reasoning` object turns the engine's thinking mode on (`enable_thinking`),
+unless it says `effort: "none"` or `enabled: false`. Some agents send one whatever they are configured
+with; set `OPENENV_CAPTURE_RESPONSES_THINKING=off` (or `on`) where the proxy runs to decide for every
+Responses request instead.
 
 **The API key is the session id.** One proxy serves many concurrent rollouts with no port each, and
 a caller without a registered session is rejected, so the proxy is safe to expose to a sandbox.
@@ -378,7 +388,7 @@ What the UI guarantees whatever the settings:
 
 ## CLI reference
 
-Four commands. Every flag below is the complete set, with its type and default.
+Five commands. Every flag below is the complete set, with its type and default.
 `openenv harbor <command> --help` prints the same thing.
 
 Exit codes:
@@ -526,6 +536,75 @@ openenv harbor push --llm-url $LLM --dataset org/train,org/eval \
 at `<space-url>/capture`, and a private Space requires an auth header the sandboxed agent does not
 send. Use it only to park a deployment.
 
+### `openenv harbor build-images`
+
+Turn Harbor task directories into tasks whose `task.toml` pins a public, digest-pinned
+`linux/amd64` image (`[environment].docker_image = "<repo>@sha256:<digest>"`), as required by
+prebuilt-image sandboxes such as HF Sandbox. It pushes to any OCI registry (the Hugging Face
+container registry `cr.hf.co`, GHCR, Docker Hub, a local `registry:2`) and does not need the
+`harbor` extra.
+
+`PATH` is a single task directory (with `task.toml`) or a dataset directory of tasks. Each task's
+`environment/` is audited first (symlinks, `COPY`/`ADD` of `tests/` or `solution/`, files that
+duplicate verifier or solution bytes, embedded tokens or private keys), then tasks with the same
+build context are deduplicated and routed:
+
+| `environment/Dockerfile` | what runs |
+|---|---|
+| none, existing `docker_image` | the image is verified and digest-pinned |
+| only `FROM`, `COPY`, `WORKDIR`, `ENV`, `LABEL`, `ARG`, `EXPOSE` | pure-Python OCI layer append, no Docker daemon |
+| has `RUN` or multiple stages | `--builder kaniko` (Kaniko on HF Jobs) or `--builder docker` (local `docker buildx`) |
+
+| flag | type | default | meaning |
+|---|---|---|---|
+| `--registry` | str | `""` | Target OCI repository, e.g. `cr.hf.co/org/tasks` or `ghcr.io/org/tasks`. On `cr.hf.co`, creates the container repository if missing. Required unless nothing needs pushing |
+| `--builder` | str | `auto` | `auto`, `kaniko`, `docker` or `oci-append`. `auto` picks Kaniko when `--namespace` is set or Docker is missing |
+| `--plan` | flag | off | Audit, classify and deduplicate only; build and push nothing |
+| `--verify-only` | flag | off | Check that every `task.toml` points to a pullable `linux/amd64` image |
+| `--require-digest-pin` | flag | off | With `--verify-only`, fail on mutable tags |
+| `--output-dir` / `--in-place` | path / flag | none | Write pinned copies of the tasks to a new directory, or rewrite each `task.toml`. Mutually exclusive; without either, only receipts are written |
+| `--receipts` | path | none | JSON manifest of resolved digests, also used to resume |
+| `--per-task-receipts-dir` | path | none | One `<task_id>.json` receipt per task, written as each finishes |
+| `--task` | str | all | Only this task id. Repeatable |
+| `--extra-dockerfile` | path | none | Fragment appended to every task's Dockerfile |
+| `--tag-prefix` | str | `""` | Prefix for pushed tags |
+| `--concurrency` | int | `4` | Parallel builds, appends and registry checks |
+| `--namespace`, `--flavor`, `--timeout`, `--kaniko-image`, `--bucket`, `--cache-repo` | str | see `--help` | Kaniko on HF Jobs: namespace, hardware flavor, job timeout, Kaniko image, private bucket holding the temporary build context, optional layer-cache repository |
+| `--no-oci-append` | flag | off | Send `COPY`-only Dockerfiles through `--builder` too |
+| `--rebuild-pinned` | flag | off | Rebuild tasks that already pin a digest |
+| `--strip-dockerfile` | flag | off | Remove `environment/Dockerfile` from shared-image tasks |
+| `--assume-static-context` | flag | off | Hash only the files the Dockerfile copies. Use when base images have no `ONBUILD` triggers |
+| `--private/--public` | flag | none | Visibility when creating a `cr.hf.co` container repository. Unset, the namespace's default visibility applies |
+| `--verify-public/--no-verify-public` | flag | on | Verify the pushed image pulls anonymously |
+| `--no-push` | flag | off | Build without pushing |
+| `--registry-user`, `--registry-password` | str | `""` | Push credentials. `cr.hf.co` uses `HF_TOKEN` / `hf auth login` automatically; otherwise prefer `GHCR_TOKEN`, `DOCKER_PASSWORD`, `REGISTRY_USERNAME`/`REGISTRY_PASSWORD`, or `~/.docker/config.json`. Explicit and `REGISTRY_*` credentials are only sent to the `--registry` host |
+| `--json` | flag | off | Machine-readable output |
+
+Kaniko builds authenticate to the Hub with your usual `HF_TOKEN` / `hf auth login`. The push
+credential is passed to the job as an HF Jobs secret and written to `/kaniko/.docker/config.json`
+inside it. Kaniko is not a sandbox: `RUN` steps can read that file, so only build Dockerfiles you
+trust, and use a push token scoped to the target repository.
+
+On `cr.hf.co` the push credential is your Hugging Face token, unless you pass
+`--registry-password`. The layer append and the verification send it only to the Hub: to the
+registry's token endpoint, and to the API call that creates the repository. `--builder kaniko`
+also puts it in the job secret described above, where `RUN` steps can read it. `--builder docker`
+also writes it to a temporary Docker config that only your user can read, and removes it after
+the build.
+
+`cr.hf.co` deletes an image a few hours after its last tag is gone
+([garbage collection](https://huggingface.co/docs/hub/containers#garbage-collection)), and a
+rebuild moves the task tags. To keep earlier `@sha256:` pins pullable, every image pushed to
+`cr.hf.co` also gets a tag named after its digest, `sha256-<hex>`. Those images count toward the
+namespace's storage. To drop one, remove its tags with `hf containers remove`.
+
+```bash
+openenv harbor build-images tasks/ --plan --registry cr.hf.co/org/tasks
+openenv harbor build-images tasks/ --registry cr.hf.co/org/tasks --builder kaniko \
+  --namespace org --public --output-dir tasks-pinned/ --receipts receipts.json
+openenv harbor build-images tasks-pinned/ --verify-only --require-digest-pin
+```
+
 ### Migration notes for the new UI
 
 - `serve` binds `0.0.0.0` by default and therefore uses the network-safe UI defaults. Visitor
@@ -540,7 +619,7 @@ send. Use it only to park a deployment.
 
 ## Supported harnesses
 
-16 of the 30 known agents are validated end to end. "Validated" means a real rollout produced token
+15 of the 32 known agents are validated end to end. "Validated" means a real rollout produced token
 ids and logprobs, and where the agent emits a trajectory, its own record agreed with the capture.
 
 | harness | dialect | runs |
@@ -552,7 +631,6 @@ ids and logprobs, and where the agent emits a trajectory, its own record agreed 
 | `mini-swe-agent` | chat-completions | in sandbox |
 | `openhands-sdk` | chat-completions | in sandbox |
 | `openclaw` | chat-completions | in sandbox |
-| `hermes` | chat-completions | in sandbox |
 | `kimi-cli` | chat-completions | in sandbox |
 | `pi` | chat-completions | in sandbox |
 | `vibe` | chat-completions | in sandbox |
@@ -567,7 +645,7 @@ Supporting four dialects rather than chat-completions alone is what makes the la
 `terminus-2` and host-side agents of your own run in the server process rather than inside the
 sandbox, so they are handed the proxy's localhost URL and need no public one.
 
-The other 14 known agents have a seam but are untested; run `openenv harbor info --verbose` to list
+The other 17 known agents have a seam but are untested; run `openenv harbor info --verbose` to list
 them.
 
 ### Your own agent
@@ -636,6 +714,15 @@ report available and fail at rollout time.
 Set `OPENENV_HARBOR_MAX_SANDBOX_STARTS` to cap how many sandboxes may be starting at once when a
 backend throttles creation. It does not limit how many rollouts run (`MAX_CONCURRENT_ENVS` does).
 On SIGINT or SIGTERM the process stops the sandboxes it started before exiting.
+
+For blocking sandbox SDK calls, the MCP server allows four worker threads per admitted rollout
+(`4 × MAX_CONCURRENT_ENVS`). Set `OPENENV_SANDBOX_THREADS` to override that count. Python's
+default executor size is the minimum in either case.
+
+A `run_rollout` call is limited to 1800 seconds, counted over sandbox setup, the agent and the
+verifier. Set `OPENENV_HARBOR_ROLLOUT_TIMEOUT_S`, for the server and the client alike, when agent
+timeouts approach that (an hour on Terminal-Bench 2.1, three on DeepSWE); otherwise those rollouts
+end with a timeout and no result.
 
 ### Rewards
 
