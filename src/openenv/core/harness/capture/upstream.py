@@ -20,7 +20,9 @@ Two request params do all the work, and both are easy to get subtly wrong:
                             tokenising locally.
     top_logprobs=0          must be SET, not omitted. vLLM only populates `logprobs.content[]` when
                             `top_logprobs` is not None, even with `logprobs=True`. Zero returns just
-                            the sampled token's logprob, which is all training needs.
+                            the sampled token's logprob, which is all an importance ratio needs. A
+                            session may ask for more (`Session.top_logprobs`): score centering needs
+                            the sampler's most likely tokens at every position, keyed by token id.
 
 Neither is standard, so neither can be sent unconditionally. `capture_level` says how much this
 particular endpoint tolerates, and it is discovered by probing rather than configured (see
@@ -388,6 +390,52 @@ def _pairing_mismatch(
         if declared != str(token_id):
             return position, token_id, declared
     return None
+
+
+def top_logprobs_by_id(entries: list[Any]) -> list[dict[int, float]] | None:
+    """Each sampled position's top logprobs keyed by token id, or `None` if any position is unusable.
+
+    vLLM spells a token `token_id:{id}` when the request sets `return_tokens_as_token_ids`. An engine
+    that ignores the parameter returns token text, which cannot be mapped back to an id without the
+    tokenizer this design does not load. A position with no top logprobs is unusable too.
+
+    Args:
+        entries (`list`):
+            `choices[0].logprobs.content`, one entry per sampled token.
+
+    Returns:
+        `list[dict[int, float]]` or `None`: One dict per sampled token.
+    """
+    by_id: list[dict[int, float]] = []
+    for entry in entries:
+        candidates = entry.get("top_logprobs")
+        if candidates is None or candidates == []:
+            return None
+        if not isinstance(candidates, list):
+            raise ValueError("top_logprobs must be a list")
+        top: dict[int, float] = {}
+        for candidate in candidates:
+            if not isinstance(candidate, dict) or not isinstance(
+                candidate.get("token"), str
+            ):
+                raise ValueError("a top-logprob candidate must have a token string")
+            token = candidate["token"]
+            if not token.startswith("token_id:"):
+                return None
+            raw_id = token.removeprefix("token_id:")
+            if not raw_id.isascii() or not raw_id.isdecimal():
+                raise ValueError(
+                    "a top-logprob token id must be a non-negative integer"
+                )
+            token_id = int(raw_id)
+            logprob = candidate.get("logprob")
+            if type(logprob) not in (int, float):
+                raise ValueError("a top-logprob candidate must have a numeric logprob")
+            if token_id in top and top[token_id] != logprob:
+                raise ValueError("conflicting top logprobs for the same token id")
+            top[token_id] = logprob
+        by_id.append(top)
+    return by_id
 
 
 def _retry_after_seconds(response: httpx.Response) -> float | None:
