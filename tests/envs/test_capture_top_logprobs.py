@@ -25,7 +25,13 @@ MODEL = "test-model"
 SAMPLED = [11, 12]
 
 
-def _app(*, by_id: bool = True, top_logprob: float | None = None, last_candidates=None):
+def _app(
+    *,
+    by_id: bool = True,
+    top_logprob: float | None = None,
+    last_candidates=None,
+    logprob_payload=None,
+):
     """The capture app in front of a mocked vLLM chat route, and the bodies sent to it.
 
     The engine names tokens `token_id:<id>` when the request sets `return_tokens_as_token_ids` and
@@ -71,7 +77,9 @@ def _app(*, by_id: bool = True, top_logprob: float | None = None, last_candidate
                         "index": 0,
                         "message": {"role": "assistant", "content": "done"},
                         "token_ids": SAMPLED,
-                        "logprobs": {"content": content},
+                        "logprobs": logprob_payload
+                        if logprob_payload is not None
+                        else {"content": content},
                         "finish_reason": "stop",
                     }
                 ],
@@ -220,6 +228,28 @@ def test_malformed_top_logprobs_preserve_context_tokens(malformed):
     node = session.graph.nodes()[0]
     assert node.prompt_ids == [1, 2, 3] and node.sampled_ids == SAMPLED
     assert node.sampled_logprobs is None and node.sampled_top_logprobs is None
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        {"content": [{"logprob": -0.5}, None]},
+        {"content": ["bad", {"logprob": -0.5}]},
+        {"content": 42},
+        [{"logprob": -0.5}],
+    ],
+)
+def test_malformed_sampled_logprobs_preserve_masked_context(malformed):
+    app, _ = _app(logprob_payload=malformed)
+    session = _run(app, {"top_logprobs": 2})
+
+    assert session.graph.stats()["n_turns"] == 1
+    assert any("[FATAL] no_logprobs" in f for f in session.findings)
+    node = session.graph.nodes()[0]
+    assert node.sampled_logprobs is None and node.sampled_top_logprobs is None
+    sequence = session.graph.sequence_for(node.node_id)
+    assert sequence.input_ids == [1, 2, 3, *SAMPLED]
+    assert sequence.loss_mask == [0] * len(sequence.input_ids)
 
 
 @pytest.mark.parametrize(
