@@ -38,6 +38,7 @@ Per-harness findings live in README.md (per-harness findings). Add to it as each
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -100,11 +101,43 @@ def agent_facing_model(served_model: str) -> str:
     return leaf
 
 
+def _deepseek_harness(base_url: str, session: str, model: str) -> dict[str, Any]:
+    """DeepSeek Harness's route, plus the effort and limits when the server's environment sets them.
+
+    Read here rather than in deepseek_harness.py, which imports Harbor: resolving a seam must not
+    need it. Unset, `InterceptDeepSeekHarness` uses its own defaults.
+    """
+    config: dict[str, Any] = {"base_url": base_url, "api_key": session, "model": model}
+    if os.environ.get("OPENENV_DSH_EFFORT"):
+        config["effort"] = os.environ["OPENENV_DSH_EFFORT"]
+    for key, name in (
+        ("context_window", "OPENENV_DSH_CONTEXT_WINDOW"),
+        ("max_tokens", "OPENENV_DSH_MAX_TOKENS"),
+    ):
+        if os.environ.get(name):
+            config[key] = int(os.environ[name])
+    return {"intercept_config": config}
+
+
 def _pi(base_url: str, session: str, model: str) -> dict[str, Any]:
     """pi's provider config, carried to our `InterceptPi` subclass via AgentConfig.kwargs."""
     return {
         "intercept_config": {"base_url": base_url, "api_key": session, "model": model}
     }
+
+
+def _oh_my_pi(base_url: str, session: str, model: str) -> dict[str, Any]:
+    """Oh My Pi's route, plus the tool set and output limit when the server's environment sets them.
+
+    Read here rather than in oh_my_pi.py, which imports Harbor: resolving a seam must not need it.
+    Unset, `InterceptOhMyPi` uses its own defaults.
+    """
+    config: dict[str, Any] = {"base_url": base_url, "api_key": session, "model": model}
+    if os.environ.get("OPENENV_OMP_TOOLS"):
+        config["tools"] = os.environ["OPENENV_OMP_TOOLS"]
+    if os.environ.get("OPENENV_OMP_MAX_TOKENS"):
+        config["max_tokens"] = int(os.environ["OPENENV_OMP_MAX_TOKENS"])
+    return {"intercept_config": config}
 
 
 logger = logging.getLogger(__name__)
@@ -381,6 +414,17 @@ SEAMS: dict[str, Seam] = {
         notes="No base-URL seam in Harbor's wrapper; needs a models.json written into the sandbox. "
         "Defaults to the Responses API unless api=openai-completions is pinned.",
     ),
+    "oh-my-pi": Seam(
+        name="oh-my-pi",
+        status="untested",
+        dialect="openai_chat",
+        # A fork of pi on Bun, with no Harbor adapter: a `Pi` subclass (see oh_my_pi.py)
+        import_path="openenv.harbor.oh_my_pi:InterceptOhMyPi",
+        # Like pi, `provider/model`, the provider being the one in its models.yml
+        model_fmt="intercept/{model}",
+        kwargs=_oh_my_pi,
+        notes="Tools and output limit from OPENENV_OMP_TOOLS and OPENENV_OMP_MAX_TOKENS.",
+    ),
     "claude-code": Seam(
         name="claude-code",
         status="validated",
@@ -543,12 +587,19 @@ SEAMS: dict[str, Seam] = {
     # These follow the same two shapes seen everywhere: a key + base URL pair, delivered through
     # `_get_env` (so agent_env works) or `os.environ` (so the process env is forced). Where the
     # wrapper reads os.environ directly, both channels are set and the grader warning fires.
-    # hermes: REMOVED, not merely untested. Measured across 5 DataAgent tasks it failed 5/5 before the
-    # agent started — `exit 127` from
-    # `curl -fsSL .../NousResearch/hermes-agent/main/scripts/install.sh | bash` — so every attempt cost
-    # a sandbox and several minutes to learn nothing. The capture layer reported it correctly ("the
-    # intercept saw no model calls: the agent never reached it"), which is how it was found. The
-    # `InterceptHermes` subclass is gone with it; re-adding both needs the install to work first.
+    # hermes was removed after failing 5/5 installs under Harbor 0.22 (`exit 127`). Harbor 0.24 fixed
+    # that install and routes `openai/<model>` to Hermes's `openai-api` provider, which honours
+    # OPENAI_BASE_URL; `InterceptHermes` fixes what still fails against hermes-agent's releases.
+    "hermes": Seam(
+        name="hermes",
+        status="untested",
+        dialect="openai_responses",
+        import_path="openenv.harbor.install_fixes:InterceptHermes",
+        model_fmt="openai/{model}",
+        agent_env={"OPENAI_API_KEY": "{session}", "OPENAI_BASE_URL": "{base_url}/v1"},
+        notes="Needs Harbor >= 0.24. Sends `reasoning` on every call: set "
+        "OPENENV_CAPTURE_RESPONSES_THINKING to decide thinking.",
+    ),
     "vibe": Seam(
         name="vibe",
         status="validated",
@@ -641,6 +692,19 @@ SEAMS: dict[str, Seam] = {
         # verifier never ran and every reward came back None. The subclass swallows only that one
         # error, mirroring Harbor's own handling of the exit-143 half of the same teardown.
         import_path="openenv.harbor.install_fixes:InterceptKimi",
+    ),
+    "deepseek-harness": Seam(
+        name="deepseek-harness",
+        status="untested",
+        dialect="openai_chat",
+        # Harbor has no adapter: the harness-leaderboard's, routed to the proxy (see deepseek_harness.py)
+        import_path="openenv.harbor.deepseek_harness:InterceptDeepSeekHarness",
+        kwargs=_deepseek_harness,
+        # No web fetch in training: a fetched page is outside the task, and a sandbox guard that blocks the
+        # fetch zeroes the rollout's reward whether or not it solved the task
+        training_kwargs={"intercept_config": {"web_fetch": False}},
+        notes="Effort and limits from OPENENV_DSH_EFFORT, OPENENV_DSH_CONTEXT_WINDOW and "
+        "OPENENV_DSH_MAX_TOKENS.",
     ),
     "mimo": Seam(
         # mimo is an opencode fork and inherits its provider dispatch, so it inherits the same trap:
