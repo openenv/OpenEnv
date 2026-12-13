@@ -41,7 +41,10 @@ from .server import create_app
 def _require_free_port(port: int) -> None:
     """Raise if anything is already listening on `port`, naming the holder when we can find it."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # On Windows, SO_REUSEADDR lets this wildcard bind succeed even when
+        # a listener owns 127.0.0.1:port. Probe exclusively where supported.
+        option = getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR)
+        probe.setsockopt(socket.SOL_SOCKET, option, 1)
         try:
             probe.bind(("0.0.0.0", port))
         except OSError as exc:

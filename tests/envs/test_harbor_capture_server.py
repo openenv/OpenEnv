@@ -94,15 +94,18 @@ def test_start_refuses_a_port_another_server_holds(capture):
     assert payload["instance"] == incumbent.app.state.instance_id
 
 
-def test_start_refuses_a_port_held_by_a_non_capture_listener(capture):
+@pytest.mark.parametrize("host", ["127.0.0.1", "0.0.0.0"])
+def test_start_refuses_a_port_held_by_a_non_capture_listener(capture, host):
     """Any listener counts, not just another capture server."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as squatter:
-        squatter.bind(("127.0.0.1", 0))
+        squatter.bind((host, 0))
         squatter.listen(1)
         port = int(squatter.getsockname()[1])
 
+        server = capture(port)
         with pytest.raises(RuntimeError, match="already in use"):
-            capture(port).start()
+            server.start(timeout_s=1)
+        assert server._thread is None
 
 
 def test_start_succeeds_on_a_free_port_after_a_refusal(capture):
