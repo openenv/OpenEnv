@@ -278,6 +278,7 @@ class HTTPEnvServer:
         # Session management for WebSocket connections
         self._sessions: Dict[str, Optional[Environment]] = {}
         self._session_executors: Dict[str, ThreadPoolExecutor] = {}
+        self._session_step_locks: Dict[str, asyncio.Lock] = {}
         self._session_stacks: Dict[str, AsyncExitStack] = {}
         self._session_info: Dict[str, SessionInfo] = {}
         self._session_modes: Dict[str, Optional[str]] = {}
@@ -427,6 +428,7 @@ class HTTPEnvServer:
             else:
                 executor = ThreadPoolExecutor(max_workers=1)
             self._session_executors[session_id] = executor
+            self._session_step_locks[session_id] = asyncio.Lock()
             self._sessions[session_id] = None  # placeholder until env is ready
 
         # Every await from here to registration runs with the slot reserved, so
@@ -500,6 +502,7 @@ class HTTPEnvServer:
                     if executor is not self._shared_session_executor:
                         executor.shutdown(wait=False)
                     self._session_executors.pop(session_id, None)
+                    self._session_step_locks.pop(session_id, None)
                     self._sessions.pop(session_id, None)
                 factory_name = getattr(
                     self._env_factory, "__name__", str(self._env_factory)
@@ -639,6 +642,7 @@ class HTTPEnvServer:
         async with self._session_lock:
             self._sessions.pop(session_id, None)
             self._session_executors.pop(session_id, None)
+            self._session_step_locks.pop(session_id, None)
             self._session_stacks.pop(session_id, None)
             self._session_info.pop(session_id, None)
             self._session_modes.pop(session_id, None)
@@ -654,6 +658,7 @@ class HTTPEnvServer:
         async with self._session_lock:
             env = self._sessions.pop(session_id, None)
             executor = self._session_executors.pop(session_id, None)
+            self._session_step_locks.pop(session_id, None)
             stack = self._session_stacks.pop(session_id, None)
             self._session_info.pop(session_id, None)
             self._session_modes.pop(session_id, None)
@@ -1180,6 +1185,8 @@ class HTTPEnvServer:
             request: JsonRpcRequest,
             session_env: Optional[Environment] = None,
             session_id: Optional[str] = None,
+            *,
+            session_step_lock: Optional[asyncio.Lock] = None,
         ) -> JsonRpcResponse:
             """
             Handle MCP JSON-RPC requests.
@@ -1267,17 +1274,22 @@ class HTTPEnvServer:
                         attached = True
                         self._session_pending_closes.add(target_session_id)
                         executor = None
+                        step_lock = None
                         stack = None
                     else:
                         attached = False
                         env = self._sessions.pop(target_session_id, _MISSING)
                     if not attached and env is not _MISSING:
                         executor = self._session_executors.pop(target_session_id, None)
+                        step_lock = self._session_step_locks.pop(
+                            target_session_id, None
+                        )
                         stack = self._session_stacks.pop(target_session_id, None)
                         self._session_info.pop(target_session_id, None)
                         self._session_modes.pop(target_session_id, None)
                     elif not attached:
                         executor = None
+                        step_lock = None
                         stack = None
 
                 if attached:
@@ -1306,6 +1318,8 @@ class HTTPEnvServer:
                         self._sessions[target_session_id] = None
                         if executor is not None:
                             self._session_executors[target_session_id] = executor
+                        if step_lock is not None:
+                            self._session_step_locks[target_session_id] = step_lock
                     return JsonRpcResponse.error_response(
                         JsonRpcErrorCode.INVALID_REQUEST,
                         f"Session {target_session_id} is still initializing; retry shortly",
@@ -1321,15 +1335,20 @@ class HTTPEnvServer:
 
             requested_session_id = params.get("session_id")
             managed_session_id = session_id
+            managed_step_lock = None
 
             # Use provided session environment or create temporary one
             if session_env is not None:
                 _env = session_env
                 should_close = False
+                managed_step_lock = session_step_lock
             elif requested_session_id:
                 async with self._session_lock:
                     _env = self._sessions.get(requested_session_id, _MISSING)
                     session_mode = self._session_modes.get(requested_session_id)
+                    managed_step_lock = self._session_step_locks.get(
+                        requested_session_id
+                    )
 
                 if _env is _MISSING:
                     return JsonRpcResponse.error_response(
@@ -1367,6 +1386,9 @@ class HTTPEnvServer:
                 async def call_mcp_style_step(action: Action) -> Observation:
                     is_async = overrides_method(_env.step_async, Environment.step_async)
                     if is_async:
+                        if managed_step_lock is not None:
+                            async with managed_step_lock:
+                                return await _env.step_async(action)
                         return await _env.step_async(action)
                     if managed_session_id:
                         return await self._run_in_session_executor(
@@ -1739,6 +1761,7 @@ class HTTPEnvServer:
             try:
                 # Create session with dedicated environment
                 session_id, session_env = await self._create_session(mode=mode)
+                session_step_lock = self._session_step_locks[session_id]
                 if session_env is None:
                     raise RuntimeError(
                         "Session environment not initialized for MCP websocket"
@@ -1783,6 +1806,7 @@ class HTTPEnvServer:
                                 jsonrpc_request,
                                 session_env=session_env,
                                 session_id=session_id,
+                                session_step_lock=session_step_lock,
                             )
                             await websocket.send_text(response.model_dump_json())
                         except Exception as e:
@@ -2114,10 +2138,14 @@ all schema information needed to interact with the environment.
                         self._session_websocket_attachments.add(requested_session_id)
                         session_id = requested_session_id
                         session_env = attached_env
+                        session_step_lock = self._session_step_locks[
+                            requested_session_id
+                        ]
                         attached_session = True
                     self._update_session_activity(session_id)
                 else:
                     session_id, session_env = await self._create_session(mode=mode)
+                    session_step_lock = self._session_step_locks[session_id]
                     owns_session = True
 
                 if session_env is None:
@@ -2282,9 +2310,10 @@ all schema information needed to interact with the environment.
                                     )
 
                                     if is_async:
-                                        observation = await session_env.step_async(
-                                            action
-                                        )
+                                        async with session_step_lock:
+                                            observation = await session_env.step_async(
+                                                action
+                                            )
                                     else:
                                         observation = (
                                             await self._run_in_session_executor(
@@ -2328,6 +2357,7 @@ all schema information needed to interact with the environment.
                                             rpc_request,
                                             session_env=session_env,
                                             session_id=session_id,
+                                            session_step_lock=session_step_lock,
                                         )
                                     response = WSMCPResponse(
                                         data=rpc_response.model_dump()
