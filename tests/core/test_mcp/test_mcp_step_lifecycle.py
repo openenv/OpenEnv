@@ -3,6 +3,9 @@
 """Lifecycle coverage for MCP tool calls exposed by the environment server."""
 
 import asyncio
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 import httpx
@@ -145,6 +148,94 @@ class YieldingLifecycleMCPEnvironment(LifecycleMCPEnvironment):
             return self._finish(await MCPEnvironment.step_async(self, action, **kwargs))
         finally:
             self.active_steps -= 1
+
+
+class CoordinatedLifecycleMCPEnvironment(LifecycleMCPEnvironment):
+    """Lifecycle environment with observable async operation boundaries."""
+
+    mcp_session = None
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        super().__init__(clock)
+        self.step_started = threading.Event()
+        self.reset_started = threading.Event()
+        self.release = threading.Event()
+        self.operations: list[str] = []
+        self.active_operations = 0
+        self.max_active_operations = 0
+        self.closed_while_active = False
+
+    async def _enter(self, operation: str, started: threading.Event) -> None:
+        self.operations.append(f"{operation}_enter")
+        self.active_operations += 1
+        self.max_active_operations = max(
+            self.max_active_operations, self.active_operations
+        )
+        started.set()
+        while not self.release.is_set():
+            await asyncio.sleep(0)
+
+    def _exit(self, operation: str) -> None:
+        self.active_operations -= 1
+        self.operations.append(f"{operation}_exit")
+
+    def close(self) -> None:
+        self.closed_while_active = self.active_operations > 0
+        super().close()
+
+    async def reset_async(self, **_: Any) -> Observation:
+        await self._enter("reset", self.reset_started)
+        self._exit("reset")
+        return Observation()
+
+    async def step_async(self, action: Action, **_: Any) -> Observation:
+        await self._enter("step", self.step_started)
+        self._exit("step")
+        return CallToolObservation(
+            tool_name=action.tool_name,
+            result=action.arguments.get("value"),
+        )
+
+
+class SyncResetAsyncStepEnvironment(LifecycleMCPEnvironment):
+    """Environment with sync reset and observable async step boundaries."""
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        super().__init__(clock)
+        self.step_started = threading.Event()
+        self.reset_started = threading.Event()
+        self.release = threading.Event()
+        self.operations: list[str] = []
+        self.active_operations = 0
+        self.max_active_operations = 0
+
+    def _enter(self, operation: str, started: threading.Event) -> None:
+        self.operations.append(f"{operation}_enter")
+        self.active_operations += 1
+        self.max_active_operations = max(
+            self.max_active_operations, self.active_operations
+        )
+        started.set()
+
+    def _exit(self, operation: str) -> None:
+        self.active_operations -= 1
+        self.operations.append(f"{operation}_exit")
+
+    def reset(self, **_: Any) -> Observation:
+        self._enter("reset", self.reset_started)
+        self.release.wait(timeout=1)
+        self._exit("reset")
+        return Observation()
+
+    async def step_async(self, action: Action, **_: Any) -> Observation:
+        self._enter("step", self.step_started)
+        while not self.release.is_set():
+            await asyncio.sleep(0)
+        self._exit("step")
+        return CallToolObservation(
+            tool_name=action.tool_name,
+            result=action.arguments.get("value"),
+        )
 
 
 class DirectMCPEnvironment(MCPEnvironment):
@@ -359,6 +450,248 @@ async def test_concurrent_http_mcp_calls_serialize_step_async() -> None:
     assert env.state.step_count == 1
     assert env.tool_calls == 1
     assert env.max_active_steps == 1
+
+
+def test_websocket_reset_and_http_mcp_call_do_not_overlap() -> None:
+    clock = FakeClock()
+    instances: list[CoordinatedLifecycleMCPEnvironment] = []
+
+    def factory() -> CoordinatedLifecycleMCPEnvironment:
+        env = CoordinatedLifecycleMCPEnvironment(clock)
+        instances.append(env)
+        return env
+
+    app = FastAPI()
+    server = HTTPEnvServer(factory, CallToolAction, CallToolObservation)
+    server.register_routes(app, mode="production")
+
+    with TestClient(app) as client:
+        session_id = create_session(client)
+        env = instances[-1]
+
+        with client.websocket_connect(f"/ws?session_id={session_id}") as websocket:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                call = executor.submit(call_tool, client, session_id, 2)
+                assert env.step_started.wait(timeout=1)
+
+                websocket.send_json({"type": "reset", "data": {}})
+                deadline = time.monotonic() + 1
+                while (
+                    not env.reset_started.is_set()
+                    and not server._session_step_locks[session_id]._waiters
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(0.001)
+                assert (
+                    env.reset_started.is_set()
+                    or server._session_step_locks[session_id]._waiters
+                )
+
+                env.release.set()
+                call_response = call.result(timeout=1)
+                reset_response = websocket.receive_json()
+
+    assert "result" in call_response
+    assert reset_response["type"] == "observation"
+    assert env.max_active_operations == 1
+    assert env.operations == [
+        "step_enter",
+        "step_exit",
+        "reset_enter",
+        "reset_exit",
+    ]
+
+
+def test_sync_websocket_reset_and_async_http_mcp_call_do_not_overlap() -> None:
+    clock = FakeClock()
+    instances: list[SyncResetAsyncStepEnvironment] = []
+
+    def factory() -> SyncResetAsyncStepEnvironment:
+        env = SyncResetAsyncStepEnvironment(clock)
+        instances.append(env)
+        return env
+
+    app = FastAPI()
+    server = HTTPEnvServer(factory, CallToolAction, CallToolObservation)
+    server.register_routes(app, mode="production")
+
+    with TestClient(app) as client:
+        session_id = create_session(client)
+        env = instances[-1]
+
+        with client.websocket_connect(f"/ws?session_id={session_id}") as websocket:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                call = executor.submit(call_tool, client, session_id, 2)
+                assert env.step_started.wait(timeout=1)
+
+                websocket.send_json({"type": "reset", "data": {}})
+                deadline = time.monotonic() + 1
+                while (
+                    not env.reset_started.is_set()
+                    and not server._session_step_locks[session_id]._waiters
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(0.001)
+                assert (
+                    env.reset_started.is_set()
+                    or server._session_step_locks[session_id]._waiters
+                )
+
+                env.release.set()
+                call_response = call.result(timeout=1)
+                reset_response = websocket.receive_json()
+
+    assert "result" in call_response
+    assert reset_response["type"] == "observation"
+    assert env.max_active_operations == 1
+    assert env.operations == [
+        "step_enter",
+        "step_exit",
+        "reset_enter",
+        "reset_exit",
+    ]
+
+
+async def test_queued_http_mcp_call_does_not_step_after_session_close() -> None:
+    clock = FakeClock()
+    instances: list[CoordinatedLifecycleMCPEnvironment] = []
+
+    def factory() -> CoordinatedLifecycleMCPEnvironment:
+        env = CoordinatedLifecycleMCPEnvironment(clock)
+        instances.append(env)
+        return env
+
+    app = FastAPI()
+    server = HTTPEnvServer(factory, CallToolAction, CallToolObservation)
+    server.register_routes(app, mode="production")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        create_response = await client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "method": "openenv/session/create",
+                "params": {},
+                "id": 1,
+            },
+        )
+        session_id = create_response.json()["result"]["session_id"]
+        env = instances[-1]
+
+        async def call(request_id: int) -> dict:
+            response = await client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "params": {
+                        "name": "record",
+                        "arguments": {"value": request_id},
+                        "session_id": session_id,
+                    },
+                    "id": request_id,
+                },
+            )
+            return response.json()
+
+        async def wait_for_queued_call() -> None:
+            while not server._session_step_locks[session_id]._waiters:
+                await asyncio.sleep(0)
+
+        first_call = asyncio.create_task(call(2))
+        while not env.step_started.is_set():
+            await asyncio.sleep(0)
+        second_call = asyncio.create_task(call(3))
+        await asyncio.wait_for(wait_for_queued_call(), timeout=1)
+
+        close_call = asyncio.create_task(
+            client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "method": "openenv/session/close",
+                    "params": {"session_id": session_id},
+                    "id": 4,
+                },
+            )
+        )
+        while session_id in server._sessions:
+            await asyncio.sleep(0)
+        assert not close_call.done()
+        env.release.set()
+        first_response, second_response, close_response = await asyncio.gather(
+            first_call, second_call, close_call
+        )
+
+    assert close_response.json()["result"]["closed"] is True
+    assert "result" in first_response
+    assert second_response["error"]["code"] == -32602
+    assert second_response["error"]["message"] == f"Unknown session_id: {session_id}"
+    assert env.operations == ["step_enter", "step_exit"]
+    assert env.closed_while_active is False
+
+
+async def test_destroy_session_waits_for_in_flight_step() -> None:
+    clock = FakeClock()
+    instances: list[CoordinatedLifecycleMCPEnvironment] = []
+
+    def factory() -> CoordinatedLifecycleMCPEnvironment:
+        env = CoordinatedLifecycleMCPEnvironment(clock)
+        instances.append(env)
+        return env
+
+    app = FastAPI()
+    server = HTTPEnvServer(factory, CallToolAction, CallToolObservation)
+    server.register_routes(app, mode="production")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        create_response = await client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "method": "openenv/session/create",
+                "params": {},
+                "id": 1,
+            },
+        )
+        session_id = create_response.json()["result"]["session_id"]
+        env = instances[-1]
+
+        step_call = asyncio.create_task(
+            client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "params": {
+                        "name": "record",
+                        "arguments": {"value": 2},
+                        "session_id": session_id,
+                    },
+                    "id": 2,
+                },
+            )
+        )
+        while not env.step_started.is_set():
+            await asyncio.sleep(0)
+
+        destroy_call = asyncio.create_task(server._destroy_session(session_id))
+        while session_id in server._sessions:
+            await asyncio.sleep(0)
+        assert not destroy_call.done()
+
+        env.release.set()
+        step_response, _ = await asyncio.gather(step_call, destroy_call)
+
+    assert "result" in step_response.json()
+    assert env.operations == ["step_enter", "step_exit"]
+    assert env.closed_while_active is False
 
 
 def test_mcp_websocket_calls_use_step_once() -> None:

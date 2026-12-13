@@ -47,6 +47,7 @@ from fastmcp.client.client import CallToolResult
 from pydantic import ValidationError
 
 from ._utils import overrides_method
+from .exceptions import SessionNotFoundError
 from .interfaces import Environment
 from .mcp_environment import get_server_tools, MCPEnvironment
 from .mcp_types import (
@@ -658,14 +659,18 @@ class HTTPEnvServer:
         async with self._session_lock:
             env = self._sessions.pop(session_id, None)
             executor = self._session_executors.pop(session_id, None)
-            self._session_step_locks.pop(session_id, None)
+            step_lock = self._session_step_locks.pop(session_id, None)
             stack = self._session_stacks.pop(session_id, None)
             self._session_info.pop(session_id, None)
             self._session_modes.pop(session_id, None)
             self._session_websocket_attachments.discard(session_id)
             self._session_pending_closes.discard(session_id)
 
-        await self._cleanup_session_resources(env, executor, stack)
+        if step_lock is not None:
+            async with step_lock:
+                await self._cleanup_session_resources(env, executor, stack)
+        else:
+            await self._cleanup_session_resources(env, executor, stack)
 
     async def _cleanup_session_resources(
         self,
@@ -1326,8 +1331,12 @@ class HTTPEnvServer:
                         request_id=request_id,
                     )
 
-                # env/executor/stack cleanup outside the lock
-                await self._cleanup_session_resources(env, executor, stack)
+                # env/executor/stack cleanup outside the registry lock
+                if step_lock is not None:
+                    async with step_lock:
+                        await self._cleanup_session_resources(env, executor, stack)
+                else:
+                    await self._cleanup_session_resources(env, executor, stack)
                 return JsonRpcResponse.success(
                     result={"session_id": target_session_id, "closed": True},
                     request_id=request_id,
@@ -1388,6 +1397,12 @@ class HTTPEnvServer:
                     if is_async:
                         if managed_step_lock is not None:
                             async with managed_step_lock:
+                                async with self._session_lock:
+                                    if (
+                                        self._sessions.get(managed_session_id, _MISSING)
+                                        is not _env
+                                    ):
+                                        raise SessionNotFoundError(managed_session_id)
                                 return await _env.step_async(action)
                         return await _env.step_async(action)
                     if managed_session_id:
@@ -1638,6 +1653,12 @@ class HTTPEnvServer:
                         request_id=request_id,
                     )
 
+            except SessionNotFoundError as e:
+                return JsonRpcResponse.error_response(
+                    JsonRpcErrorCode.INVALID_PARAMS,
+                    f"Unknown session_id: {e.session_id}",
+                    request_id=request_id,
+                )
             except Exception as e:
                 return JsonRpcResponse.error_response(
                     JsonRpcErrorCode.INTERNAL_ERROR,
@@ -2271,21 +2292,43 @@ all schema information needed to interact with the environment.
                                         valid_kwargs = self._get_valid_kwargs(
                                             sig, msg.data
                                         )
-                                        observation = await session_env.reset_async(
-                                            **valid_kwargs
-                                        )
+                                        async with session_step_lock:
+                                            async with self._session_lock:
+                                                if (
+                                                    self._sessions.get(
+                                                        session_id, _MISSING
+                                                    )
+                                                    is not session_env
+                                                ):
+                                                    raise SessionNotFoundError(
+                                                        session_id
+                                                    )
+                                            observation = await session_env.reset_async(
+                                                **valid_kwargs
+                                            )
                                     else:
                                         sig = inspect.signature(session_env.reset)
                                         valid_kwargs = self._get_valid_kwargs(
                                             sig, msg.data
                                         )
-                                        observation = (
-                                            await self._run_in_session_executor(
-                                                session_id,
-                                                session_env.reset,
-                                                **valid_kwargs,
+                                        async with session_step_lock:
+                                            async with self._session_lock:
+                                                if (
+                                                    self._sessions.get(
+                                                        session_id, _MISSING
+                                                    )
+                                                    is not session_env
+                                                ):
+                                                    raise SessionNotFoundError(
+                                                        session_id
+                                                    )
+                                            observation = (
+                                                await self._run_in_session_executor(
+                                                    session_id,
+                                                    session_env.reset,
+                                                    **valid_kwargs,
+                                                )
                                             )
-                                        )
 
                                     if telemetry is not None:
                                         seed_acceptance = SeedAcceptance(
@@ -2311,6 +2354,16 @@ all schema information needed to interact with the environment.
 
                                     if is_async:
                                         async with session_step_lock:
+                                            async with self._session_lock:
+                                                if (
+                                                    self._sessions.get(
+                                                        session_id, _MISSING
+                                                    )
+                                                    is not session_env
+                                                ):
+                                                    raise SessionNotFoundError(
+                                                        session_id
+                                                    )
                                             observation = await session_env.step_async(
                                                 action
                                             )
@@ -2397,6 +2450,22 @@ all schema information needed to interact with the environment.
                                 )
                             await websocket.send_text(response.model_dump_json())
 
+                        except SessionNotFoundError:
+                            if telemetry is not None and msg_type in {
+                                "reset",
+                                "step",
+                                "state",
+                            }:
+                                telemetry.incomplete("Session operation failed")
+                            error_resp = WSErrorResponse(
+                                data={
+                                    "message": "Session expired or was closed; "
+                                    "open a new connection",
+                                    "code": WSErrorCode.SESSION_ERROR,
+                                }
+                            )
+                            await websocket.send_text(error_resp.model_dump_json())
+                            break
                         except ValidationError as e:
                             if telemetry is not None and msg_type in {
                                 "reset",
