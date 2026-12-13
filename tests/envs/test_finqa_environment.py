@@ -511,6 +511,7 @@ class TestMultiValueYearKeyMatching:
         assert compute_reward("2022 -> 2023: -0.002, 2023 -> 2024: 0.046", gt) == 1.0
         assert compute_reward("2022-2023: -0.002, 2023-2024: 0.046", gt) == 1.0
         assert compute_reward("2023-2024: 0.046, 2022→2023: -0.002", gt) == 1.0
+        assert compute_reward(r"2023\to2024: 0.046, 2022 \to 2023: -0.002", gt) == 1.0
         assert compute_reward("2022-2024: -0.002, 2023-2024: 0.046", gt) == 0.0
 
     def test_latex_whitespace_in_multi_value(self):

@@ -164,7 +164,7 @@ def _split_multi_value(text: str) -> list:
             continue
         # Only the label can contain a year. An unlabeled amount may itself be 2024.
         label, _, cleaned = part.rpartition(":")
-        label = re.sub(r"\s*(?:\\rightarrow|→|->|−>|-|–|to)\s*", " to ", label)
+        label = re.sub(r"\s*(?:\\(?:rightarrow|to)|→|->|−>|-|–|to)\s*", " to ", label)
         year_match = re.search(r"20\d{2}(?: to 20\d{2})?", label)
         key = year_match.group() if year_match else None
         num = parse_number(cleaned)
