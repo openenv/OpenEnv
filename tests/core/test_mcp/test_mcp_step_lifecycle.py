@@ -163,7 +163,6 @@ class CoordinatedLifecycleMCPEnvironment(LifecycleMCPEnvironment):
         self.operations: list[str] = []
         self.active_operations = 0
         self.max_active_operations = 0
-        self.closed_while_active = False
 
     async def _enter(self, operation: str, started: threading.Event) -> None:
         self.operations.append(f"{operation}_enter")
@@ -178,10 +177,6 @@ class CoordinatedLifecycleMCPEnvironment(LifecycleMCPEnvironment):
     def _exit(self, operation: str) -> None:
         self.active_operations -= 1
         self.operations.append(f"{operation}_exit")
-
-    def close(self) -> None:
-        self.closed_while_active = self.active_operations > 0
-        super().close()
 
     async def reset_async(self, **_: Any) -> Observation:
         await self._enter("reset", self.reset_started)
@@ -607,91 +602,23 @@ async def test_queued_http_mcp_call_does_not_step_after_session_close() -> None:
         second_call = asyncio.create_task(call(3))
         await asyncio.wait_for(wait_for_queued_call(), timeout=1)
 
-        close_call = asyncio.create_task(
-            client.post(
-                "/mcp",
-                json={
-                    "jsonrpc": "2.0",
-                    "method": "openenv/session/close",
-                    "params": {"session_id": session_id},
-                    "id": 4,
-                },
-            )
+        close_response = await client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "method": "openenv/session/close",
+                "params": {"session_id": session_id},
+                "id": 4,
+            },
         )
-        while session_id in server._sessions:
-            await asyncio.sleep(0)
-        assert not close_call.done()
         env.release.set()
-        first_response, second_response, close_response = await asyncio.gather(
-            first_call, second_call, close_call
-        )
+        first_response, second_response = await asyncio.gather(first_call, second_call)
 
     assert close_response.json()["result"]["closed"] is True
     assert "result" in first_response
     assert second_response["error"]["code"] == -32602
     assert second_response["error"]["message"] == f"Unknown session_id: {session_id}"
     assert env.operations == ["step_enter", "step_exit"]
-    assert env.closed_while_active is False
-
-
-async def test_destroy_session_waits_for_in_flight_step() -> None:
-    clock = FakeClock()
-    instances: list[CoordinatedLifecycleMCPEnvironment] = []
-
-    def factory() -> CoordinatedLifecycleMCPEnvironment:
-        env = CoordinatedLifecycleMCPEnvironment(clock)
-        instances.append(env)
-        return env
-
-    app = FastAPI()
-    server = HTTPEnvServer(factory, CallToolAction, CallToolObservation)
-    server.register_routes(app, mode="production")
-
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-    ) as client:
-        create_response = await client.post(
-            "/mcp",
-            json={
-                "jsonrpc": "2.0",
-                "method": "openenv/session/create",
-                "params": {},
-                "id": 1,
-            },
-        )
-        session_id = create_response.json()["result"]["session_id"]
-        env = instances[-1]
-
-        step_call = asyncio.create_task(
-            client.post(
-                "/mcp",
-                json={
-                    "jsonrpc": "2.0",
-                    "method": "tools/call",
-                    "params": {
-                        "name": "record",
-                        "arguments": {"value": 2},
-                        "session_id": session_id,
-                    },
-                    "id": 2,
-                },
-            )
-        )
-        while not env.step_started.is_set():
-            await asyncio.sleep(0)
-
-        destroy_call = asyncio.create_task(server._destroy_session(session_id))
-        while session_id in server._sessions:
-            await asyncio.sleep(0)
-        assert not destroy_call.done()
-
-        env.release.set()
-        step_response, _ = await asyncio.gather(step_call, destroy_call)
-
-    assert "result" in step_response.json()
-    assert env.operations == ["step_enter", "step_exit"]
-    assert env.closed_while_active is False
 
 
 def test_mcp_websocket_calls_use_step_once() -> None:

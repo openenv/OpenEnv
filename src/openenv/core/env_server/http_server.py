@@ -659,18 +659,14 @@ class HTTPEnvServer:
         async with self._session_lock:
             env = self._sessions.pop(session_id, None)
             executor = self._session_executors.pop(session_id, None)
-            step_lock = self._session_step_locks.pop(session_id, None)
+            self._session_step_locks.pop(session_id, None)
             stack = self._session_stacks.pop(session_id, None)
             self._session_info.pop(session_id, None)
             self._session_modes.pop(session_id, None)
             self._session_websocket_attachments.discard(session_id)
             self._session_pending_closes.discard(session_id)
 
-        if step_lock is not None:
-            async with step_lock:
-                await self._cleanup_session_resources(env, executor, stack)
-        else:
-            await self._cleanup_session_resources(env, executor, stack)
+        await self._cleanup_session_resources(env, executor, stack)
 
     async def _cleanup_session_resources(
         self,
@@ -1331,12 +1327,8 @@ class HTTPEnvServer:
                         request_id=request_id,
                     )
 
-                # env/executor/stack cleanup outside the registry lock
-                if step_lock is not None:
-                    async with step_lock:
-                        await self._cleanup_session_resources(env, executor, stack)
-                else:
-                    await self._cleanup_session_resources(env, executor, stack)
+                # env/executor/stack cleanup outside the lock
+                await self._cleanup_session_resources(env, executor, stack)
                 return JsonRpcResponse.success(
                     result={"session_id": target_session_id, "closed": True},
                     request_id=request_id,
