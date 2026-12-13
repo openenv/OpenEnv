@@ -162,13 +162,11 @@ def _split_multi_value(text: str) -> list:
         part = re.sub(r"\\[;, ]", " ", part).strip()
         if not part:
             continue
-        # Try to extract a year label (e.g. "2022:", "2022 to 2023:", "2022→2023:")
-        # Normalize \rightarrow and similar to "to" before matching
-        part_normalized = re.sub(r"\\rightarrow|→|->|−>", " to ", part)
-        year_match = re.search(r"(20\d{2}(?:\s*to\s*20\d{2})?)", part_normalized)
-        key = year_match.group(1) if year_match else None
-        # Remove label prefix like "2022:" or "2022:\"
-        cleaned = re.sub(r"^[^:]*:\s*\\?\s*", "", part)
+        # Only the label can contain a year. An unlabeled amount may itself be 2024.
+        label, _, cleaned = part.rpartition(":")
+        label = re.sub(r"\s*(?:\\rightarrow|→|->|−>|-|–|to)\s*", " to ", label)
+        year_match = re.search(r"20\d{2}(?: to 20\d{2})?", label)
+        key = year_match.group() if year_match else None
         num = parse_number(cleaned)
         if num is not None:
             results.append((key, num))
@@ -311,24 +309,14 @@ def compute_reward(
         truth_pairs = _split_multi_value(truth_boxed[0])
         pred_pairs = _split_multi_value(predicted)
         if len(truth_pairs) > 1 and len(pred_pairs) == len(truth_pairs):
-            # If both sides have year keys, match by key (order-independent)
-            truth_keys = {k for k, _ in truth_pairs if k is not None}
-            pred_keys = {k for k, _ in pred_pairs if k is not None}
-            if truth_keys and pred_keys and truth_keys == pred_keys:
-                truth_map = {k: v for k, v in truth_pairs}
-                pred_map = {k: v for k, v in pred_pairs}
-                for key in truth_map:
-                    p, t = pred_map[key], truth_map[key]
-                    abs_diff = abs(p - t)
-                    rel_err = (
-                        abs_diff / abs(t) if t != 0 else (0 if p == 0 else float("inf"))
-                    )
-                    if not (rel_err <= tolerance and abs_diff <= max_absolute_diff):
-                        return 0.0
-                return 1.0
+            # Align fully labeled answers by year without collapsing duplicate keys.
+            if all(key is not None for key, _ in pred_pairs + truth_pairs):
+                pred_pairs.sort()
+                truth_pairs.sort()
 
-            # Otherwise fall back to positional matching
-            for (_, p), (_, t) in zip(pred_pairs, truth_pairs):
+            for (pred_year, p), (truth_year, t) in zip(pred_pairs, truth_pairs):
+                if pred_year and truth_year and pred_year != truth_year:
+                    return 0.0
                 abs_diff = abs(p - t)
                 rel_err = (
                     abs_diff / abs(t) if t != 0 else (0 if p == 0 else float("inf"))
