@@ -263,7 +263,16 @@ class _FakeSession:
         self.graph = None
 
 
-def test_invalid_eval_policy_returns_failure_before_allocating_session(tmp_path):
+@pytest.mark.parametrize(
+    "options, match",
+    [
+        ({"purpose": "eval", "eval_sampling": {"temperature": float("nan")}}, "finite"),
+        ({"top_logprobs": -1}, "top_logprobs"),
+    ],
+)
+def test_invalid_session_option_returns_failure_before_allocating_session(
+    tmp_path, options, match
+):
     import asyncio
 
     from openenv.core.harness.capture.sessions import SessionRegistry
@@ -278,14 +287,13 @@ def test_invalid_eval_policy_returns_failure_before_allocating_session(tmp_path)
             intercept_url="http://127.0.0.1:9",
             model="m",
             trials_dir=tmp_path,
-            purpose="eval",
-            eval_sampling={"temperature": float("nan")},
+            **options,
         )
     )
     assert not result.ok
     assert result.reward is None
     assert result.exception_type == "ValueError"
-    assert "finite" in result.error
+    assert match in result.error
     assert not result.session_id
 
 

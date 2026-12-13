@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from openenv.core.env_server.types import State
+from openenv.core.harness.training import WireTopLogprobs
 from pydantic import BaseModel, Field
 
 
@@ -42,6 +43,11 @@ class HarborTurn(BaseModel):
     prompt_token_ids: list[int] = Field(default_factory=list)
     completion_token_ids: list[int] = Field(default_factory=list)
     per_token_logps: list[float] = Field(default_factory=list)
+    # Per completion token, the sampler's most likely tokens and their logprobs, keyed by token id.
+    # Set only when the rollout asked for `top_logprobs`.
+    per_token_top_logps: WireTopLogprobs | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # Full prompt+completion mask; None supports older serialized Harbor results.
     loss_mask: list[int] | None = None
     node_id: str = ""
@@ -337,6 +343,7 @@ def turns_from_document(document: dict[str, Any]) -> list[HarborTurn]:
                     request_tools=node.get("request_tools"),
                     per_token_logps=node.get("sampled_logprobs")
                     or logprobs[n_prompt:end],
+                    per_token_top_logps=node.get("sampled_top_logprobs"),
                     loss_mask=[0] * n_prompt + list(span),
                     n_tools=node.get("n_tools", 0),
                     discarded=bool(node.get("discarded")),

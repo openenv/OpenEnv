@@ -138,7 +138,11 @@ def test_entries_carry_the_engines_own_prompt_tokens(server):
 
     entries = _entries(server, session)
     assert len(entries) == 3
+    assert all(
+        "sampled_top_logprobs" not in turn for turn in export_session(session)["turns"]
+    )
     for entry in entries:
+        assert "per_token_top_logps" not in entry
         assert entry["prompt_token_ids"], (
             "an entry came back with no engine tokenisation"
         )
