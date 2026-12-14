@@ -444,6 +444,59 @@ class TestMCPHarnessAdapter:
 
         assert session.verified is False
 
+    @pytest.mark.parametrize(
+        ("bad_call", "expected_error"),
+        [
+            (ToolCall(id="c1", name="finsh", args={}), "Unknown tool: finsh"),
+            (ToolCall(id="c1", name="advance", args={}), "value is required"),
+        ],
+    )
+    def test_run_white_box_returns_tool_errors_to_model(self, bad_call, expected_error):
+        def build_action(name, arguments):
+            if name == "advance" and "value" not in arguments:
+                raise ValueError("value is required")
+            return name
+
+        env = FakeSyncEnv()
+        session = StepEnvSessionAdapter(
+            client=env,
+            tool_specs=[
+                Tool(name="advance", description="", input_schema={}),
+                Tool(name="finish", description="", input_schema={}),
+            ],
+            action_builder=build_action,
+            initial_messages_builder=lambda result, task: [
+                {"role": "user", "content": "go"}
+            ],
+        )
+        replies = iter(
+            [
+                LLMResponse(content="", tool_calls=[bad_call]),
+                LLMResponse(
+                    content="",
+                    tool_calls=[ToolCall(id="c2", name="finish", args={})],
+                ),
+            ]
+        )
+
+        result = MCPHarnessAdapter().run_white_box(
+            model_step=lambda messages, tools, sampling: ModelStepResult(
+                response=next(replies)
+            ),
+            session=session,
+            limits=HarnessRunLimits(max_turns=3),
+        )
+
+        assert result.done is True
+        assert result.messages[2] == {
+            "role": "tool",
+            "tool_call_id": "c1",
+            "name": bad_call.name,
+            "content": f"Error: {expected_error}",
+        }
+        assert result.tool_trace[0].result.error == expected_error
+        assert env.step_calls == ["finish"]
+
 
 class TestBuildHarnessRolloutFunc:
     """Tests for the TRL rollout helper built on sessions/harnesses."""

@@ -659,7 +659,15 @@ class MCPHarnessAdapter(HarnessAdapter):
                     result.messages = list(messages)
                     return result
 
-                tool_result = session.call_tool(tool_call.name, dict(tool_call.args))
+                try:
+                    tool_result = session.call_tool(
+                        tool_call.name, dict(tool_call.args)
+                    )
+                except (KeyError, ValueError) as exc:
+                    # A model mistake (unknown tool, bad arguments): answer the
+                    # call with the error, as SessionMCPBridge does over MCP.
+                    message = exc.args[0] if exc.args else type(exc).__name__
+                    tool_result = ToolResult(error=str(message))
                 total_tool_calls += 1
 
                 trace_entry = ToolTraceEntry(
@@ -684,7 +692,12 @@ class MCPHarnessAdapter(HarnessAdapter):
                         "role": "tool",
                         "tool_call_id": tool_call.id,
                         "name": tool_call.name,
-                        "content": _serialize_for_message(tool_result.data),
+                        "content": (
+                            f"Error: {tool_result.error}"
+                            if tool_result.error is not None
+                            and tool_result.data is None
+                            else _serialize_for_message(tool_result.data)
+                        ),
                     }
                 )
 
