@@ -8,9 +8,7 @@
 
 from __future__ import annotations
 
-import inspect
 import json
-import logging
 import os
 from typing import Any
 
@@ -75,38 +73,17 @@ def create_textarena_environment():
 
 # Create the FastAPI app
 # Pass the factory function instead of an instance for WebSocket session support.
-# When ENABLE_WEB_INTERFACE=true and openenv supports it, the Gradio UI has
+# When ENABLE_WEB_INTERFACE=true, the Gradio UI has
 # two tabs: Playground (default) and Custom (Wordle HTML block). See server/gradio_ui.py.
-_logger = logging.getLogger(__name__)
-_sig = inspect.signature(create_app)
-if "gradio_builder" in _sig.parameters:
-    # Each kwarg is guarded by inspect.signature so older openenv
-    # releases that predate the param still boot this env.
-    create_app_kwargs: dict = {
-        "env_name": "textarena_env",
-        "max_concurrent_envs": max_concurrent,
-        "gradio_builder": build_textarena_gradio_app,
-    }
-    if "state_cls" in _sig.parameters:
-        create_app_kwargs["state_cls"] = TextArenaState
-    app = create_app(
-        create_textarena_environment,
-        TextArenaAction,
-        TextArenaObservation,
-        **create_app_kwargs,
-    )
-else:
-    _logger.warning(
-        "Installed openenv does not support gradio_builder; "
-        "custom Gradio tab will not be available."
-    )
-    app = create_app(
-        create_textarena_environment,
-        TextArenaAction,
-        TextArenaObservation,
-        env_name="textarena_env",
-        max_concurrent_envs=max_concurrent,
-    )
+app = create_app(
+    create_textarena_environment,
+    TextArenaAction,
+    TextArenaObservation,
+    env_name="textarena_env",
+    max_concurrent_envs=max_concurrent,
+    gradio_builder=build_textarena_gradio_app,
+    state_cls=TextArenaState,
+)
 
 
 def main():
