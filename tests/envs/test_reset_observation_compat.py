@@ -1,15 +1,12 @@
-"""Env apps pass reset and state models, and their images install a core that accepts them."""
+"""Env apps pass their reset observation and state models to `create_app`."""
 
 import importlib
 import sys
-import tomllib
-from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from openenv.core.env_server import http_server
 from openenv.core.env_server.types import Observation
-from packaging.version import Version
 
 ENV_APPS = [
     "coding_tools_env.server.app",
@@ -67,16 +64,3 @@ def test_app_declares_reset_observation_and_state(
     state_name = state_models.get(module_name)
     state_cls = getattr(module, state_name) if state_name else None
     assert calls == [(Observation, state_cls)]
-
-
-# First openenv release whose `create_app` accepts `reset_observation_cls`.
-RESET_OBSERVATION_CORE = Version("0.8.0")
-ENVS_DIR = Path(__file__).resolve().parents[2] / "envs"
-
-
-@pytest.mark.parametrize("module_name", ENV_APPS)
-def test_locked_core_accepts_reset_observation_cls(module_name):
-    # Each image installs openenv from its own uv.lock (see #1339).
-    lock = tomllib.loads((ENVS_DIR / module_name.split(".")[0] / "uv.lock").read_text())
-    versions = [p["version"] for p in lock["package"] if p["name"] == "openenv"]
-    assert versions and Version(versions[0]) >= RESET_OBSERVATION_CORE

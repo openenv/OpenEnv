@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "OpenEnv adapter for the public ThinkingBox benchmark"
 requires-python = ">=3.11"
 dependencies = [
-    "openenv>=0.4.1",
+    "openenv>=0.5.0",
     "fastapi>=0.116.0",
     "filelock>=3.18.0",
     "httpx>=0.28.1",
