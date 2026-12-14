@@ -35,6 +35,10 @@ Message = dict[str, Any]
 RESERVED_TOOL_NAMES = frozenset({"reset", "step", "state", "close"})
 
 
+class ToolArgumentError(ValueError):
+    """Raised by a session when a tool call's arguments are rejected before dispatch."""
+
+
 @dataclass
 class ToolResult:
     """Normalized result from a resource session tool invocation."""
@@ -486,7 +490,10 @@ class StepEnvSessionAdapter(ResourceSession):
         if name not in self._tools_by_name:
             raise KeyError(f"Unknown tool: {name}")
 
-        action = self._action_builder(name, dict(arguments))
+        try:
+            action = self._action_builder(name, dict(arguments))
+        except ValueError as exc:
+            raise ToolArgumentError(str(exc)) from exc
         result = self._client.step(action)
         state = self._read_state()
         self._last_result = result
@@ -613,6 +620,7 @@ class MCPHarnessAdapter(HarnessAdapter):
         run_limits = limits or HarnessRunLimits()
         messages = list(session.initial_messages())
         tools = session.list_tools()
+        tool_names = {tool.name for tool in tools}
         result = HarnessRolloutResult(messages=list(messages))
         total_tool_calls = 0
 
@@ -659,15 +667,17 @@ class MCPHarnessAdapter(HarnessAdapter):
                     result.messages = list(messages)
                     return result
 
-                try:
-                    tool_result = session.call_tool(
-                        tool_call.name, dict(tool_call.args)
-                    )
-                except (KeyError, ValueError) as exc:
-                    # A model mistake (unknown tool, bad arguments): answer the
-                    # call with the error, as SessionMCPBridge does over MCP.
-                    message = exc.args[0] if exc.args else type(exc).__name__
-                    tool_result = ToolResult(error=str(message))
+                # Model mistakes caught before the environment acts are
+                # answered with an error; failures after dispatch propagate.
+                if tool_call.name not in tool_names:
+                    tool_result = ToolResult(error=f"Unknown tool: {tool_call.name}")
+                else:
+                    try:
+                        tool_result = session.call_tool(
+                            tool_call.name, dict(tool_call.args)
+                        )
+                    except ToolArgumentError as exc:
+                        tool_result = ToolResult(error=str(exc))
                 total_tool_calls += 1
 
                 trace_entry = ToolTraceEntry(
@@ -848,6 +858,7 @@ __all__ = [
     "RolloutEvent",
     "SessionMCPBridge",
     "StepEnvSessionAdapter",
+    "ToolArgumentError",
     "ToolResult",
     "ToolTraceEntry",
     "TraceEntry",

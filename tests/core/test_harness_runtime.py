@@ -26,6 +26,7 @@ from openenv.core.harness import (
     VerifyResult,
 )
 from openenv.core.llm_client import LLMResponse, ToolCall
+from pydantic import BaseModel, ValidationError
 
 
 class FakeSyncEnv:
@@ -496,6 +497,39 @@ class TestMCPHarnessAdapter:
         }
         assert result.tool_trace[0].result.error == expected_error
         assert env.step_calls == ["finish"]
+
+    def test_run_white_box_propagates_errors_after_the_environment_steps(self):
+        class StrictObservation(BaseModel):
+            text: str
+
+        class InvalidObservationEnv(FakeSyncEnv):
+            def step(self, action):
+                super().step(action)
+                # A client parsing the server's reply after the step ran.
+                return StrictObservation.model_validate({"text": None})
+
+        env = InvalidObservationEnv()
+        session = StepEnvSessionAdapter(
+            client=env,
+            tool_specs=[Tool(name="advance", description="", input_schema={})],
+            action_builder=lambda name, arguments: name,
+            initial_messages_builder=lambda result, task: [
+                {"role": "user", "content": "go"}
+            ],
+        )
+
+        with pytest.raises(ValidationError):
+            MCPHarnessAdapter().run_white_box(
+                model_step=lambda messages, tools, sampling: ModelStepResult(
+                    response=LLMResponse(
+                        content="",
+                        tool_calls=[ToolCall(id="c1", name="advance", args={})],
+                    )
+                ),
+                session=session,
+                limits=HarnessRunLimits(max_turns=2),
+            )
+        assert env.step_calls == ["advance"]
 
 
 class TestBuildHarnessRolloutFunc:
