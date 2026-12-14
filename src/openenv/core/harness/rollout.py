@@ -490,9 +490,14 @@ class StepEnvSessionAdapter(ResourceSession):
         if name not in self._tools_by_name:
             raise KeyError(f"Unknown tool: {name}")
 
+        # The builder runs before the environment acts, so the errors it
+        # raises for missing or malformed arguments are the model's mistake.
         try:
             action = self._action_builder(name, dict(arguments))
-        except ValueError as exc:
+        except KeyError as exc:
+            missing = exc.args[0] if exc.args else ""
+            raise ToolArgumentError(f"Missing required argument: {missing}") from exc
+        except (TypeError, ValueError) as exc:
             raise ToolArgumentError(str(exc)) from exc
         result = self._client.step(action)
         state = self._read_state()

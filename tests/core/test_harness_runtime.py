@@ -286,6 +286,28 @@ class TestSessionMCPBridge:
         assert response["error"]["message"] == "Unknown tool: missing"
         assert response["id"] == 9
 
+    def test_missing_tool_argument_returns_invalid_params(self):
+        session = StepEnvSessionAdapter(
+            client=FakeSyncEnv(),
+            tool_specs=[Tool(name="advance", description="", input_schema={})],
+            action_builder=lambda name, arguments: int(arguments["value"]),
+            initial_messages_builder=lambda result, task: [
+                {"role": "user", "content": "go"}
+            ],
+        )
+
+        response = SessionMCPBridge(session).handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "advance", "arguments": {}},
+            }
+        )
+
+        assert response["error"]["code"] == -32602  # INVALID_PARAMS
+        assert response["error"]["message"] == "Missing required argument: value"
+
     def test_reserved_tool_returns_jsonrpc_error(self):
         class ReservedSession:
             def list_tools(self):
@@ -449,13 +471,27 @@ class TestMCPHarnessAdapter:
         ("bad_call", "expected_error"),
         [
             (ToolCall(id="c1", name="finsh", args={}), "Unknown tool: finsh"),
-            (ToolCall(id="c1", name="advance", args={}), "value is required"),
+            (
+                ToolCall(id="c1", name="advance", args={}),
+                "Missing required argument: value",
+            ),
+            (
+                ToolCall(id="c1", name="advance", args={"value": "x"}),
+                "invalid literal for int() with base 10: 'x'",
+            ),
+            (
+                ToolCall(id="c1", name="advance", args={"value": [1]}),
+                "value must be a number",
+            ),
         ],
     )
     def test_run_white_box_returns_tool_errors_to_model(self, bad_call, expected_error):
         def build_action(name, arguments):
-            if name == "advance" and "value" not in arguments:
-                raise ValueError("value is required")
+            # Mirrors the built-in builders, e.g. int(arguments["action_id"]).
+            if name == "advance":
+                if isinstance(arguments.get("value"), list):
+                    raise TypeError("value must be a number")
+                return int(arguments["value"])
             return name
 
         env = FakeSyncEnv()
