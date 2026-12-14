@@ -25,11 +25,21 @@ import re
 import stat
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Type
 
 import yaml
 
 logger = logging.getLogger(__name__)
+
+
+def _get_class(module: ModuleType, class_name: str) -> Type[Any]:
+    # Inferred class names cannot carry acronyms: `openspiel_env` gives
+    # `OpenspielEnv`, but its client is `OpenSpielEnv`. So match ignoring case.
+    for name, value in vars(module).items():
+        if name.lower() == class_name.lower():
+            return value
+    raise AttributeError(f"module {module.__name__!r} has no attribute {class_name!r}")
 
 
 @dataclass
@@ -77,7 +87,7 @@ class EnvironmentInfo:
         """
         try:
             module = importlib.import_module(self.client_module_path)
-            return getattr(module, self.client_class_name)
+            return _get_class(module, self.client_class_name)
         except ImportError as e:
             raise ImportError(
                 f"Failed to import {self.client_class_name} from {self.client_module_path}: {e}\n"
@@ -101,7 +111,7 @@ class EnvironmentInfo:
         """
         try:
             module = importlib.import_module(self.client_module_path)
-            return getattr(module, self.action_class_name)
+            return _get_class(module, self.action_class_name)
         except ImportError as e:
             raise ImportError(
                 f"Failed to import {self.action_class_name} from {self.client_module_path}: {e}\n"
@@ -125,7 +135,7 @@ class EnvironmentInfo:
         """
         try:
             module = importlib.import_module(self.client_module_path)
-            return getattr(module, self.observation_class_name)
+            return _get_class(module, self.observation_class_name)
         except ImportError as e:
             raise ImportError(
                 f"Failed to import {self.observation_class_name} from {self.client_module_path}: {e}\n"
