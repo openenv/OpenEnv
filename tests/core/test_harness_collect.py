@@ -804,6 +804,35 @@ class TestCollectRunner:
         ]
         assert [payload["task"] for payload in payloads] == ["ok-1", "ok-2"]
 
+    def test_session_close_failure_is_counted_and_collection_continues(self, tmp_path):
+        class FailingCloseFactory(_FakeFactory):
+            def create(self, task, seed=None, episode_id=None):
+                session = super().create(task, seed, episode_id)
+                if task == "bad-close":
+
+                    def fail_close():
+                        raise OSError("session teardown failed")
+
+                    session.close = fail_close
+                return session
+
+        factory = FailingCloseFactory()
+        serializer = RolloutSerializer(tmp_path)
+        runner = CollectRunner(
+            session_factory=factory,
+            harness_adapter=_FakeAdapter(),
+            serializer=serializer,
+            tasks=["first", "bad-close", "last"],
+        )
+
+        result = runner.run(model_step=_noop_model_step, num_episodes=3)
+
+        assert result.num_collected == 2
+        assert result.num_failed == 1
+        assert factory.sessions[0].closed
+        assert factory.sessions[2].closed
+        assert serializer.collected_episode_ids() == {"ep-000000", "ep-000002"}
+
 
 class _RecordingLLMClient(LLMClient):
     """Captures the args passed to complete_with_tools and returns a canned response."""
