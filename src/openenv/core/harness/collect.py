@@ -20,7 +20,7 @@ import functools
 import json
 import threading
 import warnings
-from contextlib import closing
+from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -326,12 +326,11 @@ class CollectRunner:
                     continue
 
                 try:
-                    with closing(
-                        self._session_factory.create(
-                            task=task,
-                            episode_id=episode_id,
-                        )
-                    ) as session:
+                    session = self._session_factory.create(
+                        task=task,
+                        episode_id=episode_id,
+                    )
+                    try:
                         rollout = self._harness_adapter.run_white_box(
                             model_step=model_step,
                             session=session,
@@ -347,6 +346,13 @@ class CollectRunner:
                             verify=verify,
                             task=task,
                         )
+                    except BaseException:
+                        # An error during close must not replace a rollout interruption.
+                        with suppress(Exception):
+                            session.close()
+                        raise
+                    else:
+                        session.close()
                 except Exception as exc:
                     num_failed += 1
                     progress.console.print(

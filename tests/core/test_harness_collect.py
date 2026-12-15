@@ -833,6 +833,26 @@ class TestCollectRunner:
         assert factory.sessions[2].closed
         assert serializer.collected_episode_ids() == {"ep-000000", "ep-000002"}
 
+    def test_rollout_interrupt_propagates_even_if_close_fails(self, tmp_path):
+        factory = _FakeFactory()
+        adapter = MagicMock(spec=_FakeAdapter)
+        adapter.run_white_box.side_effect = KeyboardInterrupt
+        runner = CollectRunner(
+            session_factory=factory,
+            harness_adapter=adapter,
+            serializer=RolloutSerializer(tmp_path),
+            tasks=["interrupted", "next"],
+        )
+
+        with patch.object(
+            _FakeSession, "close", side_effect=OSError("close failed")
+        ) as close:
+            with pytest.raises(KeyboardInterrupt):
+                runner.run(model_step=_noop_model_step, num_episodes=2)
+
+        close.assert_called_once()
+        assert len(factory.sessions) == 1
+
 
 class _RecordingLLMClient(LLMClient):
     """Captures the args passed to complete_with_tools and returns a canned response."""
