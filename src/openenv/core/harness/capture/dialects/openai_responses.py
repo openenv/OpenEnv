@@ -28,6 +28,28 @@ class _ResponsesToolCallState:
     fc_id: str = ""
 
 
+def _response_usage(usage: dict[str, Any]) -> dict[str, Any]:
+    prompt = usage.get("prompt_tokens_details")
+    cached = prompt.get("cached_tokens") if isinstance(prompt, dict) else None
+    if not isinstance(cached, int):
+        cached = usage.get("cached_tokens")
+    completion = usage.get("completion_tokens_details")
+    reasoning = (
+        completion.get("reasoning_tokens") if isinstance(completion, dict) else None
+    )
+    return {
+        "input_tokens": usage.get("prompt_tokens", 0),
+        "output_tokens": usage.get("completion_tokens", 0),
+        "total_tokens": usage.get("total_tokens", 0),
+        "input_tokens_details": {
+            "cached_tokens": cached if isinstance(cached, int) else 0
+        },
+        "output_tokens_details": {
+            "reasoning_tokens": reasoning if isinstance(reasoning, int) else 0
+        },
+    }
+
+
 class ResponsesStreamState:
     """Per-request Responses API streaming state."""
 
@@ -39,12 +61,16 @@ class ResponsesStreamState:
         self.message_output_index = 0
         self.output_index_offset = 0
         self.tool_calls: dict[int, _ResponsesToolCallState] = {}
-        self.usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+        self._chat_usage: dict[str, Any] = {}
         self.reasoning_started = False
         self.reasoning_closed = False
         self.reasoning_content = ""
         self.reasoning_id = ""
         self.completed = False
+
+    @property
+    def usage(self) -> dict[str, Any]:
+        return _response_usage(self._chat_usage)
 
     def process_chunk(
         self, chunk: dict[str, Any], is_first: bool = False
@@ -61,22 +87,18 @@ class ResponsesStreamState:
                         "status": "in_progress",
                         "model": self.model,
                         "output": [],
-                        "usage": self.usage.copy(),
+                        "usage": {
+                            "input_tokens": 0,
+                            "output_tokens": 0,
+                            "total_tokens": 0,
+                        },
                     },
                 }
             )
 
         usage = chunk.get("usage")
         if isinstance(usage, dict):
-            self.usage["input_tokens"] = usage.get(
-                "prompt_tokens", self.usage["input_tokens"]
-            )
-            self.usage["output_tokens"] = usage.get(
-                "completion_tokens", self.usage["output_tokens"]
-            )
-            self.usage["total_tokens"] = usage.get(
-                "total_tokens", self.usage["total_tokens"]
-            )
+            self._chat_usage.update(usage)
 
         choices = chunk.get("choices", [])
         if not choices:
@@ -587,15 +609,7 @@ class OpenAIResponsesTransformer(BaseTransformer):
                     }
                 )
 
-        usage = response.get("usage", {})
-        response_usage = {
-            "input_tokens": usage.get("prompt_tokens", 0),
-            "output_tokens": usage.get("completion_tokens", 0),
-            "total_tokens": usage.get("total_tokens", 0),
-        }
-        cached_tokens = self._cached_prompt_tokens(usage)
-        if cached_tokens:
-            response_usage["input_tokens_details"] = {"cached_tokens": cached_tokens}
+        response_usage = _response_usage(response.get("usage") or {})
         return {
             "id": response.get("id", f"resp_{uuid.uuid4().hex}"),
             "object": "response",
@@ -1126,15 +1140,6 @@ class OpenAIResponsesTransformer(BaseTransformer):
         if isinstance(effort, str) and effort.lower() == "none":
             return False
         return True
-
-    def _cached_prompt_tokens(self, usage: dict[str, Any]) -> int:
-        details = usage.get("prompt_tokens_details")
-        if isinstance(details, dict):
-            cached = details.get("cached_tokens")
-            if isinstance(cached, int):
-                return cached
-        cached = usage.get("cached_tokens")
-        return cached if isinstance(cached, int) else 0
 
     def _make_error_response(self, message: str) -> dict[str, Any]:
         return {
