@@ -19,6 +19,22 @@ from .images import openai_responses_input_content_to_chat
 from .reasoning import encrypt_reasoning, extract_reasoning_from_responses_item
 
 
+def _response_output(
+    output: list[dict[str, Any]], truncated: bool, *, already_done: int = 0
+) -> dict[str, Any]:
+    """Mark the last pending item if generation reached its output limit."""
+    if not truncated:
+        return {"status": "completed", "output": output}
+
+    if len(output) > already_done:
+        output[-1]["status"] = "incomplete"
+    return {
+        "status": "incomplete",
+        "incomplete_details": {"reason": "max_output_tokens"},
+        "output": output,
+    }
+
+
 @dataclass
 class _ResponsesToolCallState:
     name: str = ""
@@ -44,6 +60,8 @@ class ResponsesStreamState:
         self.reasoning_closed = False
         self.reasoning_content = ""
         self.reasoning_id = ""
+        self.output: list[dict[str, Any]] = []
+        self.truncated = False
         self.completed = False
 
     def process_chunk(
@@ -83,6 +101,8 @@ class ResponsesStreamState:
             return events
 
         choice = choices[0]
+        if choice.get("finish_reason") == "length":
+            self.truncated = True
         delta = choice.get("delta", {}) or {}
 
         # Reasoning item must come first so the harness sees the chain-of-thought
@@ -253,6 +273,8 @@ class ResponsesStreamState:
 
         events: list[dict[str, Any]] = []
 
+        # A tool delta can close reasoning before a tool name ever arrives.
+        already_done = len(self.output)
         # Close reasoning if it never got closed by content/tools.
         events.extend(self._close_reasoning())
 
@@ -266,16 +288,15 @@ class ResponsesStreamState:
                 }
             )
             events.append(
-                {
-                    "type": "response.output_item.done",
-                    "output_index": self.message_output_index,
-                    "item": {
+                self._output_item_done(
+                    self.message_output_index,
+                    {
                         "type": "message",
                         "role": "assistant",
                         "status": "completed",
                         "content": [{"type": "output_text", "text": self.text_content}],
                     },
-                }
+                )
             )
 
         for tool_index in sorted(self.tool_calls):
@@ -292,49 +313,8 @@ class ResponsesStreamState:
                 }
             )
             events.append(
-                {
-                    "type": "response.output_item.done",
-                    "output_index": output_index,
-                    "item": {
-                        "type": "function_call",
-                        "id": tool_state.fc_id or f"fc_{uuid.uuid4().hex[:24]}",
-                        "call_id": tool_state.call_id,
-                        "name": tool_state.name,
-                        "arguments": tool_state.arguments,
-                        "status": "completed",
-                    },
-                }
-            )
-
-        output: list[dict[str, Any]] = []
-        if self.reasoning_started:
-            output.append(
-                {
-                    "type": "reasoning",
-                    "id": self.reasoning_id,
-                    "summary": [
-                        {"type": "summary_text", "text": self.reasoning_content}
-                    ],
-                    "content": [
-                        {"type": "reasoning_text", "text": self.reasoning_content}
-                    ],
-                    "encrypted_content": encrypt_reasoning(self.reasoning_content),
-                    "status": "completed",
-                }
-            )
-        if self.text_started:
-            output.append(
-                {
-                    "type": "message",
-                    "role": "assistant",
-                    "status": "completed",
-                    "content": [{"type": "output_text", "text": self.text_content}],
-                }
-            )
-        for tool_index in sorted(self.tool_calls):
-            tool_state = self.tool_calls[tool_index]
-            if tool_state.started:
-                output.append(
+                self._output_item_done(
+                    output_index,
                     {
                         "type": "function_call",
                         "id": tool_state.fc_id or f"fc_{uuid.uuid4().hex[:24]}",
@@ -342,25 +322,39 @@ class ResponsesStreamState:
                         "name": tool_state.name,
                         "arguments": tool_state.arguments,
                         "status": "completed",
-                    }
+                    },
                 )
+            )
 
+        result = _response_output(
+            self.output, self.truncated, already_done=already_done
+        )
         events.append(
             {
-                "type": "response.completed",
+                "type": f"response.{result['status']}",
                 "response": {
                     "id": self.response_id,
                     "object": "response",
                     "created_at": int(time.time()),
-                    "status": "completed",
                     "model": self.model,
-                    "output": output,
+                    **result,
                     "usage": self.usage.copy(),
                 },
             }
         )
         self.completed = True
         return events
+
+    def _output_item_done(
+        self, output_index: int, item: dict[str, Any]
+    ) -> dict[str, Any]:
+        # The item in the done event and the one in the final response must agree.
+        self.output.append(item)
+        return {
+            "type": "response.output_item.done",
+            "output_index": output_index,
+            "item": item,
+        }
 
     def _close_reasoning(self) -> list[dict[str, Any]]:
         if not self.reasoning_started or self.reasoning_closed:
@@ -381,10 +375,9 @@ class ResponsesStreamState:
                 "summary_index": 0,
                 "part": {"type": "summary_text", "text": self.reasoning_content},
             },
-            {
-                "type": "response.output_item.done",
-                "output_index": 0,
-                "item": {
+            self._output_item_done(
+                0,
+                {
                     "type": "reasoning",
                     "id": self.reasoning_id,
                     "summary": [
@@ -396,7 +389,7 @@ class ResponsesStreamState:
                     "encrypted_content": encrypt_reasoning(self.reasoning_content),
                     "status": "completed",
                 },
-            },
+            ),
         ]
 
 
@@ -600,9 +593,8 @@ class OpenAIResponsesTransformer(BaseTransformer):
             "id": response.get("id", f"resp_{uuid.uuid4().hex}"),
             "object": "response",
             "created_at": response.get("created", int(time.time())),
-            "status": "completed",
             "model": original_request.get("model", response.get("model", "unknown")),
-            "output": output_items,
+            **_response_output(output_items, choice.get("finish_reason") == "length"),
             "usage": response_usage,
         }
 
