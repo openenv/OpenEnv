@@ -60,7 +60,8 @@ last `<answer></answer>` block is scored, so the model may reason before it.
   drawing costs reward.
 - `records`: hole-table records are matched one to one. Missing and extra
   records score 0.
-- `multiset`: F1 between the printed strings, counting repeats.
+- `multiset`: F1 between the printed strings, counting repeats. Entries that
+  are objects or lists count as wrong predictions.
 - `envelope`: `fields`, with length and width accepted in either order.
 
 Numbers match within 0.0051. Strings compare after case folding and removing

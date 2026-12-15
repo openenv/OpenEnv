@@ -103,6 +103,13 @@ class TestScoring:
         gold = ["4X Ø6.6 THRU"]
         assert score(wrap(json.dumps(["4x ⌀6,6 through"])), gold, "multiset") == 1.0
 
+    def test_multiset_counts_non_string_entries_against_precision(self):
+        gold = ["4X Ø6.6 THRU", "M8x1.25"]
+        assert score(wrap(json.dumps(gold)), gold, "multiset") == 1.0
+        junk = gold + [{"callout": "M8x1.25"}, ["4X Ø6.6 THRU"]]
+        assert score(wrap(json.dumps(junk)), gold, "multiset") == pytest.approx(2 / 3)
+        assert score(wrap(json.dumps([{"a": 1}])), [], "multiset") == 0.0
+
     def test_unknown_scorer_raises(self):
         with pytest.raises(ValueError):
             score(wrap("{}"), {}, "exact_match")

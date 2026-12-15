@@ -197,7 +197,11 @@ def score_records(pred: Any, gold: Any) -> float:
 
 
 def score_multiset(pred: Any, gold: Any) -> float:
-    """F1 between the printed strings, counting repeats."""
+    """F1 between the printed strings, counting repeats.
+
+    Entries that are objects or lists can never match, but they still count as
+    predictions, so they lower precision instead of being ignored.
+    """
     if not isinstance(pred, list):
         return 0.0
     if not gold and not pred:
@@ -205,7 +209,7 @@ def score_multiset(pred: Any, gold: Any) -> float:
     predicted = Counter(norm(x) for x in pred if not isinstance(x, (dict, list)))
     expected = Counter(norm(x) for x in gold)
     common = sum((predicted & expected).values())
-    total = sum(predicted.values()) + sum(expected.values())
+    total = len(pred) + sum(expected.values())
     return 2 * common / total if total else 0.0
 
 
