@@ -37,6 +37,8 @@ def _response_usage(usage: dict[str, Any]) -> dict[str, Any]:
     reasoning = (
         completion.get("reasoning_tokens") if isinstance(completion, dict) else None
     )
+    if not isinstance(reasoning, int):
+        reasoning = usage.get("reasoning_tokens")
     return {
         "input_tokens": usage.get("prompt_tokens", 0),
         "output_tokens": usage.get("completion_tokens", 0),
