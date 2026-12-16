@@ -221,6 +221,71 @@ class TestEdgeCases:
         assert compute_reward("(100)", r"\boxed{-100}") == 1.0
 
 
+class TestNegativePercentInParentheses:
+    """Accounting negatives with the percent sign inside or outside the parentheses."""
+
+    @pytest.mark.parametrize(
+        "text, fraction, points",
+        [
+            ("(5.2%)", -0.052, -5.2),
+            ("(5.2)%", -0.052, -5.2),
+            (r"(5.2\%)", -0.052, -5.2),
+            (r"(5.2)\%", -0.052, -5.2),
+            ("(5.2 %)", -0.052, -5.2),
+            ("(1,250%)", -12.5, -1250.0),
+            # Unchanged forms
+            ("5.2%", 0.052, 5.2),
+            ("-5.2%", -0.052, -5.2),
+            ("(5.2)", -5.2, -5.2),
+            ("$(1,234)", -1234.0, -1234.0),
+        ],
+    )
+    def test_parse_number(self, text, fraction, points):
+        assert parse_number(text) == pytest.approx(fraction)
+        assert parse_number(text, convert_percent=False) == pytest.approx(points)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "(5.2%",
+            "5.2%)",
+            "(5.2",
+            "(-5.2%)",
+            "(-5.2)%",
+            "-(5.2%)",
+            "(about 5.2%)",
+            "(5.2%) decrease",
+            r"\(5.2\%\)",
+        ],
+    )
+    def test_malformed_or_double_negative_is_rejected(self, text):
+        assert parse_number(text) is None
+        assert parse_number(text, convert_percent=False) is None
+        for truth in (r"\boxed{-0.052}", r"\boxed{0.052}", r"\boxed{-5.2}"):
+            assert compute_reward(text, truth) == 0.0
+
+    @pytest.mark.parametrize("answer", ["(5.2%)", "(5.2)%", r"\boxed{(5.2\%)}"])
+    def test_reward(self, answer):
+        assert compute_reward(answer, r"\boxed{-0.052}") == 1.0
+        assert compute_reward(answer, r"\boxed{-5.2\%}") == 1.0
+        # Percentage points, as for "-5.2%"
+        assert compute_reward(answer, r"\boxed{-5.2}") == 1.0
+        # Wrong sign
+        assert compute_reward(answer, r"\boxed{0.052}") == 0.0
+        assert compute_reward(answer, r"\boxed{5.2}") == 0.0
+        # Wrong magnitude: 5.2 vs 5.3 is a 1.9% relative error
+        assert compute_reward(answer, r"\boxed{-0.053}") == 0.0
+        assert compute_reward(answer, r"\boxed{-5.3}") == 0.0
+
+    def test_parentheses_without_percent_are_not_a_percentage(self):
+        assert compute_reward("(5.2)", r"\boxed{-5.2\%}") == 0.0
+
+    def test_reward_multiple_values(self):
+        gt = r"2023: \boxed{-0.052}, 2024: \boxed{0.031}"
+        assert compute_reward("2023: (5.2%), 2024: 3.1%", gt) == 1.0
+        assert compute_reward("2023: (5.2)%, 2024: (3.1)%", gt) == 0.0
+
+
 class TestHelperFunctions:
     """Test helper functions used in reward computation."""
 
