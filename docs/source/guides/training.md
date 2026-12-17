@@ -19,6 +19,7 @@ These frameworks and platforms train on OpenEnv environments. If your project su
 
 | Framework | Example |
 |---|---|
+| [AReaL](https://github.com/areal-project/AReaL) | [OpenEnv RL examples](https://github.com/areal-project/AReaL/tree/main/examples/openenv) (async multi-turn GRPO on Echo and GridWorld) |
 | [ART](https://art.openpipe.ai) | [OpenEnv integration](https://art.openpipe.ai/integrations/openenv-integration) |
 | [Lightning AI](https://lightning.ai) | [OpenEnv templates](https://lightning.ai/templates?section=featured&query=openenv) |
 | [Miles](https://github.com/radixark/miles) | [GRPO on Terminal-Bench 2](https://github.com/radixark/miles/tree/main/examples/experimental/openenv) |
