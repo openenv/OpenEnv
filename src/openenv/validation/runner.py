@@ -588,6 +588,7 @@ def run_validation(
     max_level: Level = Level.SEMANTIC,
     skip_build: bool = False,
     policy: SeverityPolicy | None = None,
+    load_grader_entry_points: bool = False,
     provider=None,
     artifacts_dir: Path | None = None,
     report_target: str | None = None,
@@ -614,6 +615,8 @@ def run_validation(
             Skip the image build; build-dependent checks SKIP with a reason.
         policy ([`~openenv.validation.policy.SeverityPolicy`], *optional*):
             `None` chooses v1 for static and v2 for runtime/semantic ceilings.
+        load_grader_entry_points (`bool`, *optional*, defaults to `False`):
+            Register installed graders for check ids in the local policy lane.
         provider ([`~openenv.validation.providers.ValidationProvider`], *optional*):
             Validation-only provider; defaults to Docker-local for runtime runs.
         artifacts_dir (`Path`, *optional*):
@@ -651,6 +654,8 @@ def run_validation(
 
     parser = default_parser_registry().parser_for(signature)
     graders = default_grader_registry(policy)
+    if load_grader_entry_points:
+        graders.load_entry_points(allowed_check_ids=policy.entries_for_lane(Lane.LOCAL))
     manifest: NormalizedManifest | None = None
     results: list[CheckResult] = []
     selected = {}

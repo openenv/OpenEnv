@@ -1,10 +1,13 @@
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 from conftest import FIXTURES
+from openenv.validation.policy import load_policy
 from openenv.validation.report import ValidationReport, ValidationReportV2
 
 REPO_ROOT = Path(__file__).parent.parent.parent
@@ -126,6 +129,99 @@ def test_unknown_level_is_an_internal_error():
 def test_unknown_policy_is_an_internal_error():
     result = _validate(str(FIXTURES / "served_min_pass"), "--policy", "nope")
     assert result.returncode == 3, result.stdout + result.stderr
+
+
+def test_policy_file_runs_installed_graders_with_matching_local_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    (tmp_path / "validation_demo.py").write_text(
+        dedent(
+            """\
+            from openenv.validation.report import CheckResult
+            from openenv.validation.types import CheckStatus, Level
+
+
+            class ConfiguredCheck:
+                check_id = "static.configured_check"
+                level = Level.STATIC
+                requires_capabilities = frozenset()
+                requires_provider = frozenset()
+                depends_on = ()
+
+                def applies_to(self, manifest):
+                    return True
+
+                def run(self, subject):
+                    return CheckResult(
+                        check_id=self.check_id, status=CheckStatus.FAIL, duration_s=0
+                    )
+
+
+            class UnconfiguredCheck(ConfiguredCheck):
+                check_id = "static.unconfigured_check"
+            """
+        )
+    )
+    dist = tmp_path / "validation_demo-0.1.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: validation-demo\nVersion: 0.1\n"
+    )
+    (dist / "entry_points.txt").write_text(
+        "[openenv.validation.graders]\n"
+        "configured = validation_demo:ConfiguredCheck\n"
+        "unconfigured = validation_demo:UnconfiguredCheck\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path), prepend=os.pathsep)
+
+    policy = load_policy("v1").model_dump(mode="json")
+    policy["policy_version"] = "local-grader-v1"
+    policy["entries"].append(
+        {
+            "check_id": "static.configured_check",
+            "level": 1,
+            "lane": "local",
+            "severity": "fail",
+        }
+    )
+    policy_file = tmp_path / "policy.json"
+    policy_file.write_text(json.dumps(policy))
+    args = (str(FIXTURES / "served_min_pass"), "--level", "static", "--json")
+
+    default_run = _validate(*args)
+    assert default_run.returncode == 0, default_run.stdout + default_run.stderr
+    default_report = ValidationReport.model_validate_json(default_run.stdout)
+    assert all(
+        check.check_id not in {"static.configured_check", "static.unconfigured_check"}
+        for check in default_report.results
+    )
+
+    plugin_run = _validate(*args, "--policy-file", str(policy_file))
+    assert plugin_run.returncode == 1, plugin_run.stdout + plugin_run.stderr
+    report = ValidationReport.model_validate_json(plugin_run.stdout)
+    assert report.policy_version == "local-grader-v1"
+    assert report.verdict.value == "fail"
+    checks = {check.check_id: check.status.value for check in report.results}
+    assert checks["static.manifest"] == "pass"
+    assert checks["static.configured_check"] == "fail"
+    assert "static.unconfigured_check" not in checks
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        (["--policy", "v1"], "--policy-file cannot be combined with --policy"),
+        (["--url", "http://localhost:8000"], "--policy-file requires a package"),
+    ],
+)
+def test_policy_file_rejects_conflicting_modes(tmp_path: Path, args, message):
+    policy_file = tmp_path / "policy.json"
+    policy_file.write_text(load_policy().model_dump_json())
+
+    result = _validate("--policy-file", str(policy_file), *args)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert message in result.stderr
 
 
 def test_unpinned_judge_fails_static_manifest():
