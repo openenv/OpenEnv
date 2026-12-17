@@ -40,6 +40,9 @@ dependencies = [
 [project.optional-dependencies]
 # `pip install openenv` includes the full runtime; the extras below are
 # optional integrations.
+blinkvm = [
+    "blinkvm>=1.0.4",
+]
 daytona = [
     "daytona>=0.136.0,<3",
     "pyyaml>=6.0",
