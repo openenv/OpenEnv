@@ -353,10 +353,25 @@ class HFSandboxProvider(ContainerProvider):
             )
             return self._proxy.start()
         except Exception:
-            self.stop_container()
+            # Surface the start failure, not a secondary cleanup error. Any
+            # handle whose cleanup failed is retained for stop_container().
+            try:
+                self.stop_container()
+            except Exception:
+                logger.warning(
+                    "HF sandbox cleanup after a failed start did not complete; "
+                    "call stop_container() to retry."
+                )
             raise
 
     def stop_container(self) -> None:
+        """Stop the local proxy and kill the sandbox.
+
+        Both steps are always attempted. A handle is cleared only once its
+        shutdown succeeds; if either step fails, the first error is raised and
+        the failed handle is retained so a later call can retry, instead of
+        losing track of a sandbox that may still be running (and billing).
+        """
         proxy_error: RuntimeError | None = None
         if self._proxy is not None:
             try:
@@ -364,13 +379,17 @@ class HFSandboxProvider(ContainerProvider):
                 self._proxy = None
             except RuntimeError as exc:
                 proxy_error = exc
+        kill_error: Exception | None = None
         if self._sandbox is not None:
-            sandbox = self._sandbox
-            self._sandbox = None
-            with suppress(Exception):
-                sandbox.kill()
+            try:
+                self._sandbox.kill()
+                self._sandbox = None
+            except Exception as exc:
+                kill_error = exc
         if proxy_error is not None:
             raise proxy_error
+        if kill_error is not None:
+            raise kill_error
 
     def wait_for_ready(self, base_url: str, timeout_s: float = 120.0) -> None:
         deadline = time.time() + timeout_s
