@@ -1,0 +1,9 @@
+# A scripted engine for the squares task (no model): reply k of each member, as [text, [[tool, args], ...]].
+agent1:
+  - ["I take 1-3.", [[post, {message: "agent1: I take 1-3"}]]]
+  - ["", [[write_file, {path: /app/out/1.txt, content: "1"}], [write_file, {path: /app/out/2.txt, content: "4"}], [write_file, {path: /app/out/3.txt, content: "9"}]]]
+  - ["done", [[finish, {}]]]
+agent2:
+  - ["", [[read_board, {}]]]
+  - ["", [[write_file, {path: /app/out/4.txt, content: "16"}], [write_file, {path: /app/out/5.txt, content: "25"}], [write_file, {path: /app/out/6.txt, content: "36"}]]]
+  - ["done", [[finish, {}]]]

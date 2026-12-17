@@ -1539,3 +1539,9 @@ def _attached_volumes(api: Any, repo_id: str) -> list[Any]:
 def _attached_mount_paths(api: Any, repo_id: str) -> set[str]:
     """Mount paths currently attached to `repo_id`."""
     return {getattr(v, "mount_path", None) for v in _attached_volumes(api, repo_id)}
+
+
+# `openenv harbor team ...`: multi-agent teams (RFC 016).
+from .harbor_team import register as _register_team  # noqa: E402
+
+_register_team(app)
