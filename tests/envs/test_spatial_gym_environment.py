@@ -68,6 +68,34 @@ def test_wrong_line_scores_zero(sparc_rows):
     assert obs.done and not obs.solved and obs.reward == 0.0
 
 
+def test_step_budgets_share_preprocessing_without_sharing_limits(
+    sparc_rows, monkeypatch
+):
+    from spatial_gym_env.server import spatial_gym_environment
+
+    make = spatial_gym_environment.gym.make
+    builds = []
+
+    def count_builds(*args, **kwargs):
+        builds.append(args[0])
+        return make(*args, **kwargs)
+
+    monkeypatch.setattr(spatial_gym_environment, "_TEMPLATES", {})
+    monkeypatch.setattr(spatial_gym_environment.gym, "make", count_builds)
+    row = one_per_level(sparc_rows)[0]
+    short, long = SpatialGymEnvironment(), SpatialGymEnvironment()
+    start = short.reset(puzzle_id=row["id"], max_steps=1)
+    long.reset(puzzle_id=row["id"], max_steps=3)
+    illegal = next(a for a in range(4) if a not in start.legal_actions)
+    action = SpatialGymAction(action=illegal)
+
+    assert short.step(action).done
+    assert not long.step(action).done
+    assert not long.step(action).done
+    assert long.step(action).done
+    assert builds == ["Spatial-Gym"]
+
+
 def test_backtracking_undoes_a_move(sparc_rows):
     row = one_per_level(sparc_rows)[1]
     env = SpatialGymEnvironment()
