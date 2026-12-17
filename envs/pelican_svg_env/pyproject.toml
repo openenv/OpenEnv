@@ -8,7 +8,7 @@ version = "0.1.2"
 description = "Pelican SVG Environment for OpenEnv"
 requires-python = ">=3.10"
 dependencies = [
-    "openenv>=0.2.2",
+    "openenv>=0.5.0",
     "fastapi>=0.115.0",
     "pydantic>=2.0.0",
     "uvicorn[standard]>=0.24.0",

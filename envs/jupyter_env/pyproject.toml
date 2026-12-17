@@ -14,7 +14,7 @@ version = "0.1.0"
 description = "Jupyter notebook environment for OpenEnv backed by E2B Code Interpreter"
 requires-python = ">=3.10"
 dependencies = [
-    "openenv>=0.2.2",
+    "openenv>=0.8.0",
     "e2b-code-interpreter>=1.0.0",
     "fastapi>=0.115.0",
     "fastmcp>=3.0.0",
