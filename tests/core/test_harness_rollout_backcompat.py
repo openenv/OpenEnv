@@ -25,6 +25,7 @@ ROLLOUT_PUBLIC_NAMES = [
     "RolloutEvent",
     "SessionMCPBridge",
     "StepEnvSessionAdapter",
+    "ToolArgumentError",
     "ToolResult",
     "ToolTraceEntry",
     "TraceEntry",

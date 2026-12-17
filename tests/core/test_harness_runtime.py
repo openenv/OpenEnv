@@ -26,6 +26,7 @@ from openenv.core.harness import (
     VerifyResult,
 )
 from openenv.core.llm_client import LLMResponse, ToolCall
+from pydantic import BaseModel, ValidationError
 
 
 class FakeSyncEnv:
@@ -285,6 +286,28 @@ class TestSessionMCPBridge:
         assert response["error"]["message"] == "Unknown tool: missing"
         assert response["id"] == 9
 
+    def test_missing_tool_argument_returns_invalid_params(self):
+        session = StepEnvSessionAdapter(
+            client=FakeSyncEnv(),
+            tool_specs=[Tool(name="advance", description="", input_schema={})],
+            action_builder=lambda name, arguments: int(arguments["value"]),
+            initial_messages_builder=lambda result, task: [
+                {"role": "user", "content": "go"}
+            ],
+        )
+
+        response = SessionMCPBridge(session).handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "advance", "arguments": {}},
+            }
+        )
+
+        assert response["error"]["code"] == -32602  # INVALID_PARAMS
+        assert response["error"]["message"] == "Missing required argument: value"
+
     def test_reserved_tool_returns_jsonrpc_error(self):
         class ReservedSession:
             def list_tools(self):
@@ -443,6 +466,106 @@ class TestMCPHarnessAdapter:
         )
 
         assert session.verified is False
+
+    @pytest.mark.parametrize(
+        ("bad_call", "expected_error"),
+        [
+            (ToolCall(id="c1", name="finsh", args={}), "Unknown tool: finsh"),
+            (
+                ToolCall(id="c1", name="advance", args={}),
+                "Missing required argument: value",
+            ),
+            (
+                ToolCall(id="c1", name="advance", args={"value": "x"}),
+                "invalid literal for int() with base 10: 'x'",
+            ),
+            (
+                ToolCall(id="c1", name="advance", args={"value": [1]}),
+                "value must be a number",
+            ),
+        ],
+    )
+    def test_run_white_box_returns_tool_errors_to_model(self, bad_call, expected_error):
+        def build_action(name, arguments):
+            # Mirrors the built-in builders, e.g. int(arguments["action_id"]).
+            if name == "advance":
+                if isinstance(arguments.get("value"), list):
+                    raise TypeError("value must be a number")
+                return int(arguments["value"])
+            return name
+
+        env = FakeSyncEnv()
+        session = StepEnvSessionAdapter(
+            client=env,
+            tool_specs=[
+                Tool(name="advance", description="", input_schema={}),
+                Tool(name="finish", description="", input_schema={}),
+            ],
+            action_builder=build_action,
+            initial_messages_builder=lambda result, task: [
+                {"role": "user", "content": "go"}
+            ],
+        )
+        replies = iter(
+            [
+                LLMResponse(content="", tool_calls=[bad_call]),
+                LLMResponse(
+                    content="",
+                    tool_calls=[ToolCall(id="c2", name="finish", args={})],
+                ),
+            ]
+        )
+
+        result = MCPHarnessAdapter().run_white_box(
+            model_step=lambda messages, tools, sampling: ModelStepResult(
+                response=next(replies)
+            ),
+            session=session,
+            limits=HarnessRunLimits(max_turns=3),
+        )
+
+        assert result.done is True
+        assert result.messages[2] == {
+            "role": "tool",
+            "tool_call_id": "c1",
+            "name": bad_call.name,
+            "content": f"Error: {expected_error}",
+        }
+        assert result.tool_trace[0].result.error == expected_error
+        assert env.step_calls == ["finish"]
+
+    def test_run_white_box_propagates_errors_after_the_environment_steps(self):
+        class StrictObservation(BaseModel):
+            text: str
+
+        class InvalidObservationEnv(FakeSyncEnv):
+            def step(self, action):
+                super().step(action)
+                # A client parsing the server's reply after the step ran.
+                return StrictObservation.model_validate({"text": None})
+
+        env = InvalidObservationEnv()
+        session = StepEnvSessionAdapter(
+            client=env,
+            tool_specs=[Tool(name="advance", description="", input_schema={})],
+            action_builder=lambda name, arguments: name,
+            initial_messages_builder=lambda result, task: [
+                {"role": "user", "content": "go"}
+            ],
+        )
+
+        with pytest.raises(ValidationError):
+            MCPHarnessAdapter().run_white_box(
+                model_step=lambda messages, tools, sampling: ModelStepResult(
+                    response=LLMResponse(
+                        content="",
+                        tool_calls=[ToolCall(id="c1", name="advance", args={})],
+                    )
+                ),
+                session=session,
+                limits=HarnessRunLimits(max_turns=2),
+            )
+        assert env.step_calls == ["advance"]
 
 
 class TestBuildHarnessRolloutFunc:
