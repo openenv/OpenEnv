@@ -3,30 +3,70 @@
 """
 Daytona container provider for running OpenEnv environments in Daytona cloud sandboxes.
 
-Requires the ``daytona`` SDK: ``pip install 'daytona>=0.10,<1'``
+Uses the Daytona v2 API through the ``daytona`` SDK: ``pip install 'openenv[daytona]'``
 """
 
 from __future__ import annotations
 
 import os
+import pathlib
+import re
 import shlex
+import threading
 import time
 from typing import Any, Callable, Dict, Optional
 
 from ._server_config import parse_dockerfile_cmd, parse_openenv_app_field
 from .providers import ContainerProvider
 
+# Seconds to wait for the image's CMD to exit before treating it as the server.
+_ENTRYPOINT_GRACE_S = 3.0
+
+# Dockerfile written into the build context while it is uploaded.
+_BUILD_DOCKERFILE_NAME = ".openenv-daytona.Dockerfile"
+_BUILD_CONTEXT_LOCK = threading.Lock()
+
+
+def _resolve_from_args(dockerfile_content: str) -> str:
+    """Substitute global ``ARG`` defaults into ``FROM`` lines.
+
+    Daytona seeds the base image before the build runs, so ``FROM ${BASE_IMAGE}``
+    must name a literal image. Only ``ARG``s declared before the first ``FROM``
+    are in scope for ``FROM`` lines.
+    """
+    lines = dockerfile_content.split("\n")
+    defaults: Dict[str, str] = {}
+    for line in lines:
+        if re.match(r"\s*FROM\s", line, re.IGNORECASE):
+            break
+        match = re.match(r"\s*ARG\s+(\w+)=(\S+)\s*$", line, re.IGNORECASE)
+        if match:
+            defaults[match[1]] = match[2]
+
+    def substitute(match: re.Match) -> str:
+        return defaults.get(match[1] or match[2], match[0])
+
+    return "\n".join(
+        re.sub(r"\$\{(\w+)\}|\$(\w+)", substitute, line)
+        if re.match(r"\s*FROM\s", line, re.IGNORECASE)
+        else line
+        for line in lines
+    )
+
 
 class DaytonaProvider(ContainerProvider):
     """
     Container provider that runs environments in Daytona cloud sandboxes.
 
-    Example:
-        >>> provider = DaytonaProvider(api_key="your-key")
-        >>> image = DaytonaProvider.image_from_dockerfile("envs/echo_env/server/Dockerfile")
-        >>> base_url = provider.start_container(image)
-        >>> provider.wait_for_ready(base_url)
-        >>> provider.stop_container()
+    Examples:
+
+    ```python
+    provider = DaytonaProvider(api_key="your-key")
+    image = DaytonaProvider.image_from_dockerfile("envs/echo_env/server/Dockerfile")
+    base_url = provider.start_container(image)
+    provider.wait_for_ready(base_url)
+    provider.stop_container()
+    ```
     """
 
     _dockerfile_registry: Dict[str, Dict[str, Any]] = {}
@@ -40,6 +80,7 @@ class DaytonaProvider(ContainerProvider):
         public: bool = False,
         resources: Optional[Any] = None,
         auto_stop_interval: int = 15,
+        max_lifetime_seconds: int = 86400,
         target: Optional[str] = None,
         on_snapshot_create_logs: Optional[Callable[[str], None]] = None,
         cmd: Optional[str] = None,
@@ -47,40 +88,55 @@ class DaytonaProvider(ContainerProvider):
     ):
         """
         Args:
-            image: Docker image, snapshot reference, or ``"dockerfile:<path>"``
-                source to use when ``start_container()`` is called without an
-                image.
-            env_vars: Environment variables to use when ``start_container()`` is
-                called without explicit ``env_vars``.
-            api_key: Daytona API key. Falls back to ``DAYTONA_API_KEY`` env var.
-            public: If True, the sandbox preview is publicly accessible.
-            resources: Optional ``daytona.Resources`` instance for CPU/memory.
-            auto_stop_interval: Minutes of inactivity before auto-stop (0 disables).
-            target: Daytona target region (e.g. "us").
-            on_snapshot_create_logs: Callback for snapshot build log lines.
-            cmd: Shell command to start the server inside the sandbox.
-            create_timeout: Seconds to wait for sandbox creation (default 300).
+            image (`str`, *optional*):
+                Registry image reference (e.g. `"python:3.12-slim"`), `"snapshot:<name>"`
+                for an image already registered in the Daytona project (Daytona v0
+                snapshots are migrated as images of the same name), or the
+                `"dockerfile:<path>"` reference returned by [`~DaytonaProvider.image_from_dockerfile`].
+                Used when `start_container()` is called without an image.
+            env_vars (`dict[str, str]`, *optional*):
+                Environment variables to use when `start_container()` is called
+                without explicit `env_vars`.
+            api_key (`str`, *optional*):
+                Daytona API key. Falls back to the `DAYTONA_API_KEY` environment variable.
+            public (`bool`, *optional*, defaults to `False`):
+                Expose port 8000 publicly, so the preview URL works without a token.
+            resources (`daytona.v2.Resources`, *optional*):
+                Sandbox size. CPU is in cores (1 core = 2 vCPUs), memory and disk in GiB.
+            auto_stop_interval (`int`, *optional*, defaults to `15`):
+                Minutes without activity before the sandbox is deleted. `0` disables
+                the idle timeout.
+            max_lifetime_seconds (`int`, *optional*, defaults to `86400`):
+                Seconds after creation when the sandbox is deleted regardless of
+                activity. Daytona always applies a lifetime to a sandbox (300 seconds
+                when none is set), so long-running sessions need a large value.
+            target (`str`, *optional*):
+                Daytona region for the sandbox and its image (e.g. `"us"` or `"eu"`).
+                Defaults to the project's default region.
+            on_snapshot_create_logs (`Callable[[str], None]`, *optional*):
+                Called with chunks of build output while a `"dockerfile:"` image builds.
+            cmd (`str`, *optional*):
+                Shell command that starts the server inside the sandbox.
+            create_timeout (`float`, *optional*, defaults to `300`):
+                Seconds to wait for the image to be ready and for the sandbox to start.
                 Heavy images (e.g. with Playwright/Chromium) may need more.
         """
         from daytona import Daytona, DaytonaConfig
 
-        config_kwargs: Dict[str, Any] = {}
         resolved_key = api_key or os.environ.get("DAYTONA_API_KEY")
-        if resolved_key:
-            config_kwargs["api_key"] = resolved_key
-        if target:
-            config_kwargs["target"] = target
-
-        self._daytona = Daytona(DaytonaConfig(**config_kwargs))
+        self._daytona = Daytona(DaytonaConfig(api_key=resolved_key)).v2
         self._image = image
         self._env_vars = env_vars
         self._public = public
         self._resources = resources
         self._auto_stop_interval = auto_stop_interval
+        self._max_lifetime_seconds = max_lifetime_seconds
+        self._target = target
         self._on_snapshot_create_logs = on_snapshot_create_logs
         self._cmd = cmd
         self._create_timeout = create_timeout
         self._sandbox: Any = None
+        self._server_process: Optional[str] = None
         self._preview_url: Optional[str] = None
 
     def _discover_server_cmd(self, sandbox: Any, port: int = 8000) -> str:
@@ -99,8 +155,9 @@ class DaytonaProvider(ContainerProvider):
                 "Pass an explicit cmd= to DaytonaProvider or start_container()."
             )
 
-        cat_resp = sandbox.process.exec(f"cat {shlex.quote(yaml_path)}", timeout=10)
-        content = cat_resp.result if hasattr(cat_resp, "result") else str(cat_resp)
+        content = sandbox.exec(
+            f"cat {shlex.quote(yaml_path)}", execution_timeout=10
+        ).stdout
         app = self._parse_app_field(content)
         if app is None:
             raise ValueError(
@@ -122,21 +179,19 @@ class DaytonaProvider(ContainerProvider):
         then falls back to a ``find`` command for the old layout.
         """
         # Fast path: modern Dockerfile layout
-        resp = sandbox.process.exec(
-            "test -f /app/env/openenv.yaml && echo found", timeout=10
-        )
-        out = resp.result if hasattr(resp, "result") else str(resp)
-        if "found" in (out or ""):
+        out = sandbox.exec(
+            "test -f /app/env/openenv.yaml && echo found", execution_timeout=10
+        ).stdout
+        if "found" in out:
             return "/app/env/openenv.yaml"
 
         # Fallback: search for it (redirect stderr so error messages
         # like "No such file or directory" don't get mistaken for paths).
-        resp = sandbox.process.exec(
+        path = sandbox.exec(
             "find /app -maxdepth 4 -name openenv.yaml -print -quit 2>/dev/null",
-            timeout=10,
-        )
-        path = (resp.result if hasattr(resp, "result") else str(resp) or "").strip()
-        if path and path.startswith("/"):
+            execution_timeout=10,
+        ).stdout.strip()
+        if path.startswith("/"):
             return path
 
         return None
@@ -172,12 +227,10 @@ class DaytonaProvider(ContainerProvider):
         ``--mount`` flags spread across continuation lines. Only leading
         ``--mount`` flags are removed (before the actual command starts).
 
-        Daytona's ``Image.from_dockerfile`` does not support BuildKit
-        ``--mount`` syntax.  This helper strips the flags so that standard
-        Dockerfiles (like the ones generated by ``openenv build``) can
-        be used directly.
+        Daytona v2 builds Dockerfiles with BuildKit, so
+        :meth:`image_from_dockerfile` does not apply this; it is kept for
+        callers that target builders without ``--mount`` support.
         """
-        import re
 
         def strip_leading_mounts(text: str) -> str:
             remaining = text
@@ -239,33 +292,32 @@ class DaytonaProvider(ContainerProvider):
         """Validate a Dockerfile and return a ``dockerfile:`` URI for
         :meth:`start_container`.
 
-        Eagerly validates the Dockerfile (existence, COPY sources,
-        BuildKit stripping) and stores the processed content in an
-        internal registry.  The actual ``daytona.Image`` is created
-        later inside ``start_container``.
+        Eagerly validates the Dockerfile (existence, COPY sources) and stores
+        it in an internal registry, with ``ARG`` defaults substituted into
+        ``FROM`` lines because Daytona needs a literal base image. The image
+        is built later inside ``start_container``, by uploading the build
+        context to Daytona. Daytona reuses the earlier image when the
+        Dockerfile and build context are unchanged.
 
         Args:
-            dockerfile_path: Path to the Dockerfile on disk.
-            context_dir: Build context directory.  Defaults to the
-                Dockerfile's grandparent directory, matching the
-                ``openenv init`` convention where Dockerfiles live in
-                ``<env>/server/Dockerfile`` and the build context is
-                ``<env>/``.  Pass explicitly for non-standard layouts
-                (e.g. ``context_dir="."`` for repo-root contexts).
+            dockerfile_path (`str`):
+                Path to the Dockerfile on disk.
+            context_dir (`str`, *optional*):
+                Build context directory. Defaults to the Dockerfile's grandparent
+                directory, matching the `openenv init` convention where Dockerfiles
+                live in `<env>/server/Dockerfile` and the build context is `<env>/`.
+                Pass explicitly for non-standard layouts (e.g. `context_dir="."` for
+                repo-root contexts).
 
         Returns:
-            A ``"dockerfile:<abs_path>"`` string to pass to
-            ``start_container``.
+            `str`: A `"dockerfile:<abs_path>"` string to pass to `start_container`.
 
         Raises:
             FileNotFoundError: If *dockerfile_path* does not exist.
-            ValueError: If *context_dir* is given but does not exist,
-                or if COPY sources in the Dockerfile cannot be found
-                under the resolved context directory.
+            ValueError: If *context_dir* is given but does not exist, or if COPY
+                sources in the Dockerfile cannot be found under the resolved context
+                directory.
         """
-        import pathlib
-        import re
-
         src = pathlib.Path(dockerfile_path).resolve()
         if not src.is_file():
             raise FileNotFoundError(f"Dockerfile not found: {dockerfile_path}")
@@ -280,12 +332,11 @@ class DaytonaProvider(ContainerProvider):
             ctx = src.parent.parent
 
         content = src.read_text()
-        stripped = cls.strip_buildkit_syntax(content)
 
         # Validate that COPY sources exist under the context directory.
         # This catches mismatches early (e.g. a Dockerfile expecting repo
         # root as context when we defaulted to the env directory).
-        for line in stripped.splitlines():
+        for line in content.splitlines():
             m = re.match(r"^\s*COPY\s+(?!--from=)(\S+)\s+", line, re.IGNORECASE)
             if not m:
                 continue
@@ -306,8 +357,8 @@ class DaytonaProvider(ContainerProvider):
         parsed_cmd = cls._parse_dockerfile_cmd(content)
 
         cls._dockerfile_registry[str(src)] = {
-            "stripped_content": stripped,
             "context_dir": str(ctx),
+            "dockerfile_content": _resolve_from_args(content),
             "server_cmd": parsed_cmd,
         }
 
@@ -321,31 +372,41 @@ class DaytonaProvider(ContainerProvider):
         **kwargs: Any,
     ) -> str:
         """
-        Create a Daytona sandbox from a Docker image or snapshot.
+        Create a Daytona sandbox and start the environment server in it.
 
-        Daytona does not execute the image's CMD (known bug — ENTRYPOINT
-        runs, CMD does not).  The server command is resolved in order:
+        Registry images are first imported into the Daytona project (Daytona
+        returns the existing image when the reference was already imported),
+        and `"dockerfile:"` images are built from their build context.
 
-        1. Explicit ``cmd`` passed to the constructor.
-        2. ``cmd`` key in ``**kwargs`` (popped before forwarding).
-        3. Auto-discovered from ``openenv.yaml`` inside the sandbox.
-        4. ``CMD`` parsed from the Dockerfile (when *image* came from
-           ``image_from_dockerfile``).
+        Daytona runs the image's ENTRYPOINT/CMD when the sandbox starts, as a
+        protected `entrypoint` process. When no `cmd` is given and that process
+        is still running after a few seconds, it is used as the server (OpenEnv
+        images start the server from their CMD). Otherwise the server command is
+        resolved in order and started in the background:
+
+        1. `cmd` key in `**kwargs` (popped before forwarding).
+        2. Explicit `cmd` passed to the constructor.
+        3. Auto-discovered from `openenv.yaml` inside the sandbox.
+        4. `CMD` parsed from the Dockerfile (when *image* came from
+           `image_from_dockerfile`).
 
         Args:
-            image: Docker image name (e.g. ``"echo-env:latest"``),
-                   ``"snapshot:<name>"`` to create from a pre-built snapshot,
-                   or ``"dockerfile:<path>"`` returned by
-                   :meth:`image_from_dockerfile`. May be omitted when supplied
-                   to the constructor.
-            port: Must be ``None`` or ``8000``. Daytona exposes port 8000
-                  via its preview proxy; other ports raise ``ValueError``.
-            env_vars: Environment variables forwarded to the sandbox.
-            **kwargs: ``cmd`` (str) to override the server command;
-                remaining kwargs passed through to ``Daytona.create()``.
+            image (`str`, *optional*):
+                Registry image reference (e.g. `"python:3.12-slim"`), `"snapshot:<name>"`
+                for an image already registered in the Daytona project, or the
+                `"dockerfile:<path>"` reference returned by [`~DaytonaProvider.image_from_dockerfile`].
+                May be omitted when supplied to the constructor.
+            port (`int`, *optional*):
+                Must be `None` or `8000`. The provider serves port 8000 through the
+                Daytona preview proxy; other ports raise `ValueError`.
+            env_vars (`dict[str, str]`, *optional*):
+                Environment variables set in the sandbox.
+            **kwargs:
+                `cmd` (`str`) to override the server command; remaining kwargs are
+                passed through to the Daytona v2 `create()` (e.g. `labels`).
 
         Returns:
-            HTTPS preview URL for the sandbox (base_url).
+            `str`: Signed HTTPS preview URL for port 8000 (the base_url), valid for 24 hours.
         """
         if port is not None and port != 8000:
             raise ValueError(
@@ -368,25 +429,9 @@ class DaytonaProvider(ContainerProvider):
         # CMD parsed from Dockerfile (populated for "dockerfile:" images).
         parsed_cmd: Optional[str] = None
 
-        # Build creation params
-        create_kwargs: Dict[str, Any] = {}
-        if effective_env_vars:
-            create_kwargs["env_vars"] = effective_env_vars
-        if self._public:
-            create_kwargs["public"] = True
-        if self._auto_stop_interval != 15:
-            create_kwargs["auto_stop_interval"] = self._auto_stop_interval
-
         if effective_image.startswith("snapshot:"):
-            from daytona import CreateSandboxFromSnapshotParams
-
-            snapshot_name = effective_image[len("snapshot:") :]
-            params = CreateSandboxFromSnapshotParams(
-                snapshot=snapshot_name, **create_kwargs
-            )
+            source = effective_image[len("snapshot:") :]
         elif effective_image.startswith("dockerfile:"):
-            from daytona import CreateSandboxFromImageParams, Image
-
             dockerfile_path = effective_image[len("dockerfile:") :]
             meta = self._dockerfile_registry.get(dockerfile_path)
             if meta is None:
@@ -394,71 +439,93 @@ class DaytonaProvider(ContainerProvider):
                     f"No registered Dockerfile metadata for {dockerfile_path}. "
                     "Call DaytonaProvider.image_from_dockerfile() first."
                 )
+            parsed_cmd = meta["server_cmd"]
 
-            parsed_cmd = meta.get("server_cmd")
-
-            # Build the daytona Image from the pre-stripped content.
-            import pathlib
-            import uuid
-
-            ctx = pathlib.Path(meta["context_dir"])
-            tmp_name = f".daytona-{uuid.uuid4().hex[:8]}.dockerfile"
-            tmp_path = ctx / tmp_name
-            try:
-                tmp_path.write_text(meta["stripped_content"])
-                daytona_image = Image.from_dockerfile(str(tmp_path))
-            finally:
-                tmp_path.unlink(missing_ok=True)
-
-            img_kwargs: Dict[str, Any] = {
-                "image": daytona_image,
-                **create_kwargs,
-            }
-            if self._resources is not None:
-                img_kwargs["resources"] = self._resources
-            params = CreateSandboxFromImageParams(**img_kwargs)
+            # A fixed name keeps the uploaded context identical across starts,
+            # so Daytona reuses it; the lock stops concurrent starts in this
+            # process from deleting each other's file.
+            tmp_path = pathlib.Path(meta["context_dir"]) / _BUILD_DOCKERFILE_NAME
+            with _BUILD_CONTEXT_LOCK:
+                try:
+                    tmp_path.write_text(meta["dockerfile_content"])
+                    built = self._daytona.images.build_from_context(
+                        meta["context_dir"],
+                        dockerfile=_BUILD_DOCKERFILE_NAME,
+                        region=self._target,
+                    )
+                finally:
+                    tmp_path.unlink(missing_ok=True)
+            if self._on_snapshot_create_logs is not None:
+                self._daytona.images.follow_build_logs(
+                    built.id,
+                    on_logs=self._on_snapshot_create_logs,
+                    timeout=self._create_timeout,
+                )
+            built = self._daytona.images.get(
+                built.id, wait="ready", timeout=self._create_timeout
+            )
+            if built.status != "ready":
+                raise RuntimeError(
+                    f"Daytona image {built.id} is {built.status}: {built.error}"
+                )
+            source = built.id
         else:
-            from daytona import CreateSandboxFromImageParams
+            source = self._daytona.images.pull(
+                effective_image, region=self._target, timeout=self._create_timeout
+            ).id
 
-            img_kwargs = {"image": effective_image, **create_kwargs}
-            if self._resources is not None:
-                img_kwargs["resources"] = self._resources
-            params = CreateSandboxFromImageParams(**img_kwargs)
-
-        # Create sandbox
-        extra: Dict[str, Any] = dict(kwargs)
-        if self._on_snapshot_create_logs is not None:
-            extra["on_snapshot_create_logs"] = self._on_snapshot_create_logs
+        lifecycle_policy: Dict[str, Any] = {
+            "timeout_seconds": self._max_lifetime_seconds,
+            "on_timeout": "delete",
+        }
+        if self._auto_stop_interval:
+            lifecycle_policy["idle_expiry_seconds"] = self._auto_stop_interval * 60
+            lifecycle_policy["on_idle_timeout"] = "delete"
+        else:
+            # -1 (daytona.v2.DISABLED) also drops an idle timeout inherited
+            # from the project's lifecycle defaults.
+            lifecycle_policy["idle_expiry_seconds"] = -1
 
         self._sandbox = self._daytona.create(
-            params, timeout=self._create_timeout, **extra
+            source,
+            env=effective_env_vars,
+            resources=self._resources,
+            lifecycle_policy=lifecycle_policy,
+            region=self._target,
+            wait_seconds=int(self._create_timeout),
+            **kwargs,
         )
 
         try:
-            # Discover server command from openenv.yaml if not explicitly set.
-            if cmd is None:
-                try:
-                    cmd = self._discover_server_cmd(self._sandbox)
-                except ValueError:
-                    # Fall back to CMD parsed from Dockerfile (if available).
-                    if parsed_cmd:
-                        cmd = parsed_cmd
-                    else:
-                        raise
+            if self._sandbox.state != "started":
+                raise RuntimeError(
+                    f"Daytona sandbox {self._sandbox.id} is {self._sandbox.state}: "
+                    f"{self._sandbox.error}"
+                )
 
-            # Wrap in bash -c so compound commands (cd ... && uvicorn ...)
-            # are handled correctly by nohup.  Write PID so we can check
-            # if the process crashed later in wait_for_ready().
-            escaped_cmd = shlex.quote(cmd)
-            self._sandbox.process.exec(
-                f"nohup bash -c {escaped_cmd} > /tmp/openenv-server.log 2>&1 &"
-                " echo $! > /tmp/openenv-server.pid",
-                timeout=10,
-            )
+            if self._public:
+                self._sandbox.ports.expose(8000, public=True)
 
-            # Get a signed preview URL for port 8000.  The token is
-            # embedded in the URL itself so no extra headers are needed.
-            signed = self._sandbox.create_signed_preview_url(
+            entrypoint = self._sandbox.process.connect("entrypoint")
+            if cmd is None and (
+                entrypoint.wait(timeout=_ENTRYPOINT_GRACE_S).reason == "timed_out"
+            ):
+                self._server_process = "entrypoint"
+            else:
+                if cmd is None:
+                    try:
+                        cmd = self._discover_server_cmd(self._sandbox)
+                    except ValueError:
+                        # Fall back to CMD parsed from Dockerfile (if available).
+                        if parsed_cmd:
+                            cmd = parsed_cmd
+                        else:
+                            raise
+                self._server_process = self._sandbox.process.start(cmd).id
+
+            # The token is embedded in the signed URL itself, so no extra
+            # headers are needed.
+            signed = self._sandbox.ports.signed_preview_link(
                 8000, expires_in_seconds=86400
             )
             self._preview_url = signed.url
@@ -471,13 +538,13 @@ class DaytonaProvider(ContainerProvider):
     def refresh_preview_url(self) -> str:
         """Get a fresh signed preview URL (valid for 24h).
 
-        Daytona signed URLs expire after at most 24 hours.  Call this to
-        get a new one for long-running sessions.  The returned URL points
-        to the same sandbox — clients will need to reconnect using it.
+        Call this to get a new URL for sessions that outlive the previous
+        one.  The returned URL points to the same sandbox — clients will
+        need to reconnect using it.
         """
         if self._sandbox is None:
             raise RuntimeError("No active sandbox to refresh URL for.")
-        signed = self._sandbox.create_signed_preview_url(8000, expires_in_seconds=86400)
+        signed = self._sandbox.ports.signed_preview_link(8000, expires_in_seconds=86400)
         self._preview_url = signed.url
         return self._preview_url
 
@@ -487,9 +554,10 @@ class DaytonaProvider(ContainerProvider):
             return
 
         try:
-            self._daytona.delete(self._sandbox)
+            self._sandbox.delete()
         finally:
             self._sandbox = None
+            self._server_process = None
             self._preview_url = None
 
     def wait_for_ready(self, base_url: str, timeout_s: float = 120.0) -> None:
@@ -500,12 +568,14 @@ class DaytonaProvider(ContainerProvider):
         Daytona sandboxes may have cold-start latency.
 
         Args:
-            base_url: Preview URL returned by ``start_container()``.
-            timeout_s: Maximum seconds to wait.
+            base_url (`str`):
+                Preview URL returned by `start_container()`.
+            timeout_s (`float`, *optional*, defaults to `120.0`):
+                Maximum seconds to wait.
 
         Raises:
             TimeoutError: If the sandbox doesn't become ready in time.
-            RuntimeError: If the server process died (detected via PID check).
+            RuntimeError: If the server process exited.
         """
         import requests
 
@@ -522,23 +592,15 @@ class DaytonaProvider(ContainerProvider):
 
             # Early exit: if the server process died, raise immediately
             # instead of waiting for the full health-check timeout.
-            if self._sandbox is not None:
-                resp = self._sandbox.process.exec(
-                    "kill -0 $(cat /tmp/openenv-server.pid) 2>/dev/null"
-                    " && echo RUNNING || echo DEAD",
-                    timeout=10,
-                )
-                out = resp.result if hasattr(resp, "result") else str(resp)
-                if "DEAD" in (out or ""):
-                    log_resp = self._sandbox.process.exec(
-                        "cat /tmp/openenv-server.log 2>/dev/null", timeout=10
+            if self._sandbox is not None and self._server_process is not None:
+                info = self._sandbox.process.get(self._server_process)
+                if info.state == "terminal":
+                    page = self._sandbox.process.connect(self._server_process).logs()
+                    log = "".join(frame.data for frame in page.items)
+                    raise RuntimeError(
+                        f"Server process died (exit code {info.exit_code}).\n"
+                        f"Log:\n{log}"
                     )
-                    log = (
-                        log_resp.result
-                        if hasattr(log_resp, "result")
-                        else str(log_resp)
-                    )
-                    raise RuntimeError(f"Server process died.\nLog:\n{log}")
 
             time.sleep(1.0)
 

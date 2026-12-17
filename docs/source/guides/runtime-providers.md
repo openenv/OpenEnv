@@ -180,9 +180,9 @@ provider = ACASandboxProvider(
 
 ### DaytonaProvider
 
-Runs the server in a Daytona cloud sandbox. Install with
-`pip install openenv[daytona]`. Requires the `DAYTONA_API_KEY` environment
-variable.
+Runs the server in a Daytona cloud sandbox through the Daytona v2 API. Install
+with `pip install openenv[daytona]` (Daytona SDK 2.13 or newer). Requires the
+`DAYTONA_API_KEY` environment variable; keys created on Daytona v0 work too.
 
 ```python
 from openenv.core.containers.runtime.daytona_provider import DaytonaProvider
@@ -190,6 +190,17 @@ from openenv.core.containers.runtime.daytona_provider import DaytonaProvider
 image = DaytonaProvider.image_from_dockerfile("envs/echo_env/server/Dockerfile")
 provider = DaytonaProvider(image=image)
 ```
+
+`image` is a registry reference (imported into your Daytona project on first
+use), `"snapshot:<name>"` for an image already in the project, or the
+`"dockerfile:<path>"` reference from `image_from_dockerfile()`, which uploads
+the build context and builds it on Daytona. Daytona reuses the image when the
+Dockerfile and build context are unchanged. The image's `CMD` runs when the
+sandbox starts; pass `cmd=` only when it does not start the server.
+
+A sandbox is deleted after `auto_stop_interval` idle minutes (default `15`,
+`0` disables) or `max_lifetime_seconds` after creation (default `86400`),
+whichever comes first. Raise `max_lifetime_seconds` for longer sessions.
 
 Full examples: [`examples/daytona_tbench2_simple.py`](https://github.com/openenv/OpenEnv/blob/main/examples/daytona_tbench2_simple.py)
 and [`examples/daytona_tbench2_concurrent.py`](https://github.com/openenv/OpenEnv/blob/main/examples/daytona_tbench2_concurrent.py).

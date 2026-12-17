@@ -1,108 +1,245 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Unit tests for DaytonaProvider. All tests mock the daytona SDK."""
+"""Unit tests for DaytonaProvider. All tests except ``TestRealSdkContract`` fake the daytona SDK."""
 
 from __future__ import annotations
 
+import dataclasses
+import inspect
 import os
 import pathlib
 import sys
 import types
+import typing
 from unittest.mock import MagicMock, patch
 
 import pytest
-
-
-# ---------------------------------------------------------------------------
-# Fake daytona SDK module (so tests run without ``pip install daytona``)
-# ---------------------------------------------------------------------------
-def _install_fake_daytona():
-    """Install a minimal fake ``daytona`` package into sys.modules."""
-    daytona_mod = types.ModuleType("daytona")
-
-    class _FakeConfig:
-        def __init__(self, **kwargs):
-            self.api_key = kwargs.get("api_key")
-            self.target = kwargs.get("target")
-
-    class _FakeDaytona:
-        def __init__(self, config=None):
-            self.config = config
-            self._created = []
-
-        def create(self, params=None, **kwargs):
-            sandbox = MagicMock()
-
-            signed_preview = MagicMock()
-            signed_preview.url = "https://8000-signed-tok.proxy.daytona.works"
-            signed_preview.token = "signed-tok"
-            sandbox.create_signed_preview_url = MagicMock(return_value=signed_preview)
-
-            # Default process.exec responds to openenv.yaml discovery calls
-            def _default_exec(cmd, **kw):
-                if "test -f /app/env/openenv.yaml" in cmd:
-                    return "found"
-                if cmd.startswith("cat /app/env/openenv.yaml"):
-                    return (
-                        "spec_version: 1\nname: test\napp: server.app:app\nport: 8000\n"
-                    )
-                return ""
-
-            sandbox.process.exec = MagicMock(side_effect=_default_exec)
-            self._created.append((params, kwargs))
-            return sandbox
-
-        def delete(self, sandbox, **kwargs):
-            pass
-
-    class _CreateFromImage:
-        def __init__(self, **kwargs):
-            for k, v in kwargs.items():
-                setattr(self, k, v)
-
-    class _CreateFromSnapshot:
-        def __init__(self, **kwargs):
-            for k, v in kwargs.items():
-                setattr(self, k, v)
-
-    class _Resources:
-        def __init__(self, cpu=None, memory=None):
-            self.cpu = cpu
-            self.memory = memory
-
-    class _FakeImage:
-        """Minimal fake of daytona.Image."""
-
-        def __init__(self, dockerfile_path=None, _content=None):
-            self.dockerfile_path = dockerfile_path
-            self._content = _content  # captured for test assertions
-
-        @staticmethod
-        def from_dockerfile(path):
-            # Capture file content at call time (before cleanup)
-            content = pathlib.Path(path).read_text()
-            return _FakeImage(dockerfile_path=str(path), _content=content)
-
-    daytona_mod.Daytona = _FakeDaytona
-    daytona_mod.DaytonaConfig = _FakeConfig
-    daytona_mod.CreateSandboxFromImageParams = _CreateFromImage
-    daytona_mod.CreateSandboxFromSnapshotParams = _CreateFromSnapshot
-    daytona_mod.Resources = _Resources
-    daytona_mod.Image = _FakeImage
-
-    sys.modules["daytona"] = daytona_mod
-    return daytona_mod
-
-
-_fake_daytona = _install_fake_daytona()
-
-# Now safe to import the provider
 from openenv.core.containers.runtime.daytona_provider import DaytonaProvider
+
+# The real SDK, captured before any test swaps in the fake below.
+try:
+    import daytona as _real_daytona
+    from daytona import v2 as _real_v2
+except ImportError:
+    _real_daytona = None
+    _real_v2 = None
+
+
+# ---------------------------------------------------------------------------
+# Fake daytona SDK (so tests run without ``pip install daytona``).
+# Each fake method takes a subset of the real v2 method's parameters, so a
+# provider call that the real SDK would reject fails here with TypeError.
+# TestRealSdkContract checks the fakes against the installed SDK.
+# ---------------------------------------------------------------------------
+SIGNED_URL = "https://8000-signed-tok.proxy.daytona.works"
+
+
+@dataclasses.dataclass
+class _FakeImage:
+    id: str
+    status: str = "ready"
+    error: str | None = None
+
+
+@dataclasses.dataclass
+class _FakeProcessResult:
+    stdout: str
+    stderr: str = ""
+    exit_code: int | None = 0
+    reason: str = "exited"
+
+
+@dataclasses.dataclass
+class _FakeWaitResult:
+    reason: str
+    exit_code: int | None = None
+
+
+@dataclasses.dataclass
+class _FakeProcessInfo:
+    state: str
+    exit_code: int | None = None
+
+
+@dataclasses.dataclass
+class _FakeLogFrame:
+    data: str
+
+
+@dataclasses.dataclass
+class _FakeLogPage:
+    items: tuple
+
+
+@dataclasses.dataclass
+class _FakeSignedPreviewLink:
+    url: str
+    token: str
+
+
+def _default_exec(command):
+    """Answer the openenv.yaml discovery commands with the modern layout."""
+    if "test -f /app/env/openenv.yaml" in command:
+        return "found\n"
+    if command.startswith("cat /app/env/openenv.yaml"):
+        return "spec_version: 1\nname: test\napp: server.app:app\nport: 8000\n"
+    return ""
+
+
+class _FakeProcessHandle:
+    def __init__(self, process_id, service):
+        self.id = process_id
+        self._service = service
+
+    def wait(self, *, timeout=None):
+        self._service.wait_calls.append((self.id, timeout))
+        reason = self._service.wait_reasons.get(self.id, "timed_out")
+        return _FakeWaitResult(reason=reason)
+
+    def logs(self, *, cursor=None, limit=None, encoding="text"):
+        frames = self._service.logs.get(self.id, [])
+        return _FakeLogPage(items=tuple(_FakeLogFrame(data=d) for d in frames))
+
+
+class _FakeProcessService:
+    def __init__(self):
+        self.started = []
+        self.wait_calls = []
+        # The image CMD exits at once unless a test says otherwise.
+        self.wait_reasons = {"entrypoint": "exited"}
+        self.states = {}
+        self.logs = {}
+
+    def start(self, command=None, *, cwd=None, env=None):
+        self.started.append(command)
+        return _FakeProcessHandle(f"proc_{len(self.started)}", self)
+
+    def connect(self, process, /):
+        return _FakeProcessHandle(process, self)
+
+    def get(self, process_id, /):
+        return _FakeProcessInfo(state=self.states.get(process_id, "running"))
+
+
+class _FakePortsService:
+    def __init__(self):
+        self.url = SIGNED_URL
+        self.signed_calls = []
+        self.exposed = []
+
+    def signed_preview_link(self, port, /, *, expires_in_seconds=None):
+        self.signed_calls.append((port, expires_in_seconds))
+        return _FakeSignedPreviewLink(url=self.url, token="signed-tok")
+
+    def expose(self, port, /, *, public=False):
+        self.exposed.append((port, public))
+
+
+class _FakeSandbox:
+    def __init__(self):
+        self.id = "sbx_fake"
+        self.state = "started"
+        self.error = None
+        self.process = _FakeProcessService()
+        self.ports = _FakePortsService()
+        self.exec_fn = _default_exec
+        self.exec_calls = []
+        self.deleted = False
+
+    def exec(self, command=None, *, cwd=None, env=None, execution_timeout=None):
+        self.exec_calls.append(command)
+        return _FakeProcessResult(stdout=self.exec_fn(command))
+
+    def delete(self, *, timeout=60):
+        self.deleted = True
+
+
+class _FakeImagesService:
+    def __init__(self):
+        self.calls = []
+        self.build_status = "ready"
+
+    def pull(self, image, /, *, region=None, timeout=None):
+        self.calls.append(("pull", image, {"region": region, "timeout": timeout}))
+        return _FakeImage(id="img_pulled")
+
+    def build_from_context(self, context, /, *, dockerfile="Dockerfile", region=None):
+        self.calls.append(
+            ("build", context, {"dockerfile": dockerfile, "region": region})
+        )
+        # Captured at call time: the provider removes the file afterwards.
+        self.uploaded_dockerfile = (pathlib.Path(context) / dockerfile).read_text()
+        return _FakeImage(id="img_built", status="building")
+
+    def follow_build_logs(self, image_id, /, *, on_logs, timeout=None):
+        self.calls.append(("follow", image_id, {"timeout": timeout}))
+        on_logs("#1 [1/2] FROM python:3.11\n")
+
+    def get(self, image_id, /, *, wait=None, timeout=None):
+        self.calls.append(("get", image_id, {"wait": wait, "timeout": timeout}))
+        error = None if self.build_status == "ready" else "step 2 failed"
+        return _FakeImage(id=image_id, status=self.build_status, error=error)
+
+
+class _FakeV2Client:
+    def __init__(self, config):
+        self.config = config
+        self.images = _FakeImagesService()
+        self.sandbox = _FakeSandbox()
+        self.create_calls = []
+
+    def create(
+        self,
+        image=None,
+        /,
+        *,
+        name=None,
+        env=None,
+        labels=None,
+        resources=None,
+        lifecycle_policy=None,
+        region=None,
+        wait_seconds=60,
+    ):
+        call = dict(locals())
+        del call["self"]
+        self.create_calls.append(call)
+        return self.sandbox
+
+
+class _FakeConfig:
+    def __init__(self, *, api_key=None):
+        self.api_key = api_key
+
+
+class _FakeDaytona:
+    def __init__(self, config=None):
+        self._v2 = _FakeV2Client(config)
+
+    @property
+    def v2(self):
+        return self._v2
+
+
+@dataclasses.dataclass
+class _FakeResources:
+    cpu: float | None = None
+    memory: float | None = None
+
+
+_fake_daytona = types.ModuleType("daytona")
+_fake_daytona.Daytona = _FakeDaytona
+_fake_daytona.DaytonaConfig = _FakeConfig
 
 
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _install_fake_daytona(monkeypatch):
+    monkeypatch.setitem(sys.modules, "daytona", _fake_daytona)
+
+
 @pytest.fixture()
 def provider():
     """Return a DaytonaProvider with default settings."""
@@ -130,13 +267,17 @@ def _clean_dockerfile_registry():
     DaytonaProvider._dockerfile_registry.clear()
 
 
-def _assert_exec_called_with_fragment(sandbox, expected_fragment: str) -> str:
-    """Assert sandbox.process.exec was called with a command containing a fragment."""
-    commands = [
-        call.args[0] for call in sandbox.process.exec.call_args_list if call.args
-    ]
+def _create_call(provider) -> dict:
+    """Return the kwargs of the single v2 create() call."""
+    assert len(provider._daytona.create_calls) == 1
+    return provider._daytona.create_calls[0]
+
+
+def _assert_started_with_fragment(provider, expected_fragment: str) -> str:
+    """Assert process.start was called with a command containing a fragment."""
+    commands = provider._daytona.sandbox.process.started
     assert any(expected_fragment in cmd for cmd in commands), (
-        f"Expected process.exec command containing: {expected_fragment!r}\n"
+        f"Expected process.start command containing: {expected_fragment!r}\n"
         f"Observed commands: {commands}"
     )
     return next(cmd for cmd in commands if expected_fragment in cmd)
@@ -146,33 +287,35 @@ def _assert_exec_called_with_fragment(sandbox, expected_fragment: str) -> str:
 # Tests: start_container — image string parsing
 # ---------------------------------------------------------------------------
 class TestStartContainer:
-    def test_registry_image(self, provider):
-        """A normal image string uses CreateSandboxFromImageParams."""
+    def test_registry_image_is_pulled_then_created(self, provider):
+        """A registry reference is imported with images.pull and created by id."""
         url = provider.start_container("echo-env:latest")
         assert url.startswith("https://")
-        params, _ = provider._daytona._created[0]
-        assert isinstance(params, _fake_daytona.CreateSandboxFromImageParams)
-        assert params.image == "echo-env:latest"
+        assert provider._daytona.images.calls[0][:2] == ("pull", "echo-env:latest")
+        assert _create_call(provider)["image"] == "img_pulled"
 
-    def test_snapshot_prefix(self, provider):
-        """An image starting with 'snapshot:' uses CreateSandboxFromSnapshotParams."""
+    def test_pull_and_create_use_create_timeout(self):
+        p = DaytonaProvider(api_key="k", create_timeout=600)
+        p.start_container("echo-env:latest")
+        assert p._daytona.images.calls[0][2]["timeout"] == 600
+        assert _create_call(p)["wait_seconds"] == 600
+
+    def test_snapshot_prefix_creates_from_image_name(self, provider):
+        """'snapshot:<name>' creates from the project image of that name."""
         url = provider.start_container("snapshot:my-snap")
         assert url.startswith("https://")
-        params, _ = provider._daytona._created[0]
-        assert isinstance(params, _fake_daytona.CreateSandboxFromSnapshotParams)
-        assert params.snapshot == "my-snap"
+        assert provider._daytona.images.calls == []
+        assert _create_call(provider)["image"] == "my-snap"
 
-    def test_create_signed_preview_url_called(self, provider):
-        """start_container calls sandbox.create_signed_preview_url(8000, ...)."""
+    def test_signed_preview_link_requested(self, provider):
+        """start_container requests a 24h signed preview link for port 8000."""
         provider.start_container("echo-env:latest")
-        provider._sandbox.create_signed_preview_url.assert_called_once_with(
-            8000, expires_in_seconds=86400
-        )
+        assert provider._daytona.sandbox.ports.signed_calls == [(8000, 86400)]
 
     def test_returns_signed_preview_url(self, provider):
         """start_container returns the signed preview URL."""
         url = provider.start_container("echo-env:latest")
-        assert url == "https://8000-signed-tok.proxy.daytona.works"
+        assert url == SIGNED_URL
 
     def test_constructor_image_used_when_start_omits_image(self):
         """A provider-owned image lets the outer client call start_container()."""
@@ -183,21 +326,38 @@ class TestStartContainer:
         )
         url = provider.start_container()
         assert url.startswith("https://")
-        params, _ = provider._daytona._created[0]
-        assert isinstance(params, _fake_daytona.CreateSandboxFromImageParams)
-        assert params.image == "constructor-env:latest"
-        assert params.env_vars == {"DEBUG": "1"}
+        assert provider._daytona.images.calls[0][1] == "constructor-env:latest"
+        assert _create_call(provider)["env"] == {"DEBUG": "1"}
 
     def test_start_image_overrides_constructor_image(self):
         """Explicit start_container image takes precedence."""
         provider = DaytonaProvider(api_key="test-key", image="constructor-env:latest")
         provider.start_container("explicit-env:latest")
-        params, _ = provider._daytona._created[0]
-        assert params.image == "explicit-env:latest"
+        assert provider._daytona.images.calls[0][1] == "explicit-env:latest"
 
     def test_requires_image_from_constructor_or_start(self, provider):
         with pytest.raises(ValueError, match="requires an image"):
             provider.start_container()
+
+    def test_extra_kwargs_forwarded_to_create(self, provider):
+        provider.start_container("echo-env:latest", labels={"team": "rl"})
+        assert _create_call(provider)["labels"] == {"team": "rl"}
+
+    def test_target_sets_region(self):
+        """target selects the region of the sandbox and its image."""
+        p = DaytonaProvider(api_key="k", target="eu")
+        p.start_container("echo-env:latest")
+        assert p._daytona.images.calls[0][2]["region"] == "eu"
+        assert _create_call(p)["region"] == "eu"
+
+    def test_sandbox_not_started_raises_and_deletes(self, provider):
+        provider._daytona.sandbox.state = "error"
+        provider._daytona.sandbox.error = "boot failed"
+        sandbox = provider._daytona.sandbox
+        with pytest.raises(RuntimeError, match="is error: boot failed"):
+            provider.start_container("echo-env:latest")
+        assert sandbox.deleted
+        assert provider._sandbox is None
 
 
 # ---------------------------------------------------------------------------
@@ -225,53 +385,63 @@ class TestPortValidation:
 # ---------------------------------------------------------------------------
 class TestEnvVars:
     def test_env_vars_passed_through(self, provider):
-        """env_vars are forwarded to the SDK create params."""
+        """env_vars are forwarded as the v2 create env."""
         provider.start_container(
             "echo-env:latest", env_vars={"DEBUG": "1", "FOO": "bar"}
         )
-        params, _ = provider._daytona._created[0]
-        assert params.env_vars == {"DEBUG": "1", "FOO": "bar"}
+        assert _create_call(provider)["env"] == {"DEBUG": "1", "FOO": "bar"}
 
     def test_no_env_vars(self, provider):
-        """When env_vars is None, the params don't include env_vars."""
         provider.start_container("echo-env:latest")
-        params, _ = provider._daytona._created[0]
-        assert not hasattr(params, "env_vars")
+        assert _create_call(provider)["env"] is None
 
 
 # ---------------------------------------------------------------------------
-# Tests: public flag forwarding
+# Tests: public flag
 # ---------------------------------------------------------------------------
 class TestPublicFlag:
-    def test_public_true_forwarded(self, public_provider):
-        """public=True is forwarded to the SDK create params."""
+    def test_public_true_exposes_port(self, public_provider):
+        """public=True makes port 8000 public."""
         public_provider.start_container("echo-env:latest")
-        params, _ = public_provider._daytona._created[0]
-        assert params.public is True
+        assert public_provider._daytona.sandbox.ports.exposed == [(8000, True)]
 
     def test_public_false_by_default(self, provider):
-        """By default, public is not set on create params."""
         provider.start_container("echo-env:latest")
-        params, _ = provider._daytona._created[0]
-        assert not hasattr(params, "public")
+        assert provider._daytona.sandbox.ports.exposed == []
 
 
 # ---------------------------------------------------------------------------
-# Tests: auto_stop_interval forwarding
+# Tests: lifecycle policy (auto_stop_interval, max_lifetime_seconds)
 # ---------------------------------------------------------------------------
-class TestAutoStopInterval:
-    def test_non_default_forwarded(self):
-        """Non-default auto_stop_interval is forwarded to create params."""
+class TestLifecyclePolicy:
+    def test_default_policy(self, provider):
+        """Defaults: deleted after 15 idle minutes or 24 hours."""
+        provider.start_container("echo-env:latest")
+        assert _create_call(provider)["lifecycle_policy"] == {
+            "timeout_seconds": 86400,
+            "on_timeout": "delete",
+            "idle_expiry_seconds": 900,
+            "on_idle_timeout": "delete",
+        }
+
+    def test_auto_stop_interval_in_minutes(self):
+        p = DaytonaProvider(api_key="k", auto_stop_interval=30)
+        p.start_container("echo-env:latest")
+        assert _create_call(p)["lifecycle_policy"]["idle_expiry_seconds"] == 1800
+
+    def test_zero_auto_stop_disables_idle_timeout(self):
         p = DaytonaProvider(api_key="k", auto_stop_interval=0)
         p.start_container("echo-env:latest")
-        params, _ = p._daytona._created[0]
-        assert params.auto_stop_interval == 0
+        assert _create_call(p)["lifecycle_policy"] == {
+            "timeout_seconds": 86400,
+            "on_timeout": "delete",
+            "idle_expiry_seconds": -1,
+        }
 
-    def test_default_not_set(self, provider):
-        """Default auto_stop_interval (15) is omitted from create params."""
-        provider.start_container("echo-env:latest")
-        params, _ = provider._daytona._created[0]
-        assert not hasattr(params, "auto_stop_interval")
+    def test_max_lifetime_seconds(self):
+        p = DaytonaProvider(api_key="k", max_lifetime_seconds=3600)
+        p.start_container("echo-env:latest")
+        assert _create_call(p)["lifecycle_policy"]["timeout_seconds"] == 3600
 
 
 # ---------------------------------------------------------------------------
@@ -279,18 +449,18 @@ class TestAutoStopInterval:
 # ---------------------------------------------------------------------------
 class TestStopContainer:
     def test_delete_called(self, provider):
-        """stop_container calls daytona.delete(sandbox)."""
+        """stop_container deletes the sandbox."""
         provider.start_container("echo-env:latest")
         sandbox = provider._sandbox
-        provider._daytona.delete = MagicMock()
         provider.stop_container()
-        provider._daytona.delete.assert_called_once_with(sandbox)
+        assert sandbox.deleted
 
     def test_stop_clears_state(self, provider):
         """After stop, internal state is cleared."""
         provider.start_container("echo-env:latest")
         provider.stop_container()
         assert provider._sandbox is None
+        assert provider._server_process is None
         assert provider._preview_url is None
 
     def test_stop_noop_when_no_sandbox(self, provider):
@@ -305,22 +475,16 @@ class TestRefreshPreviewUrl:
     def test_returns_new_signed_url(self, provider):
         """refresh_preview_url returns a fresh signed URL."""
         provider.start_container("echo-env:latest")
-        # Reset the mock so we can distinguish the refresh call
-        new_signed = MagicMock()
-        new_signed.url = "https://8000-refreshed.proxy.daytona.works"
-        provider._sandbox.create_signed_preview_url = MagicMock(return_value=new_signed)
+        ports = provider._sandbox.ports
+        ports.url = "https://8000-refreshed.proxy.daytona.works"
         url = provider.refresh_preview_url()
         assert url == "https://8000-refreshed.proxy.daytona.works"
-        provider._sandbox.create_signed_preview_url.assert_called_once_with(
-            8000, expires_in_seconds=86400
-        )
+        assert ports.signed_calls[-1] == (8000, 86400)
 
     def test_updates_internal_state(self, provider):
         """refresh_preview_url updates _preview_url."""
         provider.start_container("echo-env:latest")
-        new_signed = MagicMock()
-        new_signed.url = "https://8000-refreshed.proxy.daytona.works"
-        provider._sandbox.create_signed_preview_url = MagicMock(return_value=new_signed)
+        provider._sandbox.ports.url = "https://8000-refreshed.proxy.daytona.works"
         provider.refresh_preview_url()
         assert provider._preview_url == "https://8000-refreshed.proxy.daytona.works"
 
@@ -380,34 +544,18 @@ class TestApiKeyFromEnv:
 # Tests: resources forwarding
 # ---------------------------------------------------------------------------
 class TestResources:
-    def test_resources_passed_to_image_params(self):
-        """Resources are forwarded to CreateSandboxFromImageParams."""
-        resources = _fake_daytona.Resources(cpu=4, memory=8)
+    def test_resources_passed_to_create(self):
+        resources = _FakeResources(cpu=4, memory=8)
         p = DaytonaProvider(api_key="k", resources=resources)
         p.start_container("echo-env:latest")
-        params, _ = p._daytona._created[0]
-        assert params.resources is resources
+        assert _create_call(p)["resources"] is resources
 
-    def test_resources_not_set_for_snapshot(self):
-        """Snapshot params don't receive resources (not supported)."""
-        resources = _fake_daytona.Resources(cpu=4, memory=8)
+    def test_resources_passed_for_snapshot(self):
+        """v2 sizes sandboxes created from any image, snapshots included."""
+        resources = _FakeResources(cpu=4, memory=8)
         p = DaytonaProvider(api_key="k", resources=resources)
         p.start_container("snapshot:my-snap")
-        params, _ = p._daytona._created[0]
-        assert not hasattr(params, "resources")
-
-
-# ---------------------------------------------------------------------------
-# Tests: on_snapshot_create_logs callback
-# ---------------------------------------------------------------------------
-class TestSnapshotCreateLogs:
-    def test_callback_forwarded(self):
-        """on_snapshot_create_logs is forwarded to daytona.create()."""
-        log_fn = MagicMock()
-        p = DaytonaProvider(api_key="k", on_snapshot_create_logs=log_fn)
-        p.start_container("echo-env:latest")
-        _, create_kwargs = p._daytona._created[0]
-        assert create_kwargs["on_snapshot_create_logs"] is log_fn
+        assert _create_call(p)["resources"] is resources
 
 
 # ---------------------------------------------------------------------------
@@ -418,52 +566,31 @@ class TestDiscoverServerCmd:
         """openenv.yaml found at /app/env/ on the fast path."""
         p = DaytonaProvider(api_key="k")
         p.start_container("echo-env:latest")
-        _assert_exec_called_with_fragment(
-            p._sandbox, "cd /app/env && python -m uvicorn server.app:app"
+        _assert_started_with_fragment(
+            p, "cd /app/env && python -m uvicorn server.app:app"
         )
 
     def test_fallback_find(self):
         """Fast path misses, find locates openenv.yaml in old layout."""
         p = DaytonaProvider(api_key="k")
 
-        def _exec(cmd, **kw):
-            if "test -f /app/env/openenv.yaml" in cmd:
-                return ""  # fast path miss
+        def _exec(cmd):
             if cmd.startswith("find /app"):
                 return "/app/envs/atari_env/openenv.yaml\n"
             if cmd.startswith("cat /app/envs/atari_env/openenv.yaml"):
                 return "spec_version: 1\napp: server.app:app\n"
             return ""
 
-        # Patch the fake create to use our custom exec
-        original_create = p._daytona.create
-
-        def patched_create(params=None, **kwargs):
-            sandbox = original_create(params, **kwargs)
-            sandbox.process.exec = MagicMock(side_effect=_exec)
-            return sandbox
-
-        p._daytona.create = patched_create
+        p._daytona.sandbox.exec_fn = _exec
         p.start_container("some-image:latest")
-        _assert_exec_called_with_fragment(
-            p._sandbox, "cd /app/envs/atari_env && python -m uvicorn server.app:app"
+        _assert_started_with_fragment(
+            p, "cd /app/envs/atari_env && python -m uvicorn server.app:app"
         )
 
     def test_no_yaml_raises(self):
         """No openenv.yaml anywhere raises ValueError."""
         p = DaytonaProvider(api_key="k")
-
-        def _exec(cmd, **kw):
-            return ""
-
-        original_create = p._daytona.create
-
-        def patched_create(params=None, **kwargs):
-            sandbox = original_create(params, **kwargs)
-            sandbox.process.exec = MagicMock(side_effect=_exec)
-            return sandbox
-
-        p._daytona.create = patched_create
+        p._daytona.sandbox.exec_fn = lambda cmd: ""
         with pytest.raises(ValueError, match="Could not find openenv.yaml"):
             p.start_container("no-yaml-image:latest")
 
@@ -471,21 +598,14 @@ class TestDiscoverServerCmd:
         """openenv.yaml found but no app key raises ValueError."""
         p = DaytonaProvider(api_key="k")
 
-        def _exec(cmd, **kw):
+        def _exec(cmd):
             if "test -f /app/env/openenv.yaml" in cmd:
-                return "found"
+                return "found\n"
             if cmd.startswith("cat /app/env/openenv.yaml"):
                 return "spec_version: 1\nname: test\nport: 8000\n"
             return ""
 
-        original_create = p._daytona.create
-
-        def patched_create(params=None, **kwargs):
-            sandbox = original_create(params, **kwargs)
-            sandbox.process.exec = MagicMock(side_effect=_exec)
-            return sandbox
-
-        p._daytona.create = patched_create
+        p._daytona.sandbox.exec_fn = _exec
         with pytest.raises(ValueError, match="does not contain an 'app' field"):
             p.start_container("bad-yaml-image:latest")
 
@@ -576,31 +696,6 @@ class TestParseDockerfileCmd:
 
 
 # ---------------------------------------------------------------------------
-# Tests: cmd / server start
-# ---------------------------------------------------------------------------
-class TestServerCmd:
-    def test_explicit_cmd_used(self):
-        """Constructor cmd is used and process.exec is called."""
-        p = DaytonaProvider(api_key="k", cmd="python -m myserver")
-        p.start_container("some-image:latest")
-        _assert_exec_called_with_fragment(p._sandbox, "python -m myserver")
-
-    def test_kwargs_cmd_overrides(self):
-        """cmd passed via kwargs takes precedence."""
-        p = DaytonaProvider(api_key="k", cmd="default-cmd")
-        p.start_container("img:latest", cmd="override-cmd")
-        _assert_exec_called_with_fragment(p._sandbox, "override-cmd")
-
-    def test_auto_detected_cmd(self):
-        """Without explicit cmd, discovery produces correct command."""
-        p = DaytonaProvider(api_key="k")
-        p.start_container("lovrepesut/openenv-connect4:latest")
-        _assert_exec_called_with_fragment(
-            p._sandbox, "cd /app/env && python -m uvicorn server.app:app"
-        )
-
-
-# ---------------------------------------------------------------------------
 # Tests: strip_buildkit_syntax
 # ---------------------------------------------------------------------------
 class TestStripBuildkitSyntax:
@@ -675,6 +770,57 @@ class TestStripBuildkitSyntax:
 
 
 # ---------------------------------------------------------------------------
+# Tests: cmd / server start
+# ---------------------------------------------------------------------------
+class TestServerCmd:
+    def test_explicit_cmd_used(self):
+        """Constructor cmd is started with process.start."""
+        p = DaytonaProvider(api_key="k", cmd="python -m myserver")
+        p.start_container("some-image:latest")
+        assert p._daytona.sandbox.process.started == ["python -m myserver"]
+        assert p._server_process == "proc_1"
+
+    def test_kwargs_cmd_overrides(self):
+        """cmd passed via kwargs takes precedence."""
+        p = DaytonaProvider(api_key="k", cmd="default-cmd")
+        p.start_container("img:latest", cmd="override-cmd")
+        assert p._daytona.sandbox.process.started == ["override-cmd"]
+
+    def test_auto_detected_cmd(self):
+        """Without explicit cmd, discovery produces correct command."""
+        p = DaytonaProvider(api_key="k")
+        p.start_container("lovrepesut/openenv-connect4:latest")
+        _assert_started_with_fragment(
+            p, "cd /app/env && python -m uvicorn server.app:app"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Tests: the image CMD (Daytona's "entrypoint" process)
+# ---------------------------------------------------------------------------
+class TestImageEntrypoint:
+    def test_running_entrypoint_is_the_server(self):
+        """An image CMD that keeps running serves the env; nothing else starts."""
+        p = DaytonaProvider(api_key="k")
+        p._daytona.sandbox.process.wait_reasons["entrypoint"] = "timed_out"
+        p.start_container("echo-env:latest")
+        assert p._daytona.sandbox.process.started == []
+        assert p._daytona.sandbox.exec_calls == []
+        assert p._server_process == "entrypoint"
+
+    def test_entrypoint_gets_a_grace_period(self, provider):
+        provider.start_container("echo-env:latest")
+        assert provider._daytona.sandbox.process.wait_calls == [("entrypoint", 3.0)]
+
+    def test_explicit_cmd_does_not_wait_for_entrypoint(self):
+        p = DaytonaProvider(api_key="k", cmd="python -m myserver")
+        p._daytona.sandbox.process.wait_reasons["entrypoint"] = "timed_out"
+        p.start_container("img:latest")
+        assert p._daytona.sandbox.process.wait_calls == []
+        assert p._daytona.sandbox.process.started == ["python -m myserver"]
+
+
+# ---------------------------------------------------------------------------
 # Tests: image_from_dockerfile
 # ---------------------------------------------------------------------------
 class TestImageFromDockerfile:
@@ -682,22 +828,47 @@ class TestImageFromDockerfile:
         """Returns a 'dockerfile:' prefixed string with absolute path."""
         df = tmp_path / "Dockerfile"
         df.write_text("FROM python:3.11\nRUN pip install flask\n")
-        result = DaytonaProvider.image_from_dockerfile(str(df))
+        result = DaytonaProvider.image_from_dockerfile(str(df), context_dir=tmp_path)
         assert isinstance(result, str)
         assert result.startswith("dockerfile:")
         assert result == f"dockerfile:{df.resolve()}"
 
-    def test_buildkit_stripped_in_registry(self, tmp_path):
-        """BuildKit --mount syntax is stripped in the stored registry entry."""
+    def test_from_args_resolved_in_registry(self, tmp_path):
+        """Global ARG defaults are substituted into FROM; BuildKit syntax is kept."""
         df = tmp_path / "Dockerfile"
         df.write_text(
-            "FROM python:3.11\nRUN --mount=type=cache,target=/x pip install flask\n"
+            "ARG BASE_IMAGE=ghcr.io/openenv/openenv-base:latest\n"
+            "FROM ${BASE_IMAGE} AS builder\n"
+            "RUN --mount=type=cache,target=/x pip install flask\n"
+            "FROM $BASE_IMAGE\n"
         )
-        result = DaytonaProvider.image_from_dockerfile(str(df))
-        key = result[len("dockerfile:") :]
-        stripped = DaytonaProvider._dockerfile_registry[key]["stripped_content"]
-        assert "--mount=" not in stripped
-        assert "pip install flask" in stripped
+        result = DaytonaProvider.image_from_dockerfile(str(df), context_dir=tmp_path)
+        content = DaytonaProvider._dockerfile_registry[result[len("dockerfile:") :]][
+            "dockerfile_content"
+        ]
+        assert content == (
+            "ARG BASE_IMAGE=ghcr.io/openenv/openenv-base:latest\n"
+            "FROM ghcr.io/openenv/openenv-base:latest AS builder\n"
+            "RUN --mount=type=cache,target=/x pip install flask\n"
+            "FROM ghcr.io/openenv/openenv-base:latest\n"
+        )
+
+    def test_from_args_longest_name_wins(self, tmp_path):
+        """`$BASE` does not rewrite part of `$BASE_IMAGE`; unknown ARGs stay."""
+        df = tmp_path / "Dockerfile"
+        df.write_text(
+            "ARG BASE=python\nARG BASE_IMAGE=python:3.12\n"
+            "FROM $BASE_IMAGE\nFROM ${OTHER}\nRUN echo $BASE\n"
+        )
+        result = DaytonaProvider.image_from_dockerfile(str(df), context_dir=tmp_path)
+        content = DaytonaProvider._dockerfile_registry[result[len("dockerfile:") :]][
+            "dockerfile_content"
+        ]
+        assert content.splitlines()[2:] == [
+            "FROM python:3.12",
+            "FROM ${OTHER}",
+            "RUN echo $BASE",
+        ]
 
     def test_context_dir_same_as_parent(self, tmp_path):
         """Explicit context_dir pointing to Dockerfile's parent works."""
@@ -744,14 +915,13 @@ class TestImageFromDockerfile:
             DaytonaProvider.image_from_dockerfile(str(df), context_dir="/no/such/dir")
 
     def test_no_temp_files_created(self, tmp_path):
-        """image_from_dockerfile does not create temp files (Image is built later)."""
+        """image_from_dockerfile does not create temp files."""
         df = tmp_path / "Dockerfile"
         df.write_text(
             "FROM python:3.11\nRUN --mount=type=cache,target=/x pip install\n"
         )
         DaytonaProvider.image_from_dockerfile(str(df), context_dir=str(tmp_path))
-        leftover = list(tmp_path.glob("*.dockerfile"))
-        assert leftover == [], f"Unexpected temp files: {leftover}"
+        assert [p.name for p in tmp_path.iterdir()] == ["Dockerfile"]
 
     def test_copy_source_not_found_raises(self, tmp_path):
         """COPY source missing under context_dir raises ValueError."""
@@ -766,7 +936,7 @@ class TestImageFromDockerfile:
         """Parsed CMD is stored as server_cmd in the registry."""
         df = tmp_path / "Dockerfile"
         df.write_text("FROM python:3.11\nCMD uvicorn app:app --port 8000\n")
-        result = DaytonaProvider.image_from_dockerfile(str(df))
+        result = DaytonaProvider.image_from_dockerfile(str(df), context_dir=tmp_path)
         key = result[len("dockerfile:") :]
         assert (
             DaytonaProvider._dockerfile_registry[key]["server_cmd"]
@@ -777,7 +947,7 @@ class TestImageFromDockerfile:
         """Without CMD in Dockerfile, server_cmd is None in the registry."""
         df = tmp_path / "Dockerfile"
         df.write_text("FROM python:3.11\nRUN pip install flask\n")
-        result = DaytonaProvider.image_from_dockerfile(str(df))
+        result = DaytonaProvider.image_from_dockerfile(str(df), context_dir=tmp_path)
         key = result[len("dockerfile:") :]
         assert DaytonaProvider._dockerfile_registry[key]["server_cmd"] is None
 
@@ -785,47 +955,68 @@ class TestImageFromDockerfile:
 # ---------------------------------------------------------------------------
 # Tests: start_container with "dockerfile:" prefix
 # ---------------------------------------------------------------------------
+def _dockerfile_image(tmp_path, content="FROM python:3.11\n") -> str:
+    server = tmp_path / "server"
+    server.mkdir()
+    (server / "Dockerfile").write_text(content)
+    return DaytonaProvider.image_from_dockerfile(str(server / "Dockerfile"))
+
+
 class TestStartContainerWithDockerfilePrefix:
-    def test_dockerfile_prefix_uses_image_params(self, provider, tmp_path):
-        """A 'dockerfile:' string uses CreateSandboxFromImageParams."""
-        df = tmp_path / "Dockerfile"
-        df.write_text("FROM python:3.11\n")
-        image = DaytonaProvider.image_from_dockerfile(str(df))
+    def test_builds_from_context_then_creates(self, provider, tmp_path):
+        """A 'dockerfile:' image is built from its context, waited on, then created."""
+        image = _dockerfile_image(tmp_path)
         provider.start_container(image, cmd="python serve.py")
-        params, _ = provider._daytona._created[0]
-        assert isinstance(params, _fake_daytona.CreateSandboxFromImageParams)
+        assert provider._daytona.images.calls == [
+            (
+                "build",
+                str(tmp_path),
+                {"dockerfile": ".openenv-daytona.Dockerfile", "region": None},
+            ),
+            ("get", "img_built", {"wait": "ready", "timeout": 300}),
+        ]
+        assert provider._daytona.images.uploaded_dockerfile == "FROM python:3.11\n"
+        assert _create_call(provider)["image"] == "img_built"
+
+    def test_build_logs_forwarded(self, tmp_path):
+        """on_snapshot_create_logs receives the build output."""
+        log_fn = MagicMock()
+        p = DaytonaProvider(api_key="k", on_snapshot_create_logs=log_fn)
+        p.start_container(_dockerfile_image(tmp_path), cmd="python serve.py")
+        log_fn.assert_called_once_with("#1 [1/2] FROM python:3.11\n")
+        assert ("follow", "img_built", {"timeout": 300}) in p._daytona.images.calls
+
+    def test_registry_image_does_not_follow_build_logs(self):
+        log_fn = MagicMock()
+        p = DaytonaProvider(api_key="k", on_snapshot_create_logs=log_fn)
+        p.start_container("echo-env:latest")
+        log_fn.assert_not_called()
+
+    def test_failed_build_raises_without_sandbox(self, provider, tmp_path):
+        image = _dockerfile_image(tmp_path)
+        provider._daytona.images.build_status = "failed"
+        with pytest.raises(RuntimeError, match="img_built is failed: step 2 failed"):
+            provider.start_container(image, cmd="python serve.py")
+        assert provider._daytona.create_calls == []
 
     def test_string_image_still_works(self, provider):
         """Backward compat: plain string images still work."""
         url = provider.start_container("echo-env:latest")
         assert url.startswith("https://")
 
-    def test_snapshot_string_still_works(self, provider):
-        """Backward compat: snapshot: prefix still works."""
-        provider.start_container("snapshot:my-snap")
-        params, _ = provider._daytona._created[0]
-        assert isinstance(params, _fake_daytona.CreateSandboxFromSnapshotParams)
-
     def test_dockerfile_prefix_with_resources(self, tmp_path):
         """dockerfile: + resources are both forwarded."""
-        df = tmp_path / "Dockerfile"
-        df.write_text("FROM python:3.11\n")
-        image = DaytonaProvider.image_from_dockerfile(str(df))
-        resources = _fake_daytona.Resources(cpu=4, memory=8)
+        resources = _FakeResources(cpu=4, memory=8)
         p = DaytonaProvider(api_key="k", resources=resources)
-        p.start_container(image, cmd="python serve.py")
-        params, _ = p._daytona._created[0]
-        assert params.resources is resources
+        p.start_container(_dockerfile_image(tmp_path), cmd="python serve.py")
+        assert _create_call(p)["resources"] is resources
 
     def test_dockerfile_prefix_cmd_discovery(self, tmp_path):
         """dockerfile: triggers same openenv.yaml auto-discovery."""
-        df = tmp_path / "Dockerfile"
-        df.write_text("FROM python:3.11\n")
-        image = DaytonaProvider.image_from_dockerfile(str(df))
         p = DaytonaProvider(api_key="k")
-        p.start_container(image)
-        _assert_exec_called_with_fragment(
-            p._sandbox, "cd /app/env && python -m uvicorn server.app:app"
+        p.start_container(_dockerfile_image(tmp_path))
+        _assert_started_with_fragment(
+            p, "cd /app/env && python -m uvicorn server.app:app"
         )
 
     def test_dockerfile_prefix_without_registry_raises(self, provider):
@@ -833,74 +1024,63 @@ class TestStartContainerWithDockerfilePrefix:
         with pytest.raises(ValueError, match="No registered Dockerfile metadata"):
             provider.start_container("dockerfile:/no/such/path")
 
-    def test_temp_files_cleaned_after_start(self, provider, tmp_path):
-        """Temp .dockerfile files created during start are cleaned up."""
-        df = tmp_path / "Dockerfile"
-        df.write_text(
-            "FROM python:3.11\nRUN --mount=type=cache,target=/x pip install\n"
-        )
-        image = DaytonaProvider.image_from_dockerfile(
-            str(df), context_dir=str(tmp_path)
-        )
+    def test_temp_dockerfile_removed_after_start(self, provider, tmp_path):
+        """The Dockerfile written into the build context is removed again."""
+        image = _dockerfile_image(tmp_path)
         provider.start_container(image, cmd="python serve.py")
-        leftover = list(tmp_path.glob("*.dockerfile"))
-        assert leftover == [], f"Temp files not cleaned up: {leftover}"
+        assert sorted(p.name for p in tmp_path.rglob("*")) == ["Dockerfile", "server"]
+
+    def test_temp_dockerfile_removed_when_upload_fails(self, provider, tmp_path):
+        image = _dockerfile_image(tmp_path)
+        provider._daytona.images.build_from_context = MagicMock(
+            side_effect=ConnectionError("upload failed")
+        )
+        with pytest.raises(ConnectionError):
+            provider.start_container(image, cmd="python serve.py")
+        assert sorted(p.name for p in tmp_path.rglob("*")) == ["Dockerfile", "server"]
 
 
 # ---------------------------------------------------------------------------
 # Tests: server process crash detection
 # ---------------------------------------------------------------------------
 class TestServerCrashDetection:
+    def _crashed_provider(self, process_id="proc_1", **provider_kwargs):
+        p = DaytonaProvider(api_key="k", **provider_kwargs)
+        process = p._daytona.sandbox.process
+        process.states[process_id] = "terminal"
+        process.logs[process_id] = [
+            "Traceback (most recent call last):\n",
+            "ModuleNotFoundError: No module named 'broken_server'\n",
+        ]
+        return p
+
     def test_dead_process_raises_with_log(self):
         """wait_for_ready raises RuntimeError with log when server process is dead."""
-        p = DaytonaProvider(api_key="k", cmd="python -m broken_server")
-
-        def _exec(cmd, **kw):
-            if "kill -0" in cmd:
-                return "DEAD"
-            if "cat /tmp/openenv-server.log" in cmd:
-                return "ModuleNotFoundError: No module named 'broken_server'"
-            return ""
-
-        original_create = p._daytona.create
-
-        def patched_create(params=None, **kwargs):
-            sandbox = original_create(params, **kwargs)
-            sandbox.process.exec = MagicMock(side_effect=_exec)
-            return sandbox
-
-        p._daytona.create = patched_create
-
         import requests
 
+        p = self._crashed_provider(cmd="python -m broken_server")
         url = p.start_container("img:latest")
         with patch("requests.get", side_effect=requests.ConnectionError("refused")):
             with pytest.raises(RuntimeError, match="Server process died") as exc_info:
                 p.wait_for_ready(url)
         assert "broken_server" in str(exc_info.value)
 
-    def test_dead_process_cleans_up_sandbox(self):
-        """Sandbox can be cleaned up after wait_for_ready detects a crash."""
-        p = DaytonaProvider(api_key="k", cmd="python -m broken")
-
-        def _exec(cmd, **kw):
-            if "kill -0" in cmd:
-                return "DEAD"
-            if "cat /tmp/openenv-server.log" in cmd:
-                return "crash log"
-            return ""
-
-        original_create = p._daytona.create
-
-        def patched_create(params=None, **kwargs):
-            sandbox = original_create(params, **kwargs)
-            sandbox.process.exec = MagicMock(side_effect=_exec)
-            return sandbox
-
-        p._daytona.create = patched_create
-
+    def test_dead_entrypoint_raises_with_log(self):
+        """When the image CMD is the server, its exit is detected too."""
         import requests
 
+        p = self._crashed_provider(process_id="entrypoint")
+        p._daytona.sandbox.process.wait_reasons["entrypoint"] = "timed_out"
+        url = p.start_container("img:latest")
+        with patch("requests.get", side_effect=requests.ConnectionError("refused")):
+            with pytest.raises(RuntimeError, match="broken_server"):
+                p.wait_for_ready(url)
+
+    def test_dead_process_cleans_up_sandbox(self):
+        """Sandbox can be cleaned up after wait_for_ready detects a crash."""
+        import requests
+
+        p = self._crashed_provider(cmd="python -m broken")
         url = p.start_container("img:latest")
         assert p._sandbox is not None
         with patch("requests.get", side_effect=requests.ConnectionError("refused")):
@@ -917,52 +1097,97 @@ class TestServerCrashDetection:
 class TestDockerfileCmdFallback:
     def test_fallback_to_dockerfile_cmd(self, tmp_path):
         """When openenv.yaml is missing, falls back to CMD parsed from Dockerfile."""
-        df = tmp_path / "Dockerfile"
-        df.write_text(
-            "FROM python:3.11\nCMD uvicorn myapp:app --host 0.0.0.0 --port 8000\n"
+        image = _dockerfile_image(
+            tmp_path,
+            "FROM python:3.11\nCMD uvicorn myapp:app --host 0.0.0.0 --port 8000\n",
         )
-        image = DaytonaProvider.image_from_dockerfile(str(df))
         p = DaytonaProvider(api_key="k")
-
-        def _exec(cmd, **kw):
-            # No openenv.yaml anywhere
-            if "test -f /app/env/openenv.yaml" in cmd:
-                return ""
-            if cmd.startswith("find /app"):
-                return ""
-            return ""
-
-        original_create = p._daytona.create
-
-        def patched_create(params=None, **kwargs):
-            sandbox = original_create(params, **kwargs)
-            sandbox.process.exec = MagicMock(side_effect=_exec)
-            return sandbox
-
-        p._daytona.create = patched_create
-
+        p._daytona.sandbox.exec_fn = lambda cmd: ""  # No openenv.yaml anywhere
         url = p.start_container(image)
         assert url.startswith("https://")
-        _assert_exec_called_with_fragment(p._sandbox, "uvicorn myapp:app")
+        _assert_started_with_fragment(p, "uvicorn myapp:app")
 
     def test_no_yaml_no_dockerfile_cmd_raises(self, tmp_path):
         """When neither openenv.yaml nor Dockerfile CMD is available, raises."""
-        df = tmp_path / "Dockerfile"
-        df.write_text("FROM python:3.11\nRUN pip install flask\n")
-        image = DaytonaProvider.image_from_dockerfile(str(df))
+        image = _dockerfile_image(tmp_path, "FROM python:3.11\nRUN pip install flask\n")
         p = DaytonaProvider(api_key="k")
-
-        def _exec(cmd, **kw):
-            return ""  # nothing found anywhere
-
-        original_create = p._daytona.create
-
-        def patched_create(params=None, **kwargs):
-            sandbox = original_create(params, **kwargs)
-            sandbox.process.exec = MagicMock(side_effect=_exec)
-            return sandbox
-
-        p._daytona.create = patched_create
-
+        p._daytona.sandbox.exec_fn = lambda cmd: ""
         with pytest.raises(ValueError, match="Could not find openenv.yaml"):
             p.start_container(image)
+
+
+# ---------------------------------------------------------------------------
+# Tests: the fakes match the installed daytona SDK
+# ---------------------------------------------------------------------------
+def _real_sdk_pairs():
+    """Pair each fake with the real SDK class whose API it stands in for."""
+    v2_client = typing.get_type_hints(_real_daytona.Daytona.v2.fget)["return"]
+    return [
+        (_FakeDaytona, _real_daytona.Daytona),
+        (_FakeConfig, _real_daytona.DaytonaConfig),
+        (_FakeV2Client, v2_client),
+        (_FakeImagesService, _real_v2.ImagesService),
+        (_FakeSandbox, _real_v2.Sandbox),
+        (_FakeProcessService, _real_v2.ProcessService),
+        (_FakeProcessHandle, _real_v2.ProcessHandle),
+        (_FakePortsService, _real_v2.PortsService),
+        (_FakeImage, _real_v2.Image),
+        (_FakeProcessResult, _real_v2.ProcessResult),
+        (_FakeWaitResult, _real_v2.WaitResult),
+        (_FakeProcessInfo, _real_v2.ProcessInfo),
+        (_FakeLogPage, _real_v2.LogPage),
+        (_FakeLogFrame, _real_v2.LogFrame),
+        (_FakeSignedPreviewLink, _real_v2.SignedPreviewLink),
+        (_FakeResources, _real_v2.Resources),
+    ]
+
+
+# Attributes the provider reads that the fakes set in __init__.
+_FAKE_INSTANCE_ATTRIBUTES = {
+    _FakeV2Client: ["images"],
+    _FakeSandbox: ["id", "state", "error", "process", "ports"],
+    _FakeProcessHandle: ["id"],
+}
+
+
+@pytest.mark.skipif(_real_daytona is None, reason="daytona SDK is not installed")
+class TestRealSdkContract:
+    """Fail when a daytona release drops or changes an API the provider calls."""
+
+    def test_v2_namespace_is_reached_through_the_root_client(self):
+        assert isinstance(_real_daytona.Daytona.v2, property)
+
+    def test_attributes_exist(self):
+        pairs = dict(_real_sdk_pairs())
+        for fake, names in _FAKE_INSTANCE_ATTRIBUTES.items():
+            for name in names:
+                real = pairs[fake]
+                assert hasattr(real, name), f"{real.__qualname__}.{name}"
+
+    def test_dataclass_fields_exist(self):
+        for fake, real in _real_sdk_pairs():
+            if not dataclasses.is_dataclass(fake):
+                continue
+            real_fields = {f.name for f in dataclasses.fields(real)}
+            for field in dataclasses.fields(fake):
+                assert field.name in real_fields, f"{real.__qualname__}.{field.name}"
+
+    def test_method_signatures_match(self):
+        """Every fake method's parameters exist on the real method, of the same kind."""
+        for fake, real in _real_sdk_pairs():
+            if dataclasses.is_dataclass(fake):
+                continue
+            for name, fake_fn in vars(fake).items():
+                if not inspect.isfunction(fake_fn) or (
+                    name.startswith("_") and name != "__init__"
+                ):
+                    continue
+                if name == "__init__" and fake not in (_FakeDaytona, _FakeConfig):
+                    continue  # constructed by the SDK, not by the provider
+                real_fn = getattr(real, name, None)
+                assert callable(real_fn), f"{real.__qualname__}.{name} is missing"
+                real_params = inspect.signature(real_fn).parameters
+                for param in inspect.signature(fake_fn).parameters.values():
+                    where = f"{real.__qualname__}.{name}({param.name})"
+                    assert param.name in real_params, f"{where} is missing"
+                    assert real_params[param.name].kind == param.kind, where
