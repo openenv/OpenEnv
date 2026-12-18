@@ -1549,6 +1549,22 @@ class TestGenericEnvClientConnection:
         assert observed == {"ping_interval": None, "ping_timeout": None}
 
     @pytest.mark.asyncio
+    async def test_websocket_ping_defaults_forward_to_connect(self):
+        observed = {}
+
+        async def fake_ws_connect(*args, **kwargs):
+            observed["ping_interval"] = kwargs.get("ping_interval", "MISSING")
+            observed["ping_timeout"] = kwargs.get("ping_timeout", "MISSING")
+            return MagicMock()
+
+        client = GenericEnvClient(base_url="ws://remote.example.com:8000")
+
+        with patch("openenv.core.env_client.ws_connect", side_effect=fake_ws_connect):
+            await client.connect()
+
+        assert observed == {"ping_interval": 60.0, "ping_timeout": 600.0}
+
+    @pytest.mark.asyncio
     async def test_concurrent_localhost_connects_do_not_leak_no_proxy(
         self, monkeypatch
     ):

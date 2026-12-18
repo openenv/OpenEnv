@@ -223,6 +223,12 @@ class TestMCPClientBase:
         assert getattr(result.observation, "problem_type") == "proof"
         assert result.observation.metadata == {"dataset_source": "bootstrap"}
 
+    def test_default_websocket_ping_options_match_env_client(self):
+        """MCPClientBase must not override EnvClient's 60s/600s keepalive defaults."""
+        client = MCPToolClient(base_url="http://localhost:8000")
+        assert client._websocket_ping_interval_s == 60.0
+        assert client._websocket_ping_timeout_s == 600.0
+
 
 # =============================================================================
 # MCPToolClient Tests

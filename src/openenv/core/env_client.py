@@ -333,8 +333,8 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
         connect_timeout_s: float = 10.0,
         message_timeout_s: float = 60.0,
         max_message_size_mb: float = 100.0,
-        websocket_ping_interval_s: Optional[float] = 20.0,
-        websocket_ping_timeout_s: Optional[float] = 20.0,
+        websocket_ping_interval_s: Optional[float] = 60.0,
+        websocket_ping_timeout_s: Optional[float] = 600.0,
         provider: Optional["ContainerProvider | RuntimeProvider"] = None,
         mode: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
@@ -354,9 +354,9 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
             max_message_size_mb (`float`, *optional*, defaults to `100.0`):
                 Maximum WebSocket message size in megabytes. Default 100MB to handle large
                 observations (screenshots, DOM, etc.).
-            websocket_ping_interval_s (`float` or `None`, *optional*, defaults to `20.0`):
+            websocket_ping_interval_s (`float` or `None`, *optional*, defaults to `60.0`):
                 WebSocket keepalive ping interval. Pass `None` to disable.
-            websocket_ping_timeout_s (`float` or `None`, *optional*, defaults to `20.0`):
+            websocket_ping_timeout_s (`float` or `None`, *optional*, defaults to `600.0`):
                 WebSocket keepalive pong timeout. Pass `None` to disable.
             provider (`ContainerProvider` or `RuntimeProvider`, *optional*):
                 Container/runtime provider for lifecycle management.
