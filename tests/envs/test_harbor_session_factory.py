@@ -364,23 +364,28 @@ def test_the_factory_survives_pickling():
 
 
 def test_duplicate_instructions_do_not_silently_shadow_each_other(caplog):
-    """Two tasks with one instruction produced two rows that both resolved to the LAST index, so a
-    group trained on a task it was never given and nothing said so."""
+    """Each trainer row must resolve to the task named in that row."""
     env = FakeEnv(
         result(),
         tasks=[
             {"index": 0, "task_name": "a", "instruction": "same text"},
             {"index": 1, "task_name": "b", "instruction": "same text"},
+            {"index": 2, "task_name": "c", "instruction": "unique text"},
         ],
     )
     f = factory_with(env)
     with caplog.at_level("WARNING"):
-        f.tasks()
+        rows = f.prompt_rows()
     assert any("share an instruction" in r.message for r in caplog.records), (
         "a collision that changes which task runs must be said out loud"
     )
-    # First occurrence wins, deterministically, rather than whichever happened to be last.
-    assert f.create([{"role": "user", "content": "same text"}])._task_index == 0
+    assert [task["index"] for task in f.tasks()] == [0, 1, 2]
+    assert [(row["task_index"], row["task_name"]) for row in rows] == [
+        (0, "a"),
+        (2, "c"),
+    ]
+    for row in rows:
+        assert f.create(row["prompt"])._task_index == row["task_index"]
 
 
 def test_a_zero_timeout_defers_to_the_task_file():
