@@ -290,6 +290,13 @@ rollouts are harness sessions: you pass a
 `HarborSessionFactory` (a `functools.partial` with the server URL), and the trainer calls it with its
 sampling policy, opens one session per rollout and trains on each session's validated `TrainingTrace`.
 
+To spread rollouts across several Harbor servers, pass their URLs as one comma-separated string
+to `HarborSessionFactory`, for example `server_url="http://harbor-a:8000,http://harbor-b:8000"`.
+All servers must serve the same dataset. The factory reads task metadata from the first URL and
+sends each new session to the server where it has the fewest open sessions, rotating among ties.
+Give the factory the individual URLs so the HTTP request that creates a session and the WebSocket
+that attaches to it reach the same server.
+
 - [`examples/async_grpo_harbor`](https://github.com/huggingface/trl/tree/main/examples/async_grpo_harbor):
   a complete training script, with local setup and a Hugging Face Jobs launcher.
 - [TRL's OpenEnv guide](https://huggingface.co/docs/trl/openenv): how the worker, the reward and the
