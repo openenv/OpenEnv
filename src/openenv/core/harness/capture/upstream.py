@@ -350,7 +350,20 @@ def normalize_response(response: dict[str, Any]) -> dict[str, Any]:
         # drops the logprobs, which is what every other unusable-logprob path already does — the ids
         # stay as real context and `sequence_for` masks the turn out of training.
         token_ids = choice.get("token_ids")
-        entries = ((choice.get("logprobs") or {}).get("content")) or []
+        logprobs = choice.get("logprobs")
+        if logprobs is None:
+            continue
+        entries = logprobs.get("content") if isinstance(logprobs, dict) else None
+        if isinstance(logprobs, dict) and entries is None:
+            continue  # An empty or refusal-only choice has no sampled entries.
+        if not isinstance(entries, list) or any(
+            not isinstance(e, dict) for e in entries
+        ):
+            # Never filter a bad position out of an aligned sequence. Keep the token ids
+            # as context and let the usual missing-logprobs path mask the entire turn.
+            logger.warning("Dropping malformed sampled logprobs for this choice")
+            choice["logprobs"] = None
+            continue
         if isinstance(token_ids, list) and len(token_ids) == len(entries):
             mismatch = _pairing_mismatch(token_ids, entries)
             if mismatch is not None:
@@ -366,8 +379,7 @@ def normalize_response(response: dict[str, Any]) -> dict[str, Any]:
                 choice["logprobs"] = None
             else:
                 for token_id, entry in zip(token_ids, entries):
-                    if isinstance(entry, dict):
-                        entry.setdefault("token_id", token_id)
+                    entry.setdefault("token_id", token_id)
     return response
 
 

@@ -124,6 +124,19 @@ def test_hoisting_survives_a_response_with_no_choices():
     assert normalize_response({}) == {}
 
 
+def test_malformed_logprobs_only_affect_their_own_choice():
+    bad = {"token_ids": [4], "logprobs": {"content": [None]}}
+    entry = {"token": "token_id:5", "logprob": -0.5}
+    good = {"token_ids": [5], "logprobs": {"content": [entry]}}
+    refusal = {"logprobs": {"content": None, "refusal": [{"token": "no"}]}}
+
+    normalize_response({"choices": [bad, good, refusal]})
+
+    assert bad == {"token_ids": [4], "logprobs": None}
+    assert good["logprobs"]["content"][0]["token_id"] == 5
+    assert refusal["logprobs"] == {"content": None, "refusal": [{"token": "no"}]}
+
+
 def test_parallel_tool_calls_goes_with_an_empty_tools_array():
     """Found by the compatibility matrix: codex against OpenAI failed EVERY call with
 
