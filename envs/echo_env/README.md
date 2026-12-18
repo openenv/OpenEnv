@@ -89,13 +89,15 @@ docker build -t echo-env:latest -f envs/echo_env/server/Dockerfile .
 ### Observation
 **CallToolObservation**: Contains the tool result and metadata
 - `result` - The tool return value
-- `reward` (float) - Reward returned by the environment
+- `reward` (`None`) - Always `None` for tool calls (the echo environment defines no reward)
 - `done` (bool) - Always `False` for the echo environment
 - `metadata` (dict) - Additional info like step count
 
 ### Reward
-The echo environment returns `0.0` reward for tool calls. It is intended as a
-minimal MCP integration example rather than a reward-shaping reference.
+The echo environment does not compute a reward for tool calls: `reward` is `None`
+on observations returned by `ListToolsAction` and `CallToolAction`. Only `reset()`
+returns `reward=0.0`. It is intended as a minimal MCP integration example rather
+than a reward-shaping reference.
 
 ## Advanced Usage
 
