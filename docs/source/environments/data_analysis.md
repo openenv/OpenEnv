@@ -64,6 +64,7 @@ through the tools.
 |---|---|---|
 | `split` | `DATA_ANALYSIS_SPLIT` or `eval` | `train` (5,000 tasks), `eval` (144) or `test` (250, held out and harder). `eval_verified` (61) and `test_verified` (85), the checked subsets (see [Data](#data)). |
 | `task_id` | random | A specific task of the split. Random tasks are drawn among those whose files are all CSV, TSV or JSON and under the size cap. |
+| `index` | `None` | A specific task of the split by its position in the [Task API](#tasks) list, instead of `task_id`. |
 | `seed` | `None` | Reseeds the task choice: the same seed picks the same task, and the same sequence on the unseeded resets that follow. |
 | `episode_id` | generated | Episode identifier, kept in the state. |
 | `max_python_calls` | 30 | `run_python` calls allowed (at most 200). Past it, the tool asks for an answer. |
@@ -71,6 +72,32 @@ through the tools.
 The reset observation's metadata holds `prompt`, `task_id`, `split`, `question`, `files` (absolute paths, as model code
 sees them), `difficulty_tier` and `tools`. Harnesses can use the bundled `prompt` or build their own from `question` and
 `files`.
+
+## Tasks
+
+The environment implements the [Task API](https://huggingface.co/docs/openenv/guides/task-api), so a trainer or an
+evaluator can list what it holds without starting an episode. The five splits are published with their type: `train`
+(`train`), `eval` and `eval_verified` (`validation`), `test` and `test_verified` (`test`). A split lists the tasks whose
+files are all CSV, TSV or JSON, in dataset order. Each task spec is
+`{"id": <task_id>, "split": <split>, "index": <i>, "difficulty_tier": "easy" | "medium" | "hard" | null}`: it carries
+neither the question nor the answer.
+
+The server exposes `/data_analysis_env/splits`, `/tasks`, `/num_tasks`, `/task` and `/task_range` under the same prefix.
+`reset(split=..., index=i)` starts task `i` of that list, and `/schema` publishes `split`, `index`, `task_id` and
+`max_python_calls` under `reset`:
+
+```bash
+curl -s localhost:8000/data_analysis_env/num_tasks -H 'Content-Type: application/json' -d '{"split": "eval_verified"}'
+curl -s localhost:8000/data_analysis_env/task -H 'Content-Type: application/json' -d '{"split": "eval_verified", "index": 3}'
+```
+
+- `index` and `task_id` select the same tasks: give one of them. An index outside the split raises `IndexError` (`400`
+  on `/data_analysis_env/task`), and an unknown split is refused.
+- A listed task can still refuse to start: a data file over `DATA_ANALYSIS_MAX_FILE_MB` is only found when the task's
+  files are fetched, and the list does not fetch them. With the default cap of 10 MB and dataset v1.1 that is 567 of
+  the 4,884 listed `train` tasks and 34 of the 135 listed `eval` tasks (none of the verified splits). Such a reset fails
+  and leaves the current episode as it was.
+- The first call for a split downloads its list of rows (not the data files), as the first reset does.
 
 ## Reward
 

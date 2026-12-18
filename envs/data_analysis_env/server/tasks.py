@@ -39,6 +39,14 @@ HUB = "https://huggingface.co"
 # `eval_verified` and `test_verified` are the v1.1 subsets whose golds were checked against an
 # independent solution.
 SPLITS = ("train", "eval", "test", "eval_verified", "test_verified")
+# How each split reads in the Task API: the `*_verified` splits are reviewed subsets.
+SPLIT_TYPES = {
+    "train": "train",
+    "eval": "validation",
+    "test": "test",
+    "eval_verified": "validation",
+    "test_verified": "test",
+}
 DEFAULT_EXTENSIONS = (".csv", ".tsv", ".json")
 DEFAULT_MAX_FILE_MB = 10
 MAX_SPLIT_BYTES = 256 * 1024 * 1024
@@ -294,6 +302,31 @@ def fetch_task_files(
                 raise TaskError(f"{name} is not a usable file")
             paths.append(os.path.abspath(path))
     return task_dir, paths
+
+
+def servable(rows: List[dict]) -> List[dict]:
+    """The rows this environment can serve, in dataset order: the Task API's task list."""
+    return [row for row in rows if runnable(row)]
+
+
+def task_at(rows: List[dict], index: int) -> dict:
+    """The row at `index` of the Task API's list. `IndexError` outside it."""
+    listed = servable(rows)
+    if not 0 <= index < len(listed):
+        raise IndexError(f"index {index} out of range (n={len(listed)})")
+    return listed[index]
+
+
+def task_spec(row: dict, split: str, index: int) -> dict:
+    """What the Task API says about a task: where it is, never what it asks."""
+    return {
+        "id": row["task_id"],
+        "split": split,
+        "index": index,
+        "difficulty_tier": (
+            str(row["difficulty_tier"]) if row.get("difficulty_tier") else None
+        ),
+    }
 
 
 def pick_task(

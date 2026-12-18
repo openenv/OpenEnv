@@ -552,3 +552,104 @@ def test_reset_ignores_unknown_arguments(env):
 
     params = inspect.signature(env.reset).parameters
     assert not any(p.kind is p.VAR_KEYWORD for p in params.values())
+
+
+# --- The Task API ----------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def listed(monkeypatch):
+    """Three servable tasks and one this environment can't serve, with no sandbox started."""
+    rows = [
+        row("t1"),
+        row("pdf-only", files=("report.pdf",)),
+        row("t2", difficulty_tier="hard"),
+        row("t3", difficulty_tier=None),
+    ]
+    monkeypatch.setattr(tasks, "load_split", lambda split: rows)
+    e = DataAnalysisEnvironment()
+    yield e
+    e.close()
+
+
+def test_task_api_splits_carry_their_type(listed):
+    assert listed.list_splits() == [
+        {"name": "train", "type": "train"},
+        {"name": "eval", "type": "validation"},
+        {"name": "test", "type": "test"},
+        {"name": "eval_verified", "type": "validation"},
+        {"name": "test_verified", "type": "test"},
+    ]
+
+
+def test_task_api_lists_servable_tasks_and_never_their_content(listed):
+    assert listed.num_tasks("eval") == 3
+    specs = listed.list_tasks("eval")
+    assert specs == [
+        {"id": "t1", "split": "eval", "index": 0, "difficulty_tier": "easy"},
+        {"id": "t2", "split": "eval", "index": 1, "difficulty_tier": "hard"},
+        {"id": "t3", "split": "eval", "index": 2, "difficulty_tier": None},
+    ]
+    assert listed.get_task("eval", 1) == specs[1]
+    assert listed.get_task_range("eval", 1) == specs[1:]
+    assert listed.get_task_range("eval", None, 2) == specs[:2]
+    assert listed.get_task_range("eval", 5, 9) == []
+    assert GOLD not in str(specs) and "Question" not in str(specs)
+    for bad in (-1, 3):
+        with pytest.raises(IndexError):
+            listed.get_task("eval", bad)
+
+
+def test_task_api_unknown_split_is_refused():
+    e = DataAnalysisEnvironment()
+    try:
+        with pytest.raises(tasks.TaskError, match="unknown split"):
+            e.num_tasks("nope")
+    finally:
+        e.close()
+
+
+def test_task_api_routes_and_reset_schema(listed):
+    pytest.importorskip("httpx", reason="httpx is not installed")
+    from data_analysis_env.models import DataAnalysisResetRequest
+    from fastapi.testclient import TestClient
+    from openenv.core.env_server.http_server import create_app
+    from openenv.core.env_server.mcp_types import CallToolObservation
+
+    app = create_app(
+        DataAnalysisEnvironment,
+        CallToolAction,
+        CallToolObservation,
+        env_name="data_analysis_env",
+        reset_cls=DataAnalysisResetRequest,
+    )
+    client = TestClient(app)
+    assert client.get("/list_environments").json() == ["data_analysis_env"]
+    assert len(client.get("/data_analysis_env/splits").json()) == 5
+    body = {"split": "eval"}
+    assert client.post("/data_analysis_env/num_tasks", json=body).json() == {
+        "num_tasks": 3
+    }
+    listed_tasks = client.post("/data_analysis_env/tasks", json=body).json()
+    assert [t["id"] for t in listed_tasks["tasks"]] == ["t1", "t2", "t3"]
+    one = client.post("/data_analysis_env/task", json={**body, "index": 2}).json()
+    assert one == {
+        "task": {"id": "t3", "split": "eval", "index": 2, "difficulty_tier": None}
+    }
+    out_of_range = client.post("/data_analysis_env/task", json={**body, "index": 3})
+    assert out_of_range.status_code == 400
+    reset_schema = client.get("/schema").json()["reset"]["properties"]
+    assert {"split", "index", "task_id", "max_python_calls"} <= set(reset_schema)
+
+
+def test_reset_by_index_starts_the_listed_task(env):
+    for index in range(env.num_tasks("eval")):
+        spec = env.get_task("eval", index)
+        obs = env.reset(split="eval", index=index)
+        assert obs.metadata["task_id"] == spec["id"] == env.state.task_id
+    with pytest.raises(ValueError, match="not both"):
+        env.reset(split="eval", index=0, task_id="t1")
+    env.reset(split="eval", index=0)
+    with pytest.raises(IndexError):
+        env.reset(split="eval", index=99)
+    assert env.state.task_id == "t1"  # a failed reset leaves the episode as it was
