@@ -41,6 +41,7 @@ from .config import (
     READY_POLL_INTERVAL,
     READY_TIMEOUT,
     RETRY_READY_TIMEOUT,
+    SCENARIO_PYTHON,
 )
 
 
@@ -111,7 +112,7 @@ class _MCPConnection:
     async def connect(self, mcp_url: str) -> None:
         self._stack = contextlib.AsyncExitStack()
         try:
-            read_stream, write_stream, _ = await self._stack.enter_async_context(
+            read_stream, write_stream = await self._stack.enter_async_context(
                 streamable_http_client(mcp_url)
             )
             self._session = await self._stack.enter_async_context(
@@ -149,7 +150,7 @@ class _MCPConnection:
                 parts.append(str(c))
 
         text = "\n".join(parts)
-        if result.isError:
+        if result.is_error:
             return {"success": False, "result": None, "error": text}
         return {"success": True, "result": text, "error": None}
 
@@ -235,7 +236,7 @@ class ScenarioProcess:
             self._log_file = open(self._log_path, "w", encoding="utf-8")
 
             self._process = subprocess.Popen(
-                [sys.executable, self._server_py],
+                [SCENARIO_PYTHON, self._server_py],
                 stdout=self._log_file,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
