@@ -85,7 +85,7 @@ class Connect4Environment(Environment):
         return self._make_observation(reward, done)
 
     def _make_observation(self, reward=0.0, done=False):
-        legal_actions = [c for c in range(self.COLUMNS) if self.board[0, c] == 0]
+        legal_actions = [] if done else [c for c in range(self.COLUMNS) if self.board[0, c] == 0]
         return Connect4Observation(
             board=self.board.copy().tolist(),
             legal_actions=legal_actions,
