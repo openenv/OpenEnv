@@ -200,7 +200,11 @@ def _snapshot(root: Path, destination: Path, max_bytes: int, deadline: float) ->
                 files += 1
                 if files > 100000:
                     raise ProviderError("Build snapshot exceeds its file-count budget")
-                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                flags = (
+                    os.O_RDONLY
+                    | getattr(os, "O_NOFOLLOW", 0)
+                    | getattr(os, "O_NONBLOCK", 0)
+                )
                 child_fd = os.open(name, flags, dir_fd=directory_fd)
                 try:
                     info = os.fstat(child_fd)
@@ -228,7 +232,13 @@ def _snapshot(root: Path, destination: Path, max_bytes: int, deadline: float) ->
                     os.close(child_fd)
 
     try:
-        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        # O_DIRECTORY and O_NOFOLLOW are POSIX-only. Where they are absent the
+        # directory open below fails as an OSError, which the handler turns into
+        # the provider's own message instead of an attribute error.
+        root_flags = (
+            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        )
+        root_fd = os.open(root, root_flags)
         try:
             copy_tree(root_fd, destination)
         finally:
