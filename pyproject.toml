@@ -54,6 +54,9 @@ modal = [
     "modal>=1.6.3",
     "pyyaml>=6.0",
 ]
+groundbox = [
+    "groundbox>=0.6.0",
+]
 kubernetes = [
     "kubernetes>=29.0.0",
 ]

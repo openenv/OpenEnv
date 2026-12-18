@@ -15,6 +15,7 @@ from openenv.cli.commands import (
     catalog,
     collect,
     fork,
+    groundbox,
     harbor,
     import_env,
     init,
@@ -43,6 +44,11 @@ app.add_typer(
     harbor.app,
     name="harbor",
     help="Run Harbor tasks with token-level capture (requires: pip install openenv\\[harbor])",
+)
+app.add_typer(
+    groundbox.app,
+    name="groundbox",
+    help="Sign in to Groundbox for GroundboxProvider",
 )
 app.command(name="validate", help="Validate a package against the OpenEnv quality bar")(
     validate.validate
