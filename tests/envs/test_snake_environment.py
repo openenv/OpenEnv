@@ -98,3 +98,14 @@ class TestResetSeed:
         obs = asyncio.run(env.reset_async(seed=3, episode_id="async-1"))
         assert env.state.episode_id == "async-1"
         assert obs.grid == expected
+
+
+def test_snake_action_rejects_out_of_range_values():
+    from pydantic import ValidationError
+
+    for valid in range(5):
+        assert SnakeAction(action=valid).action == valid
+
+    for invalid in (-1, 5, 99):
+        with pytest.raises(ValidationError):
+            SnakeAction(action=invalid)
