@@ -36,7 +36,12 @@ class SnakeAction(Action):
             4 = up
     """
 
-    action: int
+    action: int = Field(
+        ...,
+        ge=0,
+        le=4,
+        description="Action ID (0-2 for observer='snake', 0-4 for observer='human')",
+    )
 
     def __post_init__(self):
         """Ensure action is converted to int (handles string inputs from web interface)."""
