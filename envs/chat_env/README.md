@@ -96,12 +96,12 @@ Before using the HTTP client, build the Docker image:
 
 ```bash
 # From project root
-docker build -t chat-env:latest -f envs/chat_env/server/Dockerfile .
+docker build -t chat-env:latest -f envs/chat_env/server/Dockerfile envs/chat_env
 
 # Optionally specify a different tokenizer
 docker build -t chat-env:latest \
   --build-arg TOKENIZER_NAME=meta-llama/Llama-2-7b-chat-hf \
-  -f envs/chat_env/server/Dockerfile .
+  -f envs/chat_env/server/Dockerfile envs/chat_env
 ```
 
 ## Architecture
