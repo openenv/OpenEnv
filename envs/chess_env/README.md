@@ -34,7 +34,7 @@ Try it on the [`openenv/chess_env`](https://huggingface.co/spaces/openenv/chess_
 
 ```bash
 # Build the image
-docker build -t chess-env:latest -f envs/chess_env/server/Dockerfile .
+docker build -t chess-env:latest -f envs/chess_env/server/Dockerfile envs/chess_env
 
 # Run the server
 docker run -p 8000:8000 chess-env:latest

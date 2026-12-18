@@ -77,7 +77,7 @@ Before using the environment, you need to build the Docker image:
 
 ```bash
 # From project root
-docker build -t echo-env:latest -f envs/echo_env/server/Dockerfile .
+docker build -t echo-env:latest -f envs/echo_env/server/Dockerfile envs/echo_env
 ```
 
 ## Environment Details
