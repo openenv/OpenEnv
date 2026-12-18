@@ -24,7 +24,7 @@ reserved for operators, the teams that run validation hubs or lab intake. The ta
 counts the local ids in the committed severity policy and the ids each execution
 binding grades.
 
-| Level | Local ids | Served packages (`openenv_ws`) | Harbor tasks (`harbor_task`) |
+| Level | Local ids | Served packages (`openenv_ws`) | Harbor and `task.md` tasks (`harbor_task`, `posttrain_task`) |
 |---|---|---|---|
 | 1 Static | 10 | 1 (`static.manifest`) | 1 (`static.manifest`) |
 | 2 Runtime | 16 | 16, on Docker-local | 3: startup, reward well-formedness, episode determinism |
@@ -38,8 +38,10 @@ PASS on a subset cannot pass for full coverage.
 
 Three limits apply across bindings:
 
-- **Parsers.** `openenv.yaml` and Harbor `task.toml` ship. PostTrain `task.md`
-  packages are refused as unrecognized.
+- **Parsers.** `openenv.yaml`, Harbor `task.toml` and PostTrain/BenchFlow
+  `task.md` ship. `task.md` packages validate under `posttrain-task-md-v1` (BenchFlow
+  0.10.5's format, one-shot subset) with the same runtime and semantic checks as
+  Harbor tasks.
 - **Providers.** Docker-local enforces `public` and `no-network` networking and
   refuses allowlists and GPUs. The HF Sandbox provider refuses every launch with
   `missing provider capability: immutable_image`, because nothing yet binds a Space
