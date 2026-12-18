@@ -60,6 +60,9 @@ kubernetes = [
 novita = [
     "novita-sandbox>=2.1.1",
 ]
+kosa8 = [
+    "kosa8>=0.12.0,<1",
+]
 inspect = [
     "inspect-ai>=0.3.0",
 ]
