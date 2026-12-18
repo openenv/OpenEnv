@@ -697,6 +697,9 @@ class QEDMathEnvironment(MCPEnvironment):
     def _build_gold_answer_cache(self) -> None:
         """Build cache of answer-mode gold references keyed by problem id/settings."""
         self._gold_answer_cache = {}
+        # IDs shared by problems with different answers cannot be looked up by
+        # ID alone; those problems are graded against their own reference.
+        ambiguous_keys: set[tuple[str, tuple[bool, int, int]]] = set()
         for problem in self._problems:
             evaluation_mode = problem.get("evaluation_mode", "proof")
             if evaluation_mode != "answer":
@@ -716,9 +719,14 @@ class QEDMathEnvironment(MCPEnvironment):
                     "Failed to pre-parse answer-mode gold for problem_id=%s; deferring to runtime verifier.",
                     problem_id,
                 )
-            self._gold_answer_cache[self._gold_cache_key(problem_id)] = (
+            key = self._gold_cache_key(problem_id)
+            if self._gold_answer_cache.get(key, reference_solution) != (
                 reference_solution
-            )
+            ):
+                ambiguous_keys.add(key)
+            self._gold_answer_cache[key] = reference_solution
+        for key in ambiguous_keys:
+            del self._gold_answer_cache[key]
 
     def _refresh_gold_cache_if_needed(self) -> None:
         """Refresh answer cache when verifier settings or problem set changes."""
