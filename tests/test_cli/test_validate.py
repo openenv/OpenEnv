@@ -112,6 +112,32 @@ def test_validate_running_environment_success() -> None:
     assert report["summary"]["failed_criteria"] == []
 
 
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "localhost:8000/served/?revision=v1/",
+        "http://localhost:8000/served/?revision=v1/#guide/",
+    ],
+)
+def test_runtime_probe_paths_preserve_the_base_query(base_url: str) -> None:
+    with (
+        patch(
+            "openenv.cli._validation.requests.get", return_value=_MockResponse(404, {})
+        ) as get,
+        patch(
+            "openenv.cli._validation.requests.post", return_value=_MockResponse(404, {})
+        ) as post,
+    ):
+        report = validate_running_environment(base_url)
+
+    assert report["target"] == "http://localhost:8000/served?revision=v1/"
+    assert [call.args[0] for call in get.call_args_list] == [
+        f"http://localhost:8000/served/{path}?revision=v1/"
+        for path in ("openapi.json", "health", "metadata", "schema")
+    ]
+    assert post.call_args.args == ("http://localhost:8000/served/mcp?revision=v1/",)
+
+
 def test_validate_running_environment_failure() -> None:
     def _fake_get(url: str, timeout: float) -> _MockResponse:
         if url.endswith("/openapi.json"):
