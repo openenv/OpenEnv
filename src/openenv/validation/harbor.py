@@ -1132,6 +1132,8 @@ def validate_harbor(
     sandbox="docker",
     flavor="cpu-basic",
     namespace=None,
+    graders=None,
+    selected=None,
 ):
     """Run fresh native Harbor trials and grade them up to the requested level."""
     from .runner import source_digest
@@ -1428,11 +1430,11 @@ def validate_harbor(
                         CanaryFloorGrader(),
                     ):
                         registry.register(grader)
-                    selected = registry.select(subject.manifest, max_level)
+                    semantic_selected = registry.select(subject.manifest, max_level)
                     if evidence is not None and len(evidence.canaries) != len(canaries):
-                        selected = [
+                        semantic_selected = [
                             grader
-                            for grader in selected
+                            for grader in semantic_selected
                             if grader.check_id != "semantic.canary_floor"
                         ]
                         checks.append(
@@ -1444,7 +1446,7 @@ def validate_harbor(
                         )
                     checks.extend(
                         execute_graders(
-                            selected,
+                            semantic_selected,
                             replace(subject, oracle_evidence=evidence),
                             prior=[startup, reward_result, determinism],
                         )
@@ -1475,14 +1477,23 @@ def validate_harbor(
         results = [*results, startup, reward_result, determinism, *checks]
         present = {result.check_id for result in results}
         for entry in policy.entries_for_lane(Lane.LOCAL).values():
-            if entry.level <= max_level and entry.check_id not in present:
-                results.append(
-                    _result(
-                        entry.check_id,
-                        CheckStatus.SKIP,
-                        _skip_reason(entry, contract),
-                    )
+            if entry.level > max_level or entry.check_id in present:
+                continue
+            if (
+                entry.level is Level.STATIC
+                and graders is not None
+                and selected is not None
+                and graders.get(entry.check_id) is not None
+                and entry.check_id not in selected
+            ):
+                continue
+            results.append(
+                _result(
+                    entry.check_id,
+                    CheckStatus.SKIP,
+                    _skip_reason(entry, contract),
                 )
+            )
         if any(
             check.status in {CheckStatus.FAIL, CheckStatus.ERROR} for check in results
         ):

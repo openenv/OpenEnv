@@ -48,7 +48,6 @@ STATIC_PENDING = {
     "static.resource_declaration",
     "static.timeout_ceiling",
     "static.dependency_pinning",
-    "static.task_distribution_pinning",
 }
 
 
