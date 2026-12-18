@@ -11,7 +11,8 @@ See RFC 004 for full design: rfcs/004-rubrics.md
 
 import inspect
 from abc import ABC, abstractmethod
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from itertools import chain
+from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Tuple
 
 
 class Rubric(ABC):
@@ -62,23 +63,21 @@ class Rubric(ABC):
             observation: The resulting observation.
 
         Returns:
-            `float`: Reward value (typically 0.0 to 1.0).
+            `float` or `Awaitable[float]`: Reward value (typically 0.0 to 1.0).
+                Await the call when forward or a hook is asynchronous.
         """
-        # Check if forward method is async BEFORE calling it
-        if inspect.iscoroutinefunction(self.forward):
-            # Async path - pre-hooks will be called in _call_async
-            result = self.forward(action, observation)
-            return self._call_async(action, observation, result)
-        else:
-            # Sync path - call pre-hooks BEFORE forward()
-            for hook in self._forward_pre_hooks:
-                hook(self, action, observation)
-            result = self.forward(action, observation)
-            if inspect.iscoroutine(result):
-                # forward() handed back an async child's call unawaited (e.g. a
-                # RubricDict dispatch): await it before recording the score
-                return self._finish_awaited(action, observation, result)
-            return self._call_sync(action, observation, result)
+        if inspect.iscoroutinefunction(self.forward) or any(
+            inspect.iscoroutinefunction(hook)
+            for hook in chain(self._forward_pre_hooks, self._forward_hooks)
+        ):
+            return self._call_async(action, observation)
+
+        self._run_forward_pre_hooks(action, observation)
+        result = self.forward(action, observation)
+        if inspect.iscoroutine(result):
+            # A sync forward() can return an async child's call.
+            return self._finish_awaited(action, observation, result)
+        return self._call_sync(action, observation, result)
 
     def _call_sync(self, action: Any, observation: Any, result: float) -> float:
         """Synchronous call path."""
@@ -150,13 +149,12 @@ class Rubric(ABC):
         result = await result_coro
         return await self._finish_forward_async(action, observation, result)
 
-    async def _call_async(self, action: Any, observation: Any, result_coro) -> float:
+    async def _call_async(self, action: Any, observation: Any) -> float:
         """Asynchronous call path."""
-        # Pre-forward hooks
         await self._run_forward_pre_hooks_async(action, observation)
-
-        # Await the forward result
-        result = await result_coro
+        result = self.forward(action, observation)
+        if inspect.iscoroutine(result):
+            return await self._finish_awaited(action, observation, result)
         return await self._finish_forward_async(action, observation, result)
 
     @abstractmethod
@@ -173,7 +171,7 @@ class Rubric(ABC):
         raise NotImplementedError
 
     def register_forward_hook(
-        self, hook: Callable[["Rubric", Any, Any, float], None]
+        self, hook: Callable[["Rubric", Any, Any, float], Optional[Awaitable[None]]]
     ) -> None:
         """Register a hook called after forward().
 
@@ -184,7 +182,7 @@ class Rubric(ABC):
         self._forward_hooks.append(hook)
 
     def register_forward_pre_hook(
-        self, hook: Callable[["Rubric", Any, Any], None]
+        self, hook: Callable[["Rubric", Any, Any], Optional[Awaitable[None]]]
     ) -> None:
         """Register a hook called before forward().
 
