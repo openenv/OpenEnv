@@ -24,6 +24,7 @@ References:
 """
 
 import asyncio
+import time
 
 import pytest
 from fastmcp import FastMCP
@@ -33,6 +34,7 @@ from openenv.core.env_server.mcp_types import (
     CallToolObservation,
     ListToolsAction,
     ListToolsObservation,
+    ToolErrorType,
 )
 from openenv.core.env_server.types import Observation
 
@@ -732,3 +734,102 @@ class TestErrorHandling:
             "Result should be awaited, not a coroutine"
         )
         assert result_sim == "ASYNC_SIM_99", f"Expected ASYNC_SIM_99, got {result_sim}"
+
+
+class TestModeToolTimeout:
+    """Mode-specific tools honor timeout_s like FastMCP-registered tools."""
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    def test_slow_mode_tool_times_out(self, is_async):
+        env = MinimalMCPEnv(FastMCP("test-server"))
+
+        if is_async:
+
+            @env.tool()
+            async def slow() -> str:
+                await asyncio.sleep(1)
+                return "done"
+
+        else:
+
+            @env.tool()
+            def slow() -> str:
+                time.sleep(1)
+                return "done"
+
+        obs = env.step(CallToolAction(tool_name="slow", arguments={}), timeout_s=0.1)
+
+        assert obs.error is not None
+        assert obs.error.error_type == ToolErrorType.TIMEOUT
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    def test_timeout_raised_by_tool_is_execution_error(self, is_async):
+        env = MinimalMCPEnv(FastMCP("test-server"))
+
+        if is_async:
+
+            @env.tool()
+            async def fetch() -> str:
+                raise TimeoutError("upstream read timed out")
+
+        else:
+
+            @env.tool()
+            def fetch() -> str:
+                raise TimeoutError("upstream read timed out")
+
+        obs = env.step(CallToolAction(tool_name="fetch", arguments={}), timeout_s=5)
+
+        assert obs.error is not None
+        assert obs.error.error_type == ToolErrorType.EXECUTION_ERROR
+        assert obs.error.message == "upstream read timed out"
+
+    def test_timeout_returns_without_waiting_for_slow_async_call(self):
+        env = MinimalMCPEnv(FastMCP("test-server"))
+
+        @env.tool()
+        def slow() -> str:
+            time.sleep(1)
+            return "done"
+
+        async def run():
+            start = time.monotonic()
+            obs = await env._async_handle_call_tool(
+                CallToolAction(tool_name="slow", arguments={}), timeout_s=0.1
+            )
+            return obs, time.monotonic() - start
+
+        obs, elapsed = asyncio.run(run())
+
+        assert obs.error.error_type == ToolErrorType.TIMEOUT
+        assert elapsed < 0.9
+
+    def test_sync_mode_tool_does_not_block_event_loop(self):
+        env = MinimalMCPEnv(FastMCP("test-server"))
+
+        @env.tool(mode="production")
+        def slow() -> str:
+            time.sleep(0.3)
+            return "done"
+
+        async def run():
+            ticks = 0
+
+            async def ticker():
+                nonlocal ticks
+                while True:
+                    await asyncio.sleep(0.01)
+                    ticks += 1
+
+            task = asyncio.create_task(ticker())
+            env.set_mode("production")
+            obs = await env._async_handle_call_tool(
+                CallToolAction(tool_name="slow", arguments={})
+            )
+            task.cancel()
+            return obs, ticks
+
+        obs, ticks = asyncio.run(run())
+
+        assert obs.error is None
+        assert ticks > 5
