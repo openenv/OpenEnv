@@ -107,7 +107,7 @@ def test_valid_package_names_unimplemented_static_checks():
     by_id = {r.check_id: r for r in report.results}
     manifest_check = by_id.pop("static.manifest")
     assert manifest_check.status is CheckStatus.PASS
-    assert len(by_id) == 9
+    assert len(by_id) == 8
     assert all(
         r.check_id.startswith("static.")
         and r.status is CheckStatus.SKIP

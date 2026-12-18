@@ -36,7 +36,7 @@ from .graders.runtime.repeatability import (
     SeedControlGrader,
     TrajectoryRecordGrader,
 )
-from .graders.static import StaticManifestGrader
+from .graders.static import StaticManifestGrader, StaticTaskDistributionPinningGrader
 from .manifest import ManifestError, NormalizedManifest, NormalizedManifestV2
 from .parsers import ParserRegistry
 from .parsers.harbor_toml import HarborTaskParser
@@ -130,6 +130,7 @@ def default_grader_registry(policy: SeverityPolicy) -> GraderRegistry:
     """The graders shipped in this build, including their selection metadata."""
     registry = GraderRegistry()
     registry.register(StaticManifestGrader(policy.bounds))
+    registry.register(StaticTaskDistributionPinningGrader())
     registry.register(RewardWellFormedGrader())
     registry.register(ObservationSchemaGrader())
     registry.register(StateContractGrader())
@@ -726,6 +727,8 @@ def run_validation(
                     sandbox=sandbox,
                     flavor=flavor,
                     namespace=namespace,
+                    graders=graders,
+                    selected=selected,
                 )
             (
                 runtime_results,
