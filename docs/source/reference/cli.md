@@ -111,7 +111,8 @@ HF Jobs: a do-nothing agent, the oracle (`solution/solve.sh`),
 an oracle replay and any canaries declared in the contract. A canary is a known-wrong
 `solve.sh` replacement. The results report under `runtime.startup`,
 `runtime.reward_well_formed`, `runtime.episode_determinism`, `semantic.oracle_max`,
-`semantic.floor_gap` and `semantic.canary_floor`, and `harbor-evidence.json` keeps
+`semantic.floor_gap`, `semantic.canary_floor` and `semantic.verifier_determinism`,
+and `harbor-evidence.json` keeps
 the raw trial evidence in the report bundle. Other checks are named SKIPs, so a
 passing task still reports WARN. This validates task packages, not the outer
 `harbor_env` server.
@@ -177,6 +178,14 @@ image. Harbor copies each `[[artifacts]]` path from the agent's job into it and
 uploads `tests/` at grading time, so test files never need to be in the image.
 A separate verifier with its own image, either `verifier.environment.docker_image`
 or a `tests/Dockerfile`, is unsupported.
+
+At the semantic level, a separate verifier grades the first oracle run's collected
+artifacts three times, each time in a new job. Once `runtime.episode_determinism`
+passes, `semantic.verifier_determinism` passes if all three calls return reward maps
+that are equal as exact rationals. It is a named SKIP when Harbor's artifact record
+misses a verifier input, including the implicit artifact directory. A shared
+verifier runs in the agent's container, which Harbor stops after one verification,
+so the check is a named SKIP there and on Docker.
 
 Each job, including a separate verifier's, carries `openenv-validation-run` and
 `openenv-validation-role` labels. At

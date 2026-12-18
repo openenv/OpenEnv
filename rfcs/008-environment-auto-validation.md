@@ -822,13 +822,14 @@ Results map to RFC check ids:
 | `semantic.oracle_max` | Both oracle runs exit 0 and meet the oracle bound in the semantic contract above. A task without `solution/solve.sh` fails. |
 | `semantic.floor_gap` | Both floor-gap conditions in the semantic contract above hold for every oracle run. |
 | `semantic.canary_floor` | Every declared canary earns no more than the measured floor. Selected only when canaries are declared. |
+| `semantic.verifier_determinism` | A separate verifier grades the first oracle run's collected artifacts three times, each in a fresh environment, and every reward map is equal. A shared verifier, or an artifact record that misses a verifier input, gives a named SKIP. |
 
 The semantic ids depend on `runtime.episode_determinism`, so a diverging replay
 SKIPs them with the dependency named. Oracle tolerance and floor margin are fractions
 of the declared range, with `width = max - min`. Reward comparisons use exact
 rationals parsed from the raw verifier output. Every other local check is a named
 SKIP for this binding. It produces no WebSocket exchange, containment or resource
-measurement, second verification of one final state, or leakage scan. A passing run is therefore
+measurement, or leakage scan. A passing run is therefore
 WARN, and full RFC qualification still rejects these SKIPs.
 
 Canaries are operator-declared, known-wrong `solve.sh` replacements, at most eight
