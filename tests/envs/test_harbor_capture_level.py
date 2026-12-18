@@ -106,6 +106,20 @@ def test_a_full_capture_engine_is_trainable(monkeypatch):
     assert report.param_fixes == []
 
 
+@pytest.mark.parametrize(
+    "logprob_entry", [{"logprob": None}, {}], ids=["null", "absent"]
+)
+def test_a_missing_sampled_logprob_prevents_training(monkeypatch, logprob_entry):
+    payload = reply(prompt_ids=[1, 2], token_ids=[7, 8], logprobs=[-0.1, -0.2])
+    payload["choices"][0]["logprobs"]["content"][1] = logprob_entry.copy()
+
+    report, _ = probe(monkeypatch, [payload])
+
+    assert report.reachable and not report.trainable
+    assert report.rollout_type == "eval"
+    assert any("missing_sampled_logprob" in finding for finding in report.findings)
+
+
 def test_token_ids_returned_as_null_land_on_the_logprobs_level(monkeypatch):
     """The HF router's shape: it accepts `return_token_ids` and answers `token_ids: null`. The level
     must come from what came back, not from the request having been accepted."""
