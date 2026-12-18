@@ -60,6 +60,11 @@ class OpenEnvYamlParser:
         source = Path(package_root) / "openenv.yaml"
         try:
             raw = yaml.safe_load(source.read_text(encoding="utf-8"))
+        except UnicodeDecodeError as exc:
+            raise ManifestError(
+                ["openenv.yaml is not valid UTF-8"],
+                remediation="save openenv.yaml using UTF-8 encoding",
+            ) from exc
         except yaml.YAMLError as exc:
             raise ManifestError([f"openenv.yaml is not valid YAML: {exc}"]) from exc
         if not isinstance(raw, dict):
