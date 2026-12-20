@@ -516,18 +516,9 @@ class REPLEnvironment(Environment):
             obs.reward = self._apply_rubric(action, obs)
             return obs
 
-        # Check iteration limit
-        if self._state.iteration >= self.max_iterations:
-            # Check if there's a partial answer in the answer dict
-            answer_var = self._executor.get_variable("answer")
-            if isinstance(answer_var, dict) and answer_var.get("content"):
-                self._state.final_answer = str(answer_var.get("content", ""))
-            obs = self._create_final_observation(
-                success=False,
-                message=f"Maximum iterations ({self.max_iterations}) reached.",
-            )
-            obs.reward = self._apply_rubric(action, obs)
-            return obs
+        # Steps past the limit do not run
+        if self._state.iteration > self.max_iterations:
+            return self._max_iterations_observation(action)
 
         # Execute code
         result = self._executor.execute(action.code)
@@ -542,6 +533,8 @@ class REPLEnvironment(Environment):
             self._state.final_answer = final_answer
             if self._managed_children is not None:
                 self._managed_children.stop()
+        elif self._state.iteration == self.max_iterations:
+            return self._max_iterations_observation(action)
 
         obs = REPLObservation(
             result=CodeBlockResult(
@@ -567,6 +560,19 @@ class REPLEnvironment(Environment):
                 "final_answer": final_answer,
                 "execution_time": result["execution_time"],
             },
+        )
+        obs.reward = self._apply_rubric(action, obs)
+        return obs
+
+    def _max_iterations_observation(self, action: REPLAction) -> REPLObservation:
+        """End the episode once the iteration budget is spent."""
+        # Check if there's a partial answer in the answer dict
+        answer_var = self._executor.get_variable("answer")
+        if isinstance(answer_var, dict) and answer_var.get("content"):
+            self._state.final_answer = str(answer_var.get("content", ""))
+        obs = self._create_final_observation(
+            success=False,
+            message=f"Maximum iterations ({self.max_iterations}) reached.",
         )
         obs.reward = self._apply_rubric(action, obs)
         return obs
