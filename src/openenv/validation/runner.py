@@ -274,7 +274,7 @@ def _applicable(check_id, manifest):
     return True
 
 
-def _runtime(subject, graders, *, skip_build, provider, sandbox):
+def _runtime(subject, graders, *, static_results, skip_build, provider, sandbox):
     """Own build/start/collection/stop and retain failure evidence through teardown."""
     manifest = subject.manifest
     plan = None
@@ -470,7 +470,7 @@ def _runtime(subject, graders, *, skip_build, provider, sandbox):
                 graders,
                 subject,
                 provider_capabilities=provider.capabilities,
-                prior=[result],
+                prior=[*static_results, result],
             )
         )
         # Cleanup failure cannot invalidate evidence already collected from a
@@ -655,7 +655,9 @@ def run_validation(
     parser = default_parser_registry().parser_for(signature)
     graders = default_grader_registry(policy)
     if load_grader_entry_points:
-        graders.load_entry_points(allowed_check_ids=policy.entries_for_lane(Lane.LOCAL))
+        # The runner records startup itself, outside the grader registry.
+        local_ids = policy.entries_for_lane(Lane.LOCAL).keys()
+        graders.load_entry_points(allowed_check_ids=local_ids - {"runtime.startup"})
     manifest: NormalizedManifest | None = None
     results: list[CheckResult] = []
     selected = {}
@@ -722,6 +724,7 @@ def run_validation(
                     subject,
                     max_level=max_level,
                     policy=policy,
+                    graders=graders,
                     results=results,
                     digest_before=digest_before,
                     artifacts_dir=artifacts_dir,
@@ -748,6 +751,7 @@ def run_validation(
                     for grader in selected.values()
                     if grader.level is Level.RUNTIME
                 ],
+                static_results=results,
                 skip_build=skip_build,
                 provider=provider,
                 sandbox=sandbox,

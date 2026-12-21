@@ -8,7 +8,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from openenv.validation import harbor
+from openenv.validation import graders, harbor
 from openenv.validation.harbor import DockerInspector
 from openenv.validation.manifest import ManifestError
 from openenv.validation.parsers.harbor_toml import (
@@ -16,6 +16,7 @@ from openenv.validation.parsers.harbor_toml import (
     read_harbor_contract,
     read_harbor_task,
 )
+from openenv.validation.report import CheckResult
 from openenv.validation.runner import run_validation, source_digest
 from openenv.validation.types import CheckStatus, Level, SignatureKind, Verdict
 
@@ -412,6 +413,55 @@ def result(report, check_id):
 
 def statuses(report):
     return {check.check_id: check.status for check in report.results}
+
+
+def install_layout_grader(monkeypatch, status, *, applies=True):
+    grader = SimpleNamespace(
+        check_id="static.layout",
+        level=Level.STATIC,
+        requires_capabilities=frozenset(),
+        requires_provider=frozenset(),
+        depends_on=("static.manifest",),
+        applies_to=lambda manifest: applies,
+        run=lambda subject: CheckResult(
+            check_id="static.layout", status=status, duration_s=0
+        ),
+    )
+    entry = SimpleNamespace(name="layout", load=lambda: grader)
+    monkeypatch.setattr(
+        graders, "entry_points", lambda: SimpleNamespace(select=lambda group: [entry])
+    )
+
+
+@pytest.mark.parametrize(
+    "status", [CheckStatus.SKIP, CheckStatus.ERROR, CheckStatus.FAIL]
+)
+def test_static_plugin_does_not_gate_native_trials(task, boundary, monkeypatch, status):
+    install_layout_grader(monkeypatch, status)
+    report = run_validation(task, load_grader_entry_points=True)
+    assert result(report, "static.layout").status is status
+    assert result(report, "static.manifest").status is CheckStatus.PASS
+    assert boundary.trials
+
+
+def test_static_plugin_does_not_mask_missing_oracle(task, boundary, monkeypatch):
+    (task / "solution/solve.sh").unlink()
+    install_layout_grader(monkeypatch, CheckStatus.SKIP)
+    report = run_validation(task, load_grader_entry_points=True)
+    assert result(report, "semantic.oracle_max").status is CheckStatus.FAIL
+    assert report.verdict is Verdict.FAIL
+    assert not boundary.trials
+
+
+def test_inapplicable_static_plugin_is_not_a_missing_grader(
+    task, boundary, monkeypatch
+):
+    install_layout_grader(monkeypatch, CheckStatus.FAIL, applies=False)
+    report = run_validation(task, skip_build=True, load_grader_entry_points=True)
+    assert "static.layout" not in statuses(report)
+    assert result(report, "static.sbom").evidence == [
+        "grader not implemented in this build"
+    ]
 
 
 def test_parser_is_pure_and_describes_process_binding(task, monkeypatch):

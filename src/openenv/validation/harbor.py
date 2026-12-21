@@ -1123,6 +1123,7 @@ def validate_harbor(
     *,
     max_level,
     policy,
+    graders,
     results,
     digest_before,
     artifacts_dir,
@@ -1181,7 +1182,11 @@ def validate_harbor(
                 "served-package providers, including --space; "
                 + "run Harbor trials on HF Jobs with --sandbox hf-sandbox"
             )
-        if any(result.status is not CheckStatus.PASS for result in results):
+        manifest_passed = any(
+            result.check_id == "static.manifest" and result.status is CheckStatus.PASS
+            for result in results
+        )
+        if not manifest_passed:
             problem = "unmet dependency: static.manifest"
         startup = _result(
             "runtime.startup",
@@ -1204,7 +1209,7 @@ def validate_harbor(
         if (
             semantic
             and subject.manifest.capabilities.oracle is None
-            and all(result.status is CheckStatus.PASS for result in results)
+            and manifest_passed
         ):
             # RFC 008: a missing oracle is a graded FAIL, never a SKIP.
             semantic_graded = True
@@ -1476,6 +1481,12 @@ def validate_harbor(
         present = {result.check_id for result in results}
         for entry in policy.entries_for_lane(Lane.LOCAL).values():
             if entry.level <= max_level and entry.check_id not in present:
+                # Every applicable registered static grader already emitted a result.
+                if (
+                    entry.level is Level.STATIC
+                    and graders.get(entry.check_id) is not None
+                ):
+                    continue
                 results.append(
                     _result(
                         entry.check_id,
