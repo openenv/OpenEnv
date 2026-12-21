@@ -303,10 +303,7 @@ def test_prompt_skew_measures_against_the_engines_own_ids():
 
 
 def test_tool_calls_reach_trl_in_the_shape_it_reads():
-    """The capture flattens tool calls to `{name, arguments}`; TRL and chat templates want the nested
-    OpenAI form. Handing over the flat shape makes `has_tool_call` false for every turn, so
-    `train_turn_fn=has_tool_call` — the documented default for a coding agent — throws away the whole
-    rollout while the run still looks healthy."""
+    """Pin the nested OpenAI shape even when TRL accepts flat calls for its metrics."""
     res = result(
         turns=[turn(tool_calls=[{"name": "bash", "arguments": '{"cmd":"ls"}'}])]
     )
@@ -322,12 +319,12 @@ def test_tool_calls_reach_trl_in_the_shape_it_reads():
     )
 
 
-def test_has_tool_call_sees_the_converted_calls():
-    """The actual consequence, asserted through TRL's own predicate rather than by inspection."""
+def test_trl_counts_the_converted_tool_calls():
+    """Exercise the trace consumer that TRL uses for Harbor rollout metrics."""
     trl = pytest.importorskip("trl.experimental.async_grpo.openenv_harness")
     res = result(turns=[turn(tool_calls=[{"name": "bash", "arguments": "{}"}])])
-    entry = harness.to_trace_entries(res)[0]
-    assert trl.has_tool_call(trl._entry_to_turn(entry)) is True
+    entries = harness.to_trace_entries(res)
+    assert trl._tool_call_counts_by_name(entries) == {"bash": 1}
 
 
 def test_already_nested_tool_calls_pass_through_untouched():
