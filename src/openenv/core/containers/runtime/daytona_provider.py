@@ -8,13 +8,17 @@ Uses the Daytona v2 API through the ``daytona`` SDK: ``pip install 'openenv[dayt
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import os
 import pathlib
 import re
 import shlex
+import tempfile
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterator, Optional
 
 from ._server_config import parse_dockerfile_cmd, parse_openenv_app_field
 from .providers import ContainerProvider
@@ -25,6 +29,35 @@ _ENTRYPOINT_GRACE_S = 3.0
 # Dockerfile written into the build context while it is uploaded.
 _BUILD_DOCKERFILE_NAME = ".openenv-daytona.Dockerfile"
 _BUILD_CONTEXT_LOCK = threading.Lock()
+
+
+def _build_context_lock_path(context_dir: str) -> pathlib.Path:
+    """Return the lock file that serializes builds of *context_dir*.
+
+    The file lives in the temp directory so it is not part of the uploaded
+    build context; Daytona reuses an image only when that context is identical.
+    """
+    resolved = str(pathlib.Path(context_dir).resolve())
+    digest = hashlib.sha256(resolved.encode()).hexdigest()[:16]
+    return pathlib.Path(tempfile.gettempdir()) / f"openenv-daytona-{digest}.lock"
+
+
+@contextmanager
+def _locked_build_context(context_dir: str) -> Iterator[None]:
+    """Hold the in-process and cross-process locks for one build context.
+
+    ``fcntl.flock`` is per-process, so the thread lock is still required for
+    concurrent starts inside one interpreter.
+    """
+    lock_path = _build_context_lock_path(context_dir)
+    with _BUILD_CONTEXT_LOCK:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
 
 
 def _resolve_from_args(dockerfile_content: str) -> str:
@@ -117,6 +150,10 @@ class DaytonaProvider(ContainerProvider):
                 Called with chunks of build output while a `"dockerfile:"` image builds.
             cmd (`str`, *optional*):
                 Shell command that starts the server inside the sandbox.
+                Daytona already runs the image ENTRYPOINT/CMD as a protected
+                `entrypoint` process that cannot be stopped. Pass `cmd` only
+                when that process exits; a still-running image server raises
+                `RuntimeError` instead of starting a second process.
             create_timeout (`float`, *optional*, defaults to `300`):
                 Seconds to wait for the image to be ready and for the sandbox to start.
                 Heavy images (e.g. with Playwright/Chromium) may need more.
@@ -379,10 +416,14 @@ class DaytonaProvider(ContainerProvider):
         and `"dockerfile:"` images are built from their build context.
 
         Daytona runs the image's ENTRYPOINT/CMD when the sandbox starts, as a
-        protected `entrypoint` process. When no `cmd` is given and that process
-        is still running after a few seconds, it is used as the server (OpenEnv
-        images start the server from their CMD). Otherwise the server command is
-        resolved in order and started in the background:
+        protected `entrypoint` process that cannot be stopped or killed. When
+        no `cmd` is given and that process is still running after a few
+        seconds, it is used as the server (OpenEnv images start the server
+        from their CMD). When a `cmd` is given, the provider waits for the
+        entrypoint to exit and then starts `cmd`; if the entrypoint is still
+        running, `start_container` raises `RuntimeError` rather than launching
+        a second server on port 8000. Otherwise the server command is resolved
+        in order and started in the background:
 
         1. `cmd` key in `**kwargs` (popped before forwarding).
         2. Explicit `cmd` passed to the constructor.
@@ -442,12 +483,25 @@ class DaytonaProvider(ContainerProvider):
             parsed_cmd = meta["server_cmd"]
 
             # A fixed name keeps the uploaded context identical across starts,
-            # so Daytona reuses it; the lock stops concurrent starts in this
-            # process from deleting each other's file.
-            tmp_path = pathlib.Path(meta["context_dir"]) / _BUILD_DOCKERFILE_NAME
-            with _BUILD_CONTEXT_LOCK:
+            # so Daytona reuses it. The lock serializes concurrent starts in
+            # this process and in other processes that share the context.
+            context_dir = pathlib.Path(meta["context_dir"])
+            tmp_path = context_dir / _BUILD_DOCKERFILE_NAME
+            # BuildKit prefers <dockerfile>.dockerignore over the context-root
+            # .dockerignore, so copy a companion ignore file next to the
+            # renamed Dockerfile when the original has one.
+            src_ignore = pathlib.Path(f"{dockerfile_path}.dockerignore")
+            dst_ignore = context_dir / f"{_BUILD_DOCKERFILE_NAME}.dockerignore"
+            copied_ignore = False
+            with _locked_build_context(meta["context_dir"]):
                 try:
                     tmp_path.write_text(meta["dockerfile_content"])
+                    if (
+                        src_ignore.is_file()
+                        and src_ignore.resolve() != dst_ignore.resolve()
+                    ):
+                        dst_ignore.write_bytes(src_ignore.read_bytes())
+                        copied_ignore = True
                     built = self._daytona.images.build_from_context(
                         meta["context_dir"],
                         dockerfile=_BUILD_DOCKERFILE_NAME,
@@ -455,6 +509,8 @@ class DaytonaProvider(ContainerProvider):
                     )
                 finally:
                     tmp_path.unlink(missing_ok=True)
+                    if copied_ignore:
+                        dst_ignore.unlink(missing_ok=True)
             if self._on_snapshot_create_logs is not None:
                 self._daytona.images.follow_build_logs(
                     built.id,
@@ -507,11 +563,21 @@ class DaytonaProvider(ContainerProvider):
                 self._sandbox.ports.expose(8000, public=True)
 
             entrypoint = self._sandbox.process.connect("entrypoint")
-            if cmd is None and (
+            entrypoint_running = (
                 entrypoint.wait(timeout=_ENTRYPOINT_GRACE_S).reason == "timed_out"
-            ):
+            )
+            if cmd is None and entrypoint_running:
                 self._server_process = "entrypoint"
             else:
+                if entrypoint_running:
+                    # The v2 entrypoint is a protected process: kill() raises
+                    # ProtectedProcessError, so an override cannot replace it.
+                    raise RuntimeError(
+                        "Daytona is already running the image ENTRYPOINT/CMD as "
+                        "the protected 'entrypoint' process, which cannot be "
+                        "stopped. Omit cmd to use that process as the server, "
+                        "or use an image whose CMD exits."
+                    )
                 if cmd is None:
                     try:
                         cmd = self._discover_server_cmd(self._sandbox)

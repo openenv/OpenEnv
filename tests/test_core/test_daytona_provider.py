@@ -6,15 +6,21 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import multiprocessing
 import os
 import pathlib
 import sys
+import threading
+import time
 import types
 import typing
 from unittest.mock import MagicMock, patch
 
 import pytest
-from openenv.core.containers.runtime.daytona_provider import DaytonaProvider
+from openenv.core.containers.runtime.daytona_provider import (
+    _locked_build_context,
+    DaytonaProvider,
+)
 
 # The real SDK, captured before any test swaps in the fake below.
 try:
@@ -168,7 +174,16 @@ class _FakeImagesService:
             ("build", context, {"dockerfile": dockerfile, "region": region})
         )
         # Captured at call time: the provider removes the file afterwards.
-        self.uploaded_dockerfile = (pathlib.Path(context) / dockerfile).read_text()
+        context_path = pathlib.Path(context)
+        self.uploaded_dockerfile = (context_path / dockerfile).read_text()
+        ignore_path = context_path / f"{dockerfile}.dockerignore"
+        self.uploaded_dockerignore = (
+            ignore_path.read_text() if ignore_path.is_file() else None
+        )
+        root_ignore = context_path / ".dockerignore"
+        self.uploaded_root_dockerignore = (
+            root_ignore.read_text() if root_ignore.is_file() else None
+        )
         return _FakeImage(id="img_built", status="building")
 
     def follow_build_logs(self, image_id, /, *, on_logs, timeout=None):
@@ -812,12 +827,30 @@ class TestImageEntrypoint:
         provider.start_container("echo-env:latest")
         assert provider._daytona.sandbox.process.wait_calls == [("entrypoint", 3.0)]
 
-    def test_explicit_cmd_does_not_wait_for_entrypoint(self):
+    def test_explicit_cmd_waits_for_entrypoint(self):
+        """An explicit cmd waits for the image CMD so the two cannot race."""
+        p = DaytonaProvider(api_key="k", cmd="python -m myserver")
+        p.start_container("img:latest")
+        assert p._daytona.sandbox.process.wait_calls == [("entrypoint", 3.0)]
+        assert p._daytona.sandbox.process.started == ["python -m myserver"]
+
+    def test_explicit_cmd_fails_when_entrypoint_still_running(self):
+        """A running image CMD cannot be stopped, so overriding it fails fast."""
         p = DaytonaProvider(api_key="k", cmd="python -m myserver")
         p._daytona.sandbox.process.wait_reasons["entrypoint"] = "timed_out"
-        p.start_container("img:latest")
-        assert p._daytona.sandbox.process.wait_calls == []
-        assert p._daytona.sandbox.process.started == ["python -m myserver"]
+        sandbox = p._daytona.sandbox
+        with pytest.raises(RuntimeError, match="protected 'entrypoint' process"):
+            p.start_container("img:latest")
+        assert sandbox.process.started == []
+        assert sandbox.deleted
+        assert p._sandbox is None
+
+    def test_kwargs_cmd_fails_when_entrypoint_still_running(self):
+        p = DaytonaProvider(api_key="k")
+        p._daytona.sandbox.process.wait_reasons["entrypoint"] = "timed_out"
+        with pytest.raises(RuntimeError, match="protected 'entrypoint' process"):
+            p.start_container("img:latest", cmd="python -m myserver")
+        assert p._daytona.sandbox.process.started == []
 
 
 # ---------------------------------------------------------------------------
@@ -1038,6 +1071,95 @@ class TestStartContainerWithDockerfilePrefix:
         with pytest.raises(ConnectionError):
             provider.start_container(image, cmd="python serve.py")
         assert sorted(p.name for p in tmp_path.rglob("*")) == ["Dockerfile", "server"]
+
+    def test_companion_dockerignore_is_copied_for_renamed_dockerfile(
+        self, provider, tmp_path
+    ):
+        """Dockerfile-specific ignore rules follow the renamed upload name."""
+        image = _dockerfile_image(tmp_path)
+        companion = tmp_path / "server" / "Dockerfile.dockerignore"
+        companion.write_text("secret.txt\n")
+        (tmp_path / "secret.txt").write_text("nope")
+        provider.start_container(image, cmd="python serve.py")
+        assert provider._daytona.images.uploaded_dockerignore == "secret.txt\n"
+        assert companion.read_text() == "secret.txt\n"
+        assert not (tmp_path / ".openenv-daytona.Dockerfile.dockerignore").exists()
+
+    def test_root_dockerignore_used_when_no_companion(self, provider, tmp_path):
+        """Without a companion file, the context-root .dockerignore still applies."""
+        image = _dockerfile_image(tmp_path)
+        (tmp_path / ".dockerignore").write_text("*.pyc\n")
+        provider.start_container(image, cmd="python serve.py")
+        assert provider._daytona.images.uploaded_dockerignore is None
+        assert provider._daytona.images.uploaded_root_dockerignore == "*.pyc\n"
+        assert (tmp_path / ".dockerignore").read_text() == "*.pyc\n"
+
+    def test_companion_dockerignore_removed_when_upload_fails(self, provider, tmp_path):
+        image = _dockerfile_image(tmp_path)
+        (tmp_path / "server" / "Dockerfile.dockerignore").write_text("*.log\n")
+        provider._daytona.images.build_from_context = MagicMock(
+            side_effect=ConnectionError("upload failed")
+        )
+        with pytest.raises(ConnectionError):
+            provider.start_container(image, cmd="python serve.py")
+        assert not (tmp_path / ".openenv-daytona.Dockerfile.dockerignore").exists()
+        assert (
+            tmp_path / "server" / "Dockerfile.dockerignore"
+        ).read_text() == "*.log\n"
+
+
+def _hold_build_context_lock(context_dir, ready, release):
+    """Hold the cross-process build lock until *release* is set."""
+    with _locked_build_context(context_dir):
+        ready.set()
+        release.wait(timeout=10)
+
+
+class TestBuildContextLock:
+    def test_lock_file_is_outside_the_build_context(self, provider, tmp_path):
+        """The lock file must not change the uploaded context hash."""
+        image = _dockerfile_image(tmp_path)
+        provider.start_container(image, cmd="python serve.py")
+        leftovers = [
+            p.name
+            for p in tmp_path.rglob("*")
+            if p.name.startswith("openenv-daytona-") or p.suffix == ".lock"
+        ]
+        assert leftovers == []
+
+    def test_cross_process_lock_blocks_another_builder(self, tmp_path):
+        """A second process waits until the first releases the context lock."""
+        context_dir = str(tmp_path)
+        ready = multiprocessing.Event()
+        release = multiprocessing.Event()
+        holder = multiprocessing.Process(
+            target=_hold_build_context_lock,
+            args=(context_dir, ready, release),
+        )
+        holder.start()
+        try:
+            assert ready.wait(timeout=5)
+            acquired_at = []
+
+            def acquire():
+                with _locked_build_context(context_dir):
+                    acquired_at.append(time.monotonic())
+
+            waiter = threading.Thread(target=acquire)
+            waiter.start()
+            time.sleep(0.3)
+            assert acquired_at == []
+            released_at = time.monotonic()
+            release.set()
+            waiter.join(timeout=5)
+            assert acquired_at, "waiter never acquired the lock"
+            assert acquired_at[0] >= released_at
+        finally:
+            release.set()
+            holder.join(timeout=5)
+            if holder.is_alive():
+                holder.terminate()
+                holder.join(timeout=5)
 
 
 # ---------------------------------------------------------------------------

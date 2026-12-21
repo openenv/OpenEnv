@@ -196,7 +196,8 @@ use), `"snapshot:<name>"` for an image already in the project, or the
 `"dockerfile:<path>"` reference from `image_from_dockerfile()`, which uploads
 the build context and builds it on Daytona. Daytona reuses the image when the
 Dockerfile and build context are unchanged. The image's `CMD` runs when the
-sandbox starts; pass `cmd=` only when it does not start the server.
+sandbox starts as a protected process that cannot be stopped; pass `cmd=`
+only when that process exits.
 
 A sandbox is deleted after `auto_stop_interval` idle minutes (default `15`,
 `0` disables) or `max_lifetime_seconds` after creation (default `86400`),
