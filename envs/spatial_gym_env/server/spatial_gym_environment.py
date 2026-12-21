@@ -45,15 +45,15 @@ PROMPT_FIELDS = ("id", "grid_size", "puzzle_array", "polyshapes", "difficulty_le
 
 # Building a Spatial-Gym env loads and preprocesses a whole split (about 2 s), and reusing
 # one env across episodes leaks visited cells. So, as in the verifiers environment, we keep
-# one untouched template per (split, backtracking, max_steps) and deep-copy it per episode.
+# one untouched template per (split, backtracking) and deep-copy it per episode.
 # Templates are only ever copied, never stepped, so sessions share no mutable state.
 _LOCK = threading.Lock()
-_TEMPLATES: Dict[Tuple[str, bool, int], gym.Env] = {}
+_TEMPLATES: Dict[Tuple[str, bool], gym.Env] = {}
 _ROWS: Dict[str, Dict[str, dict]] = {}
 
 
-def _template(split: str, backtracking: bool, max_steps: int) -> gym.Env:
-    key = (split, backtracking, max_steps)
+def _template(split: str, backtracking: bool) -> gym.Env:
+    key = (split, backtracking)
     with _LOCK:
         if key not in _TEMPLATES:
             _TEMPLATES[key] = gym.make(
@@ -64,7 +64,6 @@ def _template(split: str, backtracking: bool, max_steps: int) -> gym.Env:
                 render_mode=None,
                 observation="SPaRC",
                 traceback=backtracking,
-                max_steps=max_steps,
             )
         return _TEMPLATES[key]
 
@@ -156,9 +155,10 @@ class SpatialGymEnvironment(
             )
             row = rows[random.Random(seed).choice(candidates)]
 
-        env = copy.deepcopy(_template(split, backtracking, max_steps))
-        obs, info = env.reset(options={"puzzle_id": row["id"]})
+        env = copy.deepcopy(_template(split, backtracking))
         inner = env.unwrapped
+        inner.max_steps = max_steps
+        obs, info = env.reset(options={"puzzle_id": row["id"]})
         if inner.puzzles[inner.current_puzzle_index]["id"] != row["id"]:
             raise RuntimeError(f"Spatial-Gym did not load puzzle {row['id']}")
         self._env, self._row = env, row
