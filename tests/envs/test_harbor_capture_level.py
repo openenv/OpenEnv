@@ -118,6 +118,18 @@ def test_a_missing_sampled_logprob_prevents_training(monkeypatch, logprob_entry)
     assert report.reachable and not report.trainable
     assert report.rollout_type == "eval"
     assert any("missing_sampled_logprob" in finding for finding in report.findings)
+    assert "missing sampled logprob" in report.summary()
+    assert "no token ids" not in report.summary()
+
+
+def test_require_llm_explains_missing_sampled_logprobs(monkeypatch):
+    payload = reply(prompt_ids=[1], token_ids=[7], logprobs=[None])
+    monkeypatch.setattr(validate_llm_mod, "list_models", lambda *a, **k: ["m"])
+    monkeypatch.setattr(validate_llm_mod, "_post", lambda *a, **k: payload)
+
+    with pytest.raises(RuntimeError, match="missing sampled logprob") as exc:
+        validate_llm_mod.require_llm("http://engine", "m", require_tokens=True)
+    assert "no token ids" not in str(exc.value)
 
 
 def test_token_ids_returned_as_null_land_on_the_logprobs_level(monkeypatch):

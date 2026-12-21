@@ -67,8 +67,8 @@ ENGINE_HINT = (
     "  - SGLang built from git main (sgl-project/sglang#30917); no serving flag needed, and its "
     "logprobs are already temperature-scaled\n"
     "Any other OpenAI-spec endpoint (OpenAI, Anthropic, HF Inference Providers) still works, as an "
-    "EVAL backend: you get the reward and the full trace, but no token ids or logprobs, so nothing "
-    "from it is trainable."
+    "EVAL backend. Reward and trace are available for evaluation. Training also requires token "
+    "ids and aligned sampled logprobs."
 )
 
 
@@ -132,11 +132,15 @@ class LLMReport:
                 f"{self.n_prompt_ids} prompt ids"
             )
         if self.reachable:
-            detail = (
-                "logprobs but no token ids"
-                if self.capture_level == "logprobs"
-                else "no token ids and no logprobs"
-            )
+            if any(
+                finding.startswith("[FATAL] missing_sampled_logprob:")
+                for finding in self.findings
+            ):
+                detail = "missing sampled logprob in logprobs.content"
+            elif self.capture_level == "logprobs":
+                detail = "logprobs but no token ids"
+            else:
+                detail = "no token ids and no logprobs"
             return (
                 f"endpoint is EVAL ONLY ({detail}); rollouts carry reward and trace but "
                 "nothing trainable"
