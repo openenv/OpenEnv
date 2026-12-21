@@ -1,18 +1,25 @@
 """Unit tests for Agent World Model environment modules."""
 
+import asyncio
 import json
 import os
+import socket
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 
 import pytest
+import uvicorn
+from fastmcp import FastMCP
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 sys.path.insert(0, ROOT_DIR)
 sys.path.insert(0, os.path.join(ROOT_DIR, "src"))
 
 from envs.agent_world_model_env.models import AWMAction, AWMObservation
+from envs.agent_world_model_env.server import scenario_manager
 from envs.agent_world_model_env.server.data_loader import (
     _load_jsonl,
     AWMDataLoader,
@@ -22,6 +29,10 @@ from envs.agent_world_model_env.server.db_manager import (
     cleanup_session_dir,
     create_database,
     save_snapshot,
+)
+from envs.agent_world_model_env.server.scenario_manager import (
+    _MCPConnection,
+    ScenarioProcess,
 )
 from envs.agent_world_model_env.server.verifier import (
     _normalize_azure_url,
@@ -1547,3 +1558,76 @@ class TestAWMLLMCredentials:
         env.reset(scenario="test_shop", task_idx=0)
         assert env._llm_base_url == "https://judge.server"
         assert env._llm_api_key == "server-key"
+
+
+# ─── scenario_manager ────────────────────────────────────────────────
+
+
+@pytest.fixture(scope="module")
+def mcp_url():
+    """A streamable HTTP MCP server on the installed mcp version."""
+    server = FastMCP("scenario")
+
+    @server.tool
+    def add(a: int, b: int) -> int:
+        return a + b
+
+    @server.tool
+    def fail() -> str:
+        raise ValueError("no such row")
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    uv = uvicorn.Server(
+        uvicorn.Config(
+            server.http_app(path="/mcp"), host="127.0.0.1", port=port, log_level="error"
+        )
+    )
+    thread = threading.Thread(target=uv.run, daemon=True)
+    thread.start()
+    while not uv.started:
+        time.sleep(0.05)
+    yield f"http://127.0.0.1:{port}/mcp"
+    uv.should_exit = True
+    thread.join(timeout=5)
+
+
+class TestMCPConnection:
+    def test_lists_and_calls_tools(self, mcp_url):
+        async def run():
+            conn = _MCPConnection()
+            await conn.connect(mcp_url)
+            try:
+                tools = await conn.list_tools()
+                ok = await conn.call_tool("add", {"a": 2, "b": 3})
+                failed = await conn.call_tool("fail", {})
+            finally:
+                await conn.close()
+            return tools, ok, failed
+
+        tools, ok, failed = asyncio.run(run())
+        assert {t["name"] for t in tools} == {"add", "fail"}
+        assert tools[0]["inputSchema"]["type"] == "object"
+        assert ok == {"success": True, "result": "5", "error": None}
+        assert failed["success"] is False
+        assert "no such row" in failed["error"]
+
+
+class TestScenarioProcess:
+    def test_runs_the_scenario_with_the_configured_interpreter(
+        self, monkeypatch, tmp_path
+    ):
+        # A stand-in interpreter that records the file it is given and exits.
+        interpreter = tmp_path / "python"
+        interpreter.write_text(f'#!/bin/sh\necho "$1" > {tmp_path}/ran\n')
+        interpreter.chmod(0o755)
+        monkeypatch.setattr(scenario_manager, "SCENARIO_PYTHON", str(interpreter))
+        monkeypatch.setattr(scenario_manager, "MAX_PORT_RETRIES", 0)
+
+        with pytest.raises(RuntimeError):
+            ScenarioProcess().start(
+                "uvicorn.run(app)", str(tmp_path / "db.sqlite"), str(tmp_path)
+            )
+
+        assert (tmp_path / "ran").read_text().strip() == f"{tmp_path}/server.py"
