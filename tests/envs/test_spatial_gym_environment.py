@@ -119,6 +119,20 @@ def test_sessions_are_independent(sparc_rows):
     assert len(one.state.path) == 2 and len(two.state.path) == 1
 
 
+def test_episodes_copy_only_their_puzzle(sparc_rows):
+    row = one_per_level(sparc_rows)[0]
+    env = SpatialGymEnvironment()
+    first = env.reset(puzzle_id=row["id"])
+    # Each episode holds a copy of its own puzzle, not of the whole split.
+    assert [p["id"] for p in env._env.unwrapped.puzzles] == [row["id"]]
+    for move in gold_moves(row):
+        env.step(SpatialGymAction(action=move))
+    # A finished episode leaves no visited cells behind for the next one.
+    for replay in (env, SpatialGymEnvironment()):
+        again = replay.reset(puzzle_id=row["id"])
+        assert again.grid == first.grid and again.path == first.path
+
+
 def test_web_playground_draws_the_board(sparc_rows):
     row = one_per_level(sparc_rows)[4]
     env = SpatialGymEnvironment()
