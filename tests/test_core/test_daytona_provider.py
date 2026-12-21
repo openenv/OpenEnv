@@ -17,7 +17,9 @@ import typing
 from unittest.mock import MagicMock, patch
 
 import pytest
+from openenv.core.containers.runtime import daytona_provider as daytona_provider_mod
 from openenv.core.containers.runtime.daytona_provider import (
+    _build_context_lock_path,
     _locked_build_context,
     DaytonaProvider,
 )
@@ -1160,6 +1162,75 @@ class TestBuildContextLock:
             if holder.is_alive():
                 holder.terminate()
                 holder.join(timeout=5)
+
+    def test_lock_file_is_scoped_to_the_current_user(self, tmp_path):
+        """Lock files in the shared temp dir include the current user id."""
+        lock_path = _build_context_lock_path(str(tmp_path))
+        owner = daytona_provider_mod._lock_owner_id()
+        assert lock_path.name.startswith(f"openenv-daytona-{owner}-")
+
+    def test_fallback_lock_when_fcntl_unavailable(self, monkeypatch, tmp_path):
+        """Without fcntl or msvcrt, the per-context thread lock still serializes."""
+        monkeypatch.setattr(daytona_provider_mod, "fcntl", None)
+        monkeypatch.setattr(daytona_provider_mod, "msvcrt", None)
+        context_dir = str(tmp_path)
+        entered = []
+        release = threading.Event()
+
+        def holder():
+            with _locked_build_context(context_dir):
+                entered.append("holder")
+                release.wait(timeout=5)
+
+        def waiter():
+            with _locked_build_context(context_dir):
+                entered.append("waiter")
+
+        holder_thread = threading.Thread(target=holder)
+        holder_thread.start()
+        deadline = time.monotonic() + 5
+        while "holder" not in entered and time.monotonic() < deadline:
+            time.sleep(0.01)
+        waiter_thread = threading.Thread(target=waiter)
+        waiter_thread.start()
+        time.sleep(0.2)
+        assert entered == ["holder"]
+        release.set()
+        holder_thread.join(timeout=5)
+        waiter_thread.join(timeout=5)
+        assert entered == ["holder", "waiter"]
+
+    def test_unrelated_contexts_do_not_share_a_thread_lock(self, tmp_path):
+        """A build of one context must not wait on a different context's lock."""
+        context_a = tmp_path / "a"
+        context_b = tmp_path / "b"
+        context_a.mkdir()
+        context_b.mkdir()
+        release_a = threading.Event()
+        holding_a = threading.Event()
+
+        def hold_a():
+            with _locked_build_context(str(context_a)):
+                holding_a.set()
+                release_a.wait(timeout=5)
+
+        holder = threading.Thread(target=hold_a)
+        holder.start()
+        try:
+            assert holding_a.wait(timeout=5)
+            acquired_b = []
+
+            def acquire_b():
+                with _locked_build_context(str(context_b)):
+                    acquired_b.append(True)
+
+            waiter = threading.Thread(target=acquire_b)
+            waiter.start()
+            waiter.join(timeout=2)
+            assert acquired_b == [True]
+        finally:
+            release_a.set()
+            holder.join(timeout=5)
 
 
 # ---------------------------------------------------------------------------

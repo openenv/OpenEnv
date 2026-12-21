@@ -8,7 +8,6 @@ Uses the Daytona v2 API through the ``daytona`` SDK: ``pip install 'openenv[dayt
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import os
 import pathlib
@@ -23,12 +22,33 @@ from typing import Any, Callable, Dict, Iterator, Optional
 from ._server_config import parse_dockerfile_cmd, parse_openenv_app_field
 from .providers import ContainerProvider
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
+
 # Seconds to wait for the image's CMD to exit before treating it as the server.
 _ENTRYPOINT_GRACE_S = 3.0
 
 # Dockerfile written into the build context while it is uploaded.
 _BUILD_DOCKERFILE_NAME = ".openenv-daytona.Dockerfile"
-_BUILD_CONTEXT_LOCK = threading.Lock()
+_BUILD_CONTEXT_LOCKS: Dict[str, threading.Lock] = {}
+_BUILD_CONTEXT_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_owner_id() -> str:
+    """Return a filesystem-safe id for the current user."""
+    try:
+        return str(os.getuid())
+    except AttributeError:
+        import getpass
+
+        return re.sub(r"[^A-Za-z0-9._-]", "_", getpass.getuser())
 
 
 def _build_context_lock_path(context_dir: str) -> pathlib.Path:
@@ -36,27 +56,75 @@ def _build_context_lock_path(context_dir: str) -> pathlib.Path:
 
     The file lives in the temp directory so it is not part of the uploaded
     build context; Daytona reuses an image only when that context is identical.
+    The name includes the current user so two accounts on one host do not
+    share a lock file they cannot both open.
     """
     resolved = str(pathlib.Path(context_dir).resolve())
     digest = hashlib.sha256(resolved.encode()).hexdigest()[:16]
-    return pathlib.Path(tempfile.gettempdir()) / f"openenv-daytona-{digest}.lock"
+    return (
+        pathlib.Path(tempfile.gettempdir())
+        / f"openenv-daytona-{_lock_owner_id()}-{digest}.lock"
+    )
+
+
+def _thread_lock_for(lock_path: pathlib.Path) -> threading.Lock:
+    """Return the in-process lock for one context lock file."""
+    key = str(lock_path)
+    with _BUILD_CONTEXT_LOCKS_GUARD:
+        lock = _BUILD_CONTEXT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _BUILD_CONTEXT_LOCKS[key] = lock
+        return lock
+
+
+def _acquire_file_lock(fd: int) -> None:
+    """Take an exclusive cross-process lock on *fd* when the OS supports it."""
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return
+    if msvcrt is not None:
+        if os.fstat(fd).st_size == 0:
+            os.write(fd, b"\0")
+        os.lseek(fd, 0, os.SEEK_SET)
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                time.sleep(0.05)
+
+
+def _release_file_lock(fd: int) -> None:
+    """Release the cross-process lock taken by ``_acquire_file_lock``."""
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
 @contextmanager
 def _locked_build_context(context_dir: str) -> Iterator[None]:
     """Hold the in-process and cross-process locks for one build context.
 
-    ``fcntl.flock`` is per-process, so the thread lock is still required for
-    concurrent starts inside one interpreter.
+    File locks are per-process, so a per-context thread lock still serializes
+    concurrent starts inside one interpreter. Unrelated contexts use different
+    thread locks and can build at the same time. When neither ``fcntl`` nor
+    ``msvcrt`` is available, the thread lock is the only guard.
     """
     lock_path = _build_context_lock_path(context_dir)
-    with _BUILD_CONTEXT_LOCK:
+    with _thread_lock_for(lock_path):
+        if fcntl is None and msvcrt is None:
+            yield
+            return
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            _acquire_file_lock(fd)
             yield
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            _release_file_lock(fd)
             os.close(fd)
 
 
