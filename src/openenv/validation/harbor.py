@@ -66,7 +66,7 @@ _JOB_STOP_TIMEOUT_S = 60
 # Readiness budget inside the 600-second start budget; allocation can take longer.
 _SANDBOX_START_TIMEOUT_S = 540
 # Checks this binding measures; every other local check is a named SKIP.
-_IMPLEMENTED = {
+NATIVE_CHECK_IDS = {
     "runtime.startup",
     "runtime.reward_well_formed",
     "runtime.episode_determinism",
@@ -1109,7 +1109,7 @@ def _reward_only(trial):
 
 
 def _skip_reason(entry, contract):
-    if entry.check_id not in _IMPLEMENTED:
+    if entry.check_id not in NATIVE_CHECK_IDS:
         if entry.level is Level.STATIC:
             return "grader not implemented in this build"
         return f"not implemented for the harbor_task binding ({HARBOR_PROFILE})"

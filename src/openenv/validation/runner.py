@@ -616,7 +616,7 @@ def run_validation(
         policy ([`~openenv.validation.policy.SeverityPolicy`], *optional*):
             `None` chooses v1 for static and v2 for runtime/semantic ceilings.
         load_grader_entry_points (`bool`, *optional*, defaults to `False`):
-            Register installed graders for check ids in the local policy lane.
+            Register installed graders matching local policy check ids and levels.
         provider ([`~openenv.validation.providers.ValidationProvider`], *optional*):
             Validation-only provider; defaults to Docker-local for runtime runs.
         artifacts_dir (`Path`, *optional*):
@@ -654,10 +654,6 @@ def run_validation(
 
     parser = default_parser_registry().parser_for(signature)
     graders = default_grader_registry(policy)
-    if load_grader_entry_points:
-        # The runner records startup itself, outside the grader registry.
-        local_ids = policy.entries_for_lane(Lane.LOCAL).keys()
-        graders.load_entry_points(allowed_check_ids=local_ids - {"runtime.startup"})
     manifest: NormalizedManifest | None = None
     results: list[CheckResult] = []
     selected = {}
@@ -693,6 +689,24 @@ def run_validation(
     inspection = {}
     cleanup = {"required": False, "completed": True}
     if manifest is not None:
+        native_harbor = (
+            isinstance(manifest, NormalizedManifestV2)
+            and manifest.execution.kind == "harbor_task"
+        )
+        if load_grader_entry_points:
+            # These results are recorded outside the registry, even under a custom policy.
+            reserved = {"runtime.startup"}
+            if native_harbor:
+                from .harbor import NATIVE_CHECK_IDS
+
+                reserved.update(NATIVE_CHECK_IDS)
+            graders.load_entry_points(
+                allowed_levels={
+                    check_id: entry.level
+                    for check_id, entry in policy.entries_for_lane(Lane.LOCAL).items()
+                    if check_id not in reserved
+                }
+            )
         selected = {
             grader.check_id: grader for grader in graders.select(manifest, max_level)
         }
@@ -714,10 +728,7 @@ def run_validation(
             )
         )
         if wants_runtime:
-            if (
-                isinstance(manifest, NormalizedManifestV2)
-                and manifest.execution.kind == "harbor_task"
-            ):
+            if native_harbor:
                 from .harbor import validate_harbor
 
                 return validate_harbor(

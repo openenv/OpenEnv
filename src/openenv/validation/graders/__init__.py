@@ -5,7 +5,7 @@ Selection reads the manifest only — the signature never reaches
 with every format whose parser supplies the manifest fields.
 """
 
-from collections.abc import Collection
+from collections.abc import Mapping
 from dataclasses import dataclass
 from importlib.metadata import entry_points
 from pathlib import Path
@@ -135,7 +135,7 @@ class GraderRegistry:
         self._graders[grader.check_id] = grader
 
     def load_entry_points(
-        self, *, allowed_check_ids: Collection[str] | None = None
+        self, *, allowed_levels: Mapping[str, Level] | None = None
     ) -> int:
         """
         Register third-party graders from the entry-point group.
@@ -146,8 +146,8 @@ class GraderRegistry:
         the runtime-checkable protocol.)
 
         Args:
-            allowed_check_ids (`Collection[str]`, *optional*):
-                If provided, register only graders whose check id is in this collection.
+            allowed_levels (`Mapping[str, Level]`, *optional*):
+                If provided, register only graders matching both a check id and its level.
 
         Returns:
             `int`: the number of graders loaded.
@@ -162,11 +162,11 @@ class GraderRegistry:
         for ep in selected:
             candidate = ep.load()
             grader = candidate() if isinstance(candidate, type) else candidate
-            if (
-                allowed_check_ids is not None
-                and grader.check_id not in allowed_check_ids
-            ):
-                continue
+            if allowed_levels is not None:
+                expected = allowed_levels.get(grader.check_id)
+                # Execution dispatches on Level members, not equal-valued integers.
+                if expected is None or grader.level is not expected:
+                    continue
             self.register(grader)
             loaded += 1
         return loaded
