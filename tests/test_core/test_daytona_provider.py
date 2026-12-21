@@ -1232,6 +1232,85 @@ class TestBuildContextLock:
             release_a.set()
             holder.join(timeout=5)
 
+    def test_failed_acquire_skips_unlock_and_closes_fd(self, monkeypatch, tmp_path):
+        """A failed lock attempt must not unlock, and must still close the fd."""
+        closed = []
+        released = []
+        real_close = os.close
+
+        def fail_acquire(fd):
+            raise OSError("lock failed")
+
+        def track_release(fd):
+            released.append(fd)
+
+        def track_close(fd):
+            closed.append(fd)
+            return real_close(fd)
+
+        monkeypatch.setattr(daytona_provider_mod, "_acquire_file_lock", fail_acquire)
+        monkeypatch.setattr(daytona_provider_mod, "_release_file_lock", track_release)
+        monkeypatch.setattr(daytona_provider_mod.os, "close", track_close)
+
+        with pytest.raises(OSError, match="lock failed"):
+            with _locked_build_context(str(tmp_path)):
+                pass
+
+        assert released == []
+        assert len(closed) == 1
+
+    def test_unlock_error_still_closes_fd(self, monkeypatch, tmp_path):
+        """An unlock failure must not skip closing the lock file descriptor."""
+        closed = []
+        real_close = os.close
+
+        def fail_release(fd):
+            raise OSError("unlock failed")
+
+        def track_close(fd):
+            closed.append(fd)
+            return real_close(fd)
+
+        monkeypatch.setattr(daytona_provider_mod, "_release_file_lock", fail_release)
+        monkeypatch.setattr(daytona_provider_mod.os, "close", track_close)
+
+        with pytest.raises(OSError, match="unlock failed"):
+            with _locked_build_context(str(tmp_path)):
+                pass
+
+        assert len(closed) == 1
+
+    def test_msvcrt_lock_does_not_write_before_locking(self, monkeypatch, tmp_path):
+        """Windows locking must not write the lock file before owning byte 0."""
+        events = []
+
+        class _FakeMsvcrt:
+            LK_NBLCK = 2
+            LK_UNLCK = 0
+
+            def locking(self, fd, mode, nbytes):
+                events.append(("lock", mode, nbytes, os.lseek(fd, 0, os.SEEK_CUR)))
+
+        real_write = os.write
+
+        def track_write(fd, data):
+            events.append(("write", data))
+            return real_write(fd, data)
+
+        monkeypatch.setattr(daytona_provider_mod, "fcntl", None)
+        monkeypatch.setattr(daytona_provider_mod, "msvcrt", _FakeMsvcrt())
+        monkeypatch.setattr(daytona_provider_mod.os, "write", track_write)
+
+        with _locked_build_context(str(tmp_path)):
+            events.append(("held",))
+
+        assert ("write", b"\0") not in events
+        assert not any(event[0] == "write" for event in events)
+        lock_events = [event for event in events if event[0] == "lock"]
+        assert lock_events[0][1:] == (_FakeMsvcrt.LK_NBLCK, 1, 0)
+        assert events.index(("held",)) > events.index(lock_events[0])
+        assert lock_events[-1][1] == _FakeMsvcrt.LK_UNLCK
+
 
 # ---------------------------------------------------------------------------
 # Tests: server process crash detection

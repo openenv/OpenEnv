@@ -84,8 +84,8 @@ def _acquire_file_lock(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_EX)
         return
     if msvcrt is not None:
-        if os.fstat(fd).st_size == 0:
-            os.write(fd, b"\0")
+        # msvcrt.locking can lock a byte range past EOF, so the file does
+        # not need a dummy byte written before the lock is held.
         os.lseek(fd, 0, os.SEEK_SET)
         while True:
             try:
@@ -120,12 +120,17 @@ def _locked_build_context(context_dir: str) -> Iterator[None]:
             yield
             return
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+        acquired = False
         try:
             _acquire_file_lock(fd)
+            acquired = True
             yield
         finally:
-            _release_file_lock(fd)
-            os.close(fd)
+            try:
+                if acquired:
+                    _release_file_lock(fd)
+            finally:
+                os.close(fd)
 
 
 def _resolve_from_args(dockerfile_content: str) -> str:
