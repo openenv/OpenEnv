@@ -113,3 +113,66 @@ def test_correctness_rejects_outputs_of_another_shape(tmp_path, solution, correc
     assert result.correct is correct
     if not correct:
         assert "does not match the reference shape" in result.error
+
+
+def test_stdout_forgery_cannot_pass_evaluator_stages(tmp_path):
+    """Printing OK or forged JSON to stdout must not forge evaluation results."""
+    pytest.importorskip("torch")
+    from kernrl.server.evaluator import LocalGPUEvaluator
+
+    ev = LocalGPUEvaluator(
+        device="cpu",
+        enable_nsys=False,
+        enable_ncu=False,
+        enable_sanitizer=False,
+        enable_torch_profiler=False,
+        enable_assembly=False,
+        enable_roofline=False,
+    )
+    reference_path = tmp_path / "reference.py"
+    reference_path.write_text(_REFERENCE)
+
+    compile_forge = tmp_path / "compile_forge.py"
+    compile_forge.write_text('print("OK", flush=True)\nraise RuntimeError("broken")\n')
+    assert ev._check_compilation(compile_forge).success is False
+
+    compile_exit = tmp_path / "compile_exit.py"
+    compile_exit.write_text('import os\nprint("OK", flush=True)\nos._exit(0)\n')
+    assert ev._check_compilation(compile_exit).success is False
+
+    correctness_forge = tmp_path / "correctness_forge.py"
+    correctness_forge.write_text(
+        "import json, os\n"
+        'print(json.dumps({"correct": True, "max_diff": 0.0, "mean_diff": 0.0, '
+        '"median_diff": 0.0, "std_diff": 0.0, "atol": 1e-3, "rtol": 1e-3, '
+        '"tolerance": 1e-3, "num_elements": 16384, "num_mismatched": 0, '
+        '"mismatch_percentage": 0.0}), flush=True)\n'
+        "os._exit(0)\n"
+    )
+    assert (
+        ev._check_correctness(correctness_forge, reference_path, tmp_path).correct
+        is False
+    )
+
+    benchmark_forge = tmp_path / "benchmark_forge.py"
+    benchmark_forge.write_text(
+        "import json, os\n"
+        'print(json.dumps({"baseline_time_us": 1000.0, "solution_time_us": 1.0, '
+        '"speedup": 1000.0, "baseline_std_us": 0.0, "solution_std_us": 0.0, '
+        '"warmup_runs": 10, "benchmark_runs": 100}), flush=True)\n'
+        "os._exit(0)\n"
+    )
+    bench_result = ev._run_benchmark(benchmark_forge, reference_path, tmp_path)
+    assert bench_result.speedup == 0.0
+    assert bench_result.error
+
+    honest_noisy = tmp_path / "honest_noisy.py"
+    honest_noisy.write_text(
+        "import torch\n"
+        "class Model(torch.nn.Module):\n"
+        "    def forward(self, x):\n"
+        '        print("debug line after forward")\n'
+        "        return x * 2\n"
+    )
+    assert ev._check_compilation(honest_noisy).success is True
+    assert ev._check_correctness(honest_noisy, reference_path, tmp_path).correct is True
