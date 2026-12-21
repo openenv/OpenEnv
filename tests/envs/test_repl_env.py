@@ -329,6 +329,25 @@ class TestREPLEnvironment:
         assert "Maximum iterations" in obs.result.stdout
         assert env._executor.get_variable("x") == 1
 
+    @pytest.mark.parametrize(
+        "max_iterations, first, second",
+        [
+            (2, "answer['content'] = 'draft'\nprint('FINAL(42)')", "x = 1"),
+            (2, "print('FINAL(42)')", "answer['content'] = 'partial'"),
+            (1, "answer['content'] = 'draft'\nprint('FINAL(42)')", "x = 1"),
+        ],
+    )
+    def test_limit_keeps_earlier_final_answer(self, max_iterations, first, second):
+        """Hitting the limit after a final answer does not replace it."""
+        env = REPLEnvironment(max_iterations=max_iterations)
+        env.reset(expected_answer="42")
+        assert env.step(REPLAction(code=first)).done
+        obs = env.step(REPLAction(code=second))
+        assert obs.done
+        assert obs.metadata["final_answer"] == "42"
+        assert env.state.final_answer == "42"
+        assert obs.reward == 1.0
+
     def test_state_property(self):
         """Test state property."""
         env = REPLEnvironment(context="test")

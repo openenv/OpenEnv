@@ -566,9 +566,14 @@ class REPLEnvironment(Environment):
 
     def _max_iterations_observation(self, action: REPLAction) -> REPLObservation:
         """End the episode once the iteration budget is spent."""
-        # Check if there's a partial answer in the answer dict
+        # Fall back to a partial answer in the answer dict, but never replace
+        # a final answer an earlier step already gave
         answer_var = self._executor.get_variable("answer")
-        if isinstance(answer_var, dict) and answer_var.get("content"):
+        if (
+            self._state.final_answer is None
+            and isinstance(answer_var, dict)
+            and answer_var.get("content")
+        ):
             self._state.final_answer = str(answer_var.get("content", ""))
         obs = self._create_final_observation(
             success=False,
