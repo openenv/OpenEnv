@@ -45,7 +45,8 @@ PROMPT_FIELDS = ("id", "grid_size", "puzzle_array", "polyshapes", "difficulty_le
 
 # Building a Spatial-Gym env loads and preprocesses a whole split (about 2 s), and reusing
 # one env across episodes leaks visited cells. So, as in the verifiers environment, we keep
-# one untouched template per (split, backtracking, max_steps) and deep-copy it per episode.
+# one untouched template per (split, backtracking, max_steps) and deep-copy it per episode,
+# with only the episode's own puzzle in the copy: the split is what makes a copy slow.
 # Templates are only ever copied, never stepped, so sessions share no mutable state.
 _LOCK = threading.Lock()
 _TEMPLATES: Dict[Tuple[str, bool, int], gym.Env] = {}
@@ -156,7 +157,10 @@ class SpatialGymEnvironment(
             )
             row = rows[random.Random(seed).choice(candidates)]
 
-        env = copy.deepcopy(_template(split, backtracking, max_steps))
+        template = _template(split, backtracking, max_steps)
+        puzzles = template.unwrapped.puzzles
+        puzzle = next(p for p in puzzles if p["id"] == row["id"])
+        env = copy.deepcopy(template, {id(puzzles): [copy.deepcopy(puzzle)]})
         obs, info = env.reset(options={"puzzle_id": row["id"]})
         inner = env.unwrapped
         if inner.puzzles[inner.current_puzzle_index]["id"] != row["id"]:
