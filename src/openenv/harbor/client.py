@@ -18,6 +18,9 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
+import weakref
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -31,28 +34,41 @@ from .models import HarborRolloutResult, HarborTaskRef
 _DEFAULT_MESSAGE_TIMEOUT_S = 1800.0
 
 
+def _default_message_timeout_s() -> float:
+    """`OPENENV_HARBOR_ROLLOUT_TIMEOUT_S` when set (the server's limit too), else 1800s."""
+    raw = os.environ.get("OPENENV_HARBOR_ROLLOUT_TIMEOUT_S", "").strip()
+    return float(raw) if raw else _DEFAULT_MESSAGE_TIMEOUT_S
+
+
 class HarborEnv(MCPToolClient):
     """Client for `harbor_env`.
 
     Args:
         base_url (`str`):
             Server root, e.g. `http://localhost:8000`.
-        message_timeout_s (`float`, *optional*, defaults to `1800.0`):
-            Websocket message timeout. Raised well above the base client's 60s because a single
-            rollout runs for minutes and the default would time out mid-call.
+        message_timeout_s (`float`, *optional*):
+            Websocket message timeout. Defaults to `OPENENV_HARBOR_ROLLOUT_TIMEOUT_S` when set, else
+            1800s: well above the base client's 60s because a single rollout runs for minutes and that
+            default would time out mid-call.
     """
 
     def __init__(
         self,
         base_url: str,
         *,
-        message_timeout_s: float = _DEFAULT_MESSAGE_TIMEOUT_S,
+        message_timeout_s: float | None = None,
+        _release_slot: Callable[[], None] | None = None,
         **kwargs: Any,
     ) -> None:
+        if message_timeout_s is None:
+            message_timeout_s = _default_message_timeout_s()
         super().__init__(
             base_url=base_url, message_timeout_s=message_timeout_s, **kwargs
         )
         self._http = httpx.Client(base_url=base_url.rstrip("/"), timeout=120.0)
+        self._release_slot = (
+            weakref.finalize(self, _release_slot) if _release_slot is not None else None
+        )
 
     # --- discovery (Task API) --------------------------------------------
     def splits(self) -> list[dict[str, Any]]:
@@ -96,6 +112,7 @@ class HarborEnv(MCPToolClient):
         agent_timeout_sec: float = 0.0,
         agent_step_limit: int = 0,
         sampling: dict[str, Any] | None = None,
+        top_logprobs: int = 0,
     ) -> HarborRolloutResult:
         """Run one rollout and return its result.
 
@@ -133,6 +150,9 @@ class HarborEnv(MCPToolClient):
             sampling (`dict`, *optional*):
                 Explicit full-vocabulary training policy, e.g. `{"temperature": 0.8}`. Use the
                 trainer's recompute temperature. Requested and submitted policies remain separate.
+            top_logprobs (`int`, *optional*, defaults to `0`):
+                How many of the sampler's most likely tokens to record, with their logprobs, at
+                each sampled position. Turns then carry `per_token_top_logps`.
 
         Returns:
             [`HarborRolloutResult`]: Reward, per-turn token ids and logprobs, and findings.
@@ -159,6 +179,7 @@ class HarborEnv(MCPToolClient):
             agent_timeout_sec=agent_timeout_sec,
             agent_step_limit=agent_step_limit,
             **({"sampling": sampling} if sampling is not None else {}),
+            **({"top_logprobs": top_logprobs} if top_logprobs else {}),
         )
         return HarborRolloutResult.model_validate_json(_as_text(raw))
 
@@ -192,11 +213,23 @@ class HarborEnv(MCPToolClient):
     def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         return self._http.post(path, json=body).raise_for_status().json()
 
-    def close(self) -> None:
+    def close(self) -> Any:
+        # Harbor's task/discovery API and ResourceSession.close() are synchronous.
+        # A client that has only used HTTP has no execution mode yet, even if its
+        # caller has a running event loop. Finish closing it before returning.
+        if self._execution_mode is None:
+            return self._run_sync(self._close_async, stop_loop=True)
+        return super().close()
+
+    async def _close_async(self) -> None:
         try:
-            self._http.close()
+            try:
+                self._http.close()
+            finally:
+                await super()._close_async()
         finally:
-            super().close()
+            if self._release_slot is not None:
+                self._release_slot()  # A finalizer runs at most once.
 
 
 def _as_text(raw: Any) -> str:

@@ -180,6 +180,8 @@ class TraceEntry(TypedDict, total=False):
     completion_token_ids: list[int]  # generated token ids for this turn
     completion_tokens: list[str]  # fallback token strings when ids are absent
     per_token_logps: list[float]  # generator logprobs, aligned with the ids above
+    # the sampler's top logprobs by token id, one dict per completion token, when requested
+    per_token_top_logps: list[dict[int, float]] | None
     loss_mask: list[int]  # 1 = train this position, over prompt + completion
     reward: float | None  # mirror of verify(); None is UNSCORED, never 0.0
     metadata: dict[str, Any]  # task id, difficulty tier, harness, sandbox, session id
