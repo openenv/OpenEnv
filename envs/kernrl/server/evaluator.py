@@ -17,9 +17,12 @@ All feedback is curated to be actionable for LLM agents.
 
 import json
 import os
+import secrets
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -399,42 +402,93 @@ torch.cuda.synchronize()
         script_template: str,
         timeout: int,
     ) -> tuple[subprocess.CompletedProcess[str], Optional[dict], Optional[str]]:
-        """Run a check script and read its JSON payload from a private pipe."""
+        """Run a check script and read its nonce-authenticated JSON payload from a pipe."""
+        max_result_bytes = 2 * 1024 * 1024
         read_fd, write_fd = os.pipe()
+        nonce = secrets.token_hex(16)
+        chunks: list[bytes] = []
+        buffered = 0
+
+        def _drain_pipe(fd: int) -> None:
+            nonlocal buffered
+            with os.fdopen(fd, "rb") as reader:
+                while True:
+                    chunk = reader.read(65536)
+                    if not chunk:
+                        break
+                    if buffered < max_result_bytes:
+                        take = chunk[: max_result_bytes - buffered]
+                        chunks.append(take)
+                        buffered += len(take)
+
+        proc: Optional[subprocess.Popen[str]] = None
+        reader_thread: Optional[threading.Thread] = None
         try:
-            script = script_template.replace("__RESULT_FD__", str(write_fd))
-            proc = subprocess.run(
+            script = script_template.replace("__RESULT_FD__", str(write_fd)).replace(
+                "__RESULT_NONCE__", nonce
+            )
+            reader_thread = threading.Thread(
+                target=_drain_pipe, args=(read_fd,), daemon=True
+            )
+            reader_thread.start()
+            read_fd = -1  # Ownership transferred to _drain_pipe
+
+            proc = subprocess.Popen(
                 [sys.executable, "-c", script],
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 env=solution_env(),
                 text=True,
-                timeout=timeout,
                 pass_fds=(write_fd,),
+                start_new_session=True,
             )
             os.close(write_fd)
             write_fd = -1
-            with os.fdopen(read_fd, "r", encoding="utf-8") as reader:
-                read_fd = -1
-                raw_result = reader.read()
+
+            stdout, stderr = proc.communicate(timeout=timeout)
         finally:
             if write_fd >= 0:
                 os.close(write_fd)
+            if proc is not None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                if proc.returncode is None:
+                    proc.wait()
+            if reader_thread is not None:
+                reader_thread.join(timeout=2.0)
             if read_fd >= 0:
                 os.close(read_fd)
 
-        output = (proc.stdout + proc.stderr)[:2000]
+        completed = subprocess.CompletedProcess(
+            proc.args, proc.returncode, stdout, stderr
+        )
+        output = (stdout + stderr)[:2000]
         if proc.returncode != 0:
             return (
-                proc,
+                completed,
                 None,
                 f"Subprocess exited with code {proc.returncode}: {output}",
             )
+        raw_result = b"".join(chunks).decode("utf-8", errors="replace")
         if not raw_result.strip():
-            return proc, None, f"Subprocess exited without reporting a result: {output}"
+            return (
+                completed,
+                None,
+                f"Subprocess exited without reporting a result: {output}",
+            )
         try:
-            return proc, json.loads(raw_result), None
+            envelope = json.loads(raw_result)
         except json.JSONDecodeError:
-            return proc, None, f"Failed to parse evaluator result: {output}"
+            return completed, None, f"Failed to parse evaluator result: {output}"
+        if (
+            not isinstance(envelope, dict)
+            or envelope.get("nonce") != nonce
+            or not isinstance(envelope.get("payload"), dict)
+        ):
+            return completed, None, f"Invalid evaluator result envelope: {output}"
+        return completed, envelope["payload"], None
 
     def _check_compilation(self, solution_path: Path) -> CompilationResult:
         """Check if solution compiles and has required interface."""
@@ -443,6 +497,22 @@ import json
 import os
 import sys
 import warnings
+
+def _emit_result(
+    payload,
+    _fd=__RESULT_FD__,
+    _nonce="__RESULT_NONCE__",
+    _write=os.write,
+    _close=os.close,
+    _dumps=json.dumps,
+):
+    data = _dumps({{"nonce": _nonce, "payload": payload}}).encode("utf-8")
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        written += _write(_fd, view[written:])
+    _close(_fd)
+
 captured_warnings = []
 
 def warn_handler(message, category, filename, lineno, file=None, line=None):
@@ -469,8 +539,7 @@ except Exception as e:
     import traceback
     payload = {{"ok": False, "error": f"ERROR: {{e}}\\n{{traceback.format_exc()}}"}}
 
-with os.fdopen(__RESULT_FD__, "w", encoding="utf-8") as _rf:
-    json.dump(payload, _rf)
+_emit_result(payload)
 '''
         try:
             _, data, err = self._run_result_subprocess(check_script, timeout=30)
@@ -503,6 +572,21 @@ import sys
 import json
 import torch
 import importlib.util
+
+def _emit_result(
+    payload,
+    _fd=__RESULT_FD__,
+    _nonce="__RESULT_NONCE__",
+    _write=os.write,
+    _close=os.close,
+    _dumps=json.dumps,
+):
+    data = _dumps({{"nonce": _nonce, "payload": payload}}).encode("utf-8")
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        written += _write(_fd, view[written:])
+    _close(_fd)
 
 def load_module(path, name):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -582,8 +666,7 @@ except Exception as e:
     import traceback
     result = {{"error": str(e), "traceback": traceback.format_exc()}}
 
-with os.fdopen(__RESULT_FD__, "w", encoding="utf-8") as _rf:
-    json.dump(result, _rf)
+_emit_result(result)
 '''
 
         try:
@@ -633,6 +716,21 @@ import json
 import torch
 import importlib.util
 import time
+
+def _emit_result(
+    payload,
+    _fd=__RESULT_FD__,
+    _nonce="__RESULT_NONCE__",
+    _write=os.write,
+    _close=os.close,
+    _dumps=json.dumps,
+):
+    data = _dumps({{"nonce": _nonce, "payload": payload}}).encode("utf-8")
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        written += _write(_fd, view[written:])
+    _close(_fd)
 
 def load_module(path, name):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -715,8 +813,7 @@ except Exception as e:
     import traceback
     result = {{"error": str(e), "traceback": traceback.format_exc()}}
 
-with os.fdopen(__RESULT_FD__, "w", encoding="utf-8") as _rf:
-    json.dump(result, _rf)
+_emit_result(result)
 '''
 
         try:
