@@ -22,7 +22,7 @@ class WebSearchAction(Action):
     query: str = Field(..., description="The query to search the web for")
     temp_api_key: str | None = Field(
         None,
-        description="The temporary API key to use for the Serper API (better to use the default API key from the environment variables)",
+        description="The temporary API key to use for the configured search provider (better to use the default API key from the environment variables)",
     )
 
 

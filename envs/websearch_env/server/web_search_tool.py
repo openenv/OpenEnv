@@ -23,7 +23,15 @@ from models import WebContent, WebSearchAction, WebSearchObservation
 
 
 class WebSearchTool:
-    """A tool for searching the web using Google Search API (via Serper.dev)."""
+    """A tool for searching the web.
+
+    Searches through Google (via Serper.dev) by default. Set
+    ``provider="you"`` to search through the You.com Search API instead.
+    """
+
+    PROVIDERS = ("serper", "you")
+    YOU_SEARCH_URL = "https://ydc-index.io/v1/search"
+    YOU_USER_AGENT = "youdotcom-integration/openenv-openenv"
 
     def __init__(
         self,
@@ -32,7 +40,14 @@ class WebSearchTool:
         timeout: int = 60,
         snippet_only: bool = False,
         proxy: str | None = None,
+        provider: str = "serper",
     ):
+        if provider not in self.PROVIDERS:
+            raise ValueError(
+                f"Unknown web search provider {provider!r}. "
+                f"Expected one of: {', '.join(self.PROVIDERS)}"
+            )
+        self.provider = provider
         self.api_key = api_key
         self.top_k = top_k
         self.timeout = timeout
@@ -46,7 +61,8 @@ class WebSearchTool:
         query = web_search_action.query.strip()
         api_key = web_search_action.temp_api_key or self.api_key
         try:
-            web_contents = self.google_search(
+            search = self.you_search if self.provider == "you" else self.google_search
+            web_contents = search(
                 api_key=api_key,
                 query=query,
                 top_k=self.top_k,
@@ -161,6 +177,62 @@ class WebSearchTool:
                             title=title, content=context, url=item.get("link", "")
                         )
                     )
+
+        return web_contents
+
+    def you_search(
+        self,
+        api_key: str,
+        query: str,
+        top_k: int = 5,
+        timeout: int = 60,
+        snippet_only: bool = False,
+    ) -> list[WebContent]:
+        """
+        Perform a web search using the You.com Search API.
+
+        The API already returns page text in ``snippets``, so no separate page
+        fetch is needed and ``snippet_only`` has no effect for this provider.
+
+        Args:
+            api_key: You.com API key.
+            query: Search query string.
+            top_k: Number of results to return.
+            timeout: Request timeout in seconds.
+            snippet_only: Accepted for parity with ``google_search``; unused.
+
+        Returns:
+            list[WebContent]: List of search results with titles and content.
+        """
+        proxies = {"http": self.proxy, "https": self.proxy} if self.proxy else None
+
+        resp = requests.get(
+            self.YOU_SEARCH_URL,
+            params={"query": query, "count": top_k},
+            headers={
+                "X-API-Key": api_key,
+                "User-Agent": self.YOU_USER_AGENT,
+            },
+            timeout=timeout,
+            proxies=proxies,
+        )
+        resp.raise_for_status()
+        items = (resp.json().get("results") or {}).get("web") or []
+
+        web_contents = []
+        for item in items[:top_k]:
+            title = item.get("title", "")
+            snippets = [s for s in (item.get("snippets") or []) if s]
+            context = "\n".join(snippets) or item.get("description", "")
+
+            if title or context:
+                web_contents.append(
+                    WebContent(
+                        title=title or "No title.",
+                        content=context or "No content available.",
+                        url=item.get("url", ""),
+                    )
+                )
 
         return web_contents
 
