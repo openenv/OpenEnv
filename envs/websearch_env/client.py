@@ -83,6 +83,8 @@ class WebSearchEnv(EnvClient[WebSearchAction, WebSearchObservation, State]):
         observation = WebSearchObservation(
             content=obs_data.get("content", ""),
             web_contents=obs_data.get("web_contents", []),
+            reward=payload.get("reward"),
+            done=payload.get("done", False),
             metadata=payload.get("metadata", obs_data.get("metadata", {})),
         )
 

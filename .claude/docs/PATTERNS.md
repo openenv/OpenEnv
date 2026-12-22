@@ -34,8 +34,8 @@ class MyAction(BaseModel):
 
 class MyObservation(BaseModel):
     result: str
-    reward: float
-    done: bool
+    reward: float | None = None
+    done: bool = False
 
 class MyState(BaseModel):
     episode_id: str
@@ -51,8 +51,18 @@ class MyEnv(EnvClient[MyAction, MyObservation, MyState]):
         return action.model_dump()
 
     def _parse_result(self, payload: dict) -> StepResult[MyObservation]:
-        obs = MyObservation(**payload["observation"])
-        return StepResult(observation=obs, reward=obs.reward, done=obs.done)
+        # The server sends reward and done on the envelope, not in "observation"
+        obs = MyObservation(
+            **payload["observation"],
+            reward=payload.get("reward"),
+            done=payload.get("done", False),
+        )
+        return StepResult(
+            observation=obs,
+            reward=obs.reward,
+            done=obs.done,
+            metadata=payload.get("metadata"),
+        )
 
     def _parse_state(self, payload: dict) -> MyState:
         return MyState(**payload)
