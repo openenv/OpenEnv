@@ -20,6 +20,7 @@ import functools
 import json
 import threading
 import warnings
+from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -324,27 +325,34 @@ class CollectRunner:
                     progress.advance(task_id)
                     continue
 
-                session = None
                 try:
                     session = self._session_factory.create(
                         task=task,
                         episode_id=episode_id,
                     )
-                    rollout = self._harness_adapter.run_white_box(
-                        model_step=model_step,
-                        session=session,
-                        limits=self._limits,
-                    )
-                    verify = session.verify(
-                        transcript=rollout.messages,
-                        final_state=_rollout_final_state(rollout),
-                    )
-                    record = EpisodeRecord.from_rollout(
-                        episode_id=episode_id,
-                        rollout=rollout,
-                        verify=verify,
-                        task=task,
-                    )
+                    try:
+                        rollout = self._harness_adapter.run_white_box(
+                            model_step=model_step,
+                            session=session,
+                            limits=self._limits,
+                        )
+                        verify = session.verify(
+                            transcript=rollout.messages,
+                            final_state=_rollout_final_state(rollout),
+                        )
+                        record = EpisodeRecord.from_rollout(
+                            episode_id=episode_id,
+                            rollout=rollout,
+                            verify=verify,
+                            task=task,
+                        )
+                    except BaseException:
+                        # An error during close must not replace a rollout interruption.
+                        with suppress(Exception):
+                            session.close()
+                        raise
+                    else:
+                        session.close()
                 except Exception as exc:
                     num_failed += 1
                     progress.console.print(
@@ -352,9 +360,6 @@ class CollectRunner:
                     )
                     progress.advance(task_id)
                     continue
-                finally:
-                    if session is not None:
-                        session.close()
 
                 if should_keep is not None and not should_keep(record):
                     num_dropped += 1
