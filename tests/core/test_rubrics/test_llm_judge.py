@@ -85,6 +85,10 @@ class TestLLMJudgeScoreParsing:
             ("Score: -0.5", True, 0.0),
             ("Score: -0.5", False, -0.5),
             ("Score: .75", True, 0.75),
+            ("Step-2 score: 0.75", True, 0.75),
+            ("GPT-4.1 score: -0.5", False, -0.5),
+            ("Score...0.75", True, 0.75),
+            ("Good.0.75", True, 0.75),
         ],
     )
     async def test_parse_signed_or_leading_dot_decimal(
