@@ -1,3 +1,4 @@
+import asyncio
 import json
 import time
 
@@ -13,8 +14,8 @@ from forecasting_env.server.forecasting_environment import (
     ForecastingEnvironment,
     MAX_ANALYSES,
     PUBLIC_TRAIN_SECRET,
-    SECRET_ENV_VAR,
     resolve_secret,
+    SECRET_ENV_VAR,
 )
 from forecasting_env.server.generator import make_task, oracle_quantiles
 from openenv.core.env_server.mcp_types import CallToolAction
@@ -176,6 +177,31 @@ def test_second_submission_is_rejected_and_reward_emitted_once():
         assert first.done and first.error is None
         again = call(env, "submit_forecast", quantiles=naive(view).tolist())
         assert again.error is not None and again.reward == 0.0 and again.done
+    finally:
+        env.close()
+
+
+async def test_concurrent_submissions_are_scored_once(monkeypatch):
+    import forecasting_env.server.forecasting_environment as fe
+
+    validate = fe.validate_quantiles
+
+    def slow_validate(*args):  # widen the window between the check and the score
+        time.sleep(0.01)
+        return validate(*args)
+
+    monkeypatch.setattr(fe, "validate_quantiles", slow_validate)
+    env = make_env()
+    try:
+        view = env.reset(seed=8).metadata
+        action = CallToolAction(
+            tool_name="submit_forecast",
+            arguments={"quantiles": naive(view).tolist()},
+        )
+        results = await asyncio.gather(*(env.step_async(action) for _ in range(4)))
+        assert sum(result.error is None for result in results) == 1
+        assert [result.reward for result in results if result.error] == [0.0] * 3
+        assert all(result.done for result in results)
     finally:
         env.close()
 

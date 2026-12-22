@@ -9,6 +9,7 @@ from uuid import uuid4
 import numpy as np
 from fastmcp import FastMCP
 from openenv.core.env_server.mcp_environment import MCPEnvironment
+from openenv.core.env_server.mcp_types import CallToolObservation
 from openenv.core.env_server.types import Observation, State
 from pydantic import StrictFloat
 
@@ -131,6 +132,8 @@ class ForecastingEnvironment(MCPEnvironment):
         self._reward = 0.0
         self._done = False
         self._state = State(episode_id=str(uuid4()), step_count=0)
+        # FastMCP runs tools on worker threads; one session can call them concurrently.
+        self._lock = threading.Lock()
         mcp = FastMCP("forecasting_env")
 
         @mcp.tool
@@ -147,11 +150,12 @@ class ForecastingEnvironment(MCPEnvironment):
         )
         def analyze_history(kind: AnalysisKind) -> dict:
             self._require_task()
-            if self._done:
-                raise ValueError("episode is over; no further analyses")
-            if self._analyses_left <= 0:
-                raise ValueError("invalid call: analysis budget exhausted")
-            self._analyses_left -= 1
+            with self._lock:
+                if self._done:
+                    raise ValueError("episode is over; no further analyses")
+                if self._analyses_left <= 0:
+                    raise ValueError("invalid call: analysis budget exhausted")
+                self._analyses_left -= 1
             return analyze(self._task.history, self._task.seasonal_periods, kind)
 
         @mcp.tool
@@ -161,10 +165,11 @@ class ForecastingEnvironment(MCPEnvironment):
             Ends the episode. Reward is 1 - WQL(forecast) / WQL(seasonal naive), clipped to [-1, 1].
             """
             task = self._require_task()
-            if self._done:
-                raise ValueError("episode is over; forecast already submitted")
-            q = validate_quantiles(quantiles, len(task.future), len(LEVELS))
-            return self._score(q).model_dump()
+            with self._lock:
+                if self._done:
+                    raise ValueError("episode is over; forecast already submitted")
+                q = validate_quantiles(quantiles, len(task.future), len(LEVELS))
+                return self._score(q).model_dump()
 
         super().__init__(mcp)
         self.rubric = ForecastSkillRubric(LEVELS)
@@ -208,22 +213,25 @@ class ForecastingEnvironment(MCPEnvironment):
         self._state = State(episode_id=episode_id or str(uuid4()), step_count=0)
         return Observation(reward=0.0, done=False, metadata=self._view())
 
-    def _finish(self, observation, was_done):
+    def _finish(self, observation):
         self._state.step_count += 1
         observation.done = self._done
-        observation.reward = self._reward if self._done and not was_done else 0.0
+        # Only the one accepted submission carries the reward.
+        ended_episode = (
+            isinstance(observation, CallToolObservation)
+            and observation.tool_name == "submit_forecast"
+            and observation.error is None
+        )
+        observation.reward = self._reward if ended_episode else 0.0
         return observation
 
     def step(self, action, timeout_s=None, **kwargs):
-        was_done = self._done
-        return self._finish(
-            super().step(action, timeout_s=timeout_s, **kwargs), was_done
-        )
+        return self._finish(super().step(action, timeout_s=timeout_s, **kwargs))
 
     async def step_async(self, action, timeout_s=None, **kwargs):
-        was_done = self._done
-        result = await super().step_async(action, timeout_s=timeout_s, **kwargs)
-        return self._finish(result, was_done)
+        return self._finish(
+            await super().step_async(action, timeout_s=timeout_s, **kwargs)
+        )
 
     def _step_impl(self, action, timeout_s=None, **kwargs):
         raise ValueError("Use MCP tools: get_task, analyze_history or submit_forecast")
