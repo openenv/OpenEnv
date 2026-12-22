@@ -137,6 +137,8 @@
     title: FinQA
   - local: environments/fraud_triage
     title: Fraud Triage
+  - local: environments/gstr3b
+    title: GSTR-3B
   - local: environments/grid_world
     title: Grid World
   - local: environments/julia
