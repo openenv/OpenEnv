@@ -412,5 +412,13 @@ The OpenEnv community has built a catalog of ready-to-run environments that cove
         <a href="https://github.com/KyleClouthier/secondstrike-openenv" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">💻 Code</a>
       </div>
     </div>
+    <div class="border dark:border-gray-700 p-5 rounded-lg shadow">
+      <div class="font-bold mb-2">NetConfig</div>
+      <p class="text-sm">Diagnose, respond to and verify recovery across 12 synthetic network incidents, or review three linked VLAN changes on a simulated switch. Run OpenEnv locally or try the browser exercises.</p>
+      <div class="flex gap-2 mt-3">
+        <a href="https://github.com/aag1091-alt/netconfig-openenv#incident-shifts" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">📄 Docs</a>
+        <a href="https://huggingface.co/spaces/aag1091/netconfig-openenv" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">🤗 HF</a>
+      </div>
+    </div>
   </div>
 </div>
