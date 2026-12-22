@@ -57,10 +57,11 @@ class LLMJudge(Rubric):
         super().__init__()
         self.prompt_template = prompt_template
         self._client = client
-        # Skip digits in labels like Step-2 or GPT-4.1. Only a single dot
-        # can start a fractional score, so "Score...0.75" still yields 0.75.
+        # A leading dot can touch text ("Score.75"), but not a version
+        # number ("GPT-4.1") or the last dot in "Score...0.75".
         self._score_pattern = re.compile(
-            score_pattern or r"(?<![\w+-])(?<!\d\.)([+-]?(?:\d+\.?\d*|(?<!\.)\.\d+))"
+            score_pattern
+            or r"((?<![\d.+-])[+-]?\.\d+(?!\d|\.\d)|(?<![\w+-])(?<!\d\.)[+-]?\d+\.?\d*)"
         )
         self.default_score = default_score
         self.normalize = normalize
