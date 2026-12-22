@@ -469,6 +469,7 @@ captures the token ids and logprobs of every model call. Requires
 | `openenv harbor rollout` | Runs one or more rollouts end to end without a server. |
 | `openenv harbor serve` | Serves Harbor tasks over the Task API and MCP, with a UI at `/web`. |
 | `openenv harbor push` | Deploys the same server to a Hugging Face Space. |
+| `openenv harbor build-images` | Builds or appends, pushes and digest-pins the OCI images Harbor tasks need for prebuilt-image sandboxes. Does not need the `harbor` extra. |
 
 ```bash
 openenv harbor info --llm-url $LLM --dataset AdithyaSK/data_agent_rl_environment_eval
