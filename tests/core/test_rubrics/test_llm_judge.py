@@ -79,6 +79,28 @@ class TestLLMJudgeScoreParsing:
         assert score == pytest.approx(0.75)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("response", "normalize", "expected"),
+        [
+            ("Score: -0.5", True, 0.0),
+            ("Score: -0.5", False, -0.5),
+            ("Score: .75", True, 0.75),
+        ],
+    )
+    async def test_parse_signed_or_leading_dot_decimal(
+        self, response, normalize, expected
+    ):
+        judge = LLMJudge(
+            prompt_template="Rate the action: {action}",
+            client=MockLLMClient(response),
+            normalize=normalize,
+        )
+
+        score = await judge("test", "obs")
+
+        assert score == pytest.approx(expected)
+
+    @pytest.mark.asyncio
     async def test_parse_integer(self):
         """Extracts integer score, clamped to 1.0 when normalize=True."""
         client = MockLLMClient("Score: 1")
@@ -218,6 +240,21 @@ class TestLLMJudgeWithContainers:
 
         expected = 0.8 * 0.7 + 0.6 * 0.3
         assert score == pytest.approx(expected)
+
+    @pytest.mark.asyncio
+    async def test_negative_score_does_not_raise_weighted_reward(self):
+        penalty = LLMJudge(
+            prompt_template="Score compliance from -1 to 1: {action}",
+            client=MockLLMClient("Score: -0.5"),
+            normalize=False,
+        )
+        quality = LLMJudge(
+            prompt_template="Score quality from 0 to 1: {action}",
+            client=MockLLMClient("Score: 0.75"),
+        )
+        reward = WeightedSum([penalty, quality], weights=[0.5, 0.5])
+
+        assert await reward("test", "obs") == pytest.approx(0.125)
 
     @pytest.mark.asyncio
     async def test_mixed_sync_and_llm_judge(self):
