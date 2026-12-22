@@ -873,6 +873,42 @@ def test_rewrite_dockerfile_skips_healthcheck_cmd() -> None:
     ) in rewritten
 
 
+def test_rewrite_dockerfile_base_image_keeps_flags_and_stage_names() -> None:
+    """Test that --base-image keeps FROM flags and stage names in a multi-stage Dockerfile."""
+    dockerfile = "\n".join(
+        [
+            "ARG BASE_IMAGE=ghcr.io/openenv/openenv-base:latest",
+            "FROM --platform=linux/amd64 ${BASE_IMAGE} AS builder",
+            "RUN uv sync --no-editable",
+            "FROM builder AS tests",
+            "RUN pytest",
+            "FROM ${BASE_IMAGE}",
+            "COPY --from=builder /app/.venv /app/.venv",
+            'CMD ["uvicorn", "server.app:app"]',
+        ]
+    )
+
+    rewritten, changes = _rewrite_dockerfile_for_space(
+        dockerfile,
+        base_image="custom-base:latest",
+        enable_interface=False,
+    )
+
+    assert changes == ["updated base image"]
+    assert rewritten == "\n".join(
+        [
+            "ARG BASE_IMAGE=ghcr.io/openenv/openenv-base:latest",
+            "FROM --platform=linux/amd64 custom-base:latest AS builder",
+            "RUN uv sync --no-editable",
+            "FROM builder AS tests",
+            "RUN pytest",
+            "FROM custom-base:latest",
+            "COPY --from=builder /app/.venv /app/.venv",
+            'CMD ["uvicorn", "server.app:app"]',
+        ]
+    )
+
+
 def test_push_excludes_files_from_ignore_file(tmp_path: Path) -> None:
     """Test that push excludes files using patterns loaded via --exclude."""
     _create_test_openenv_env(tmp_path)
