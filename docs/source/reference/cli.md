@@ -60,6 +60,12 @@ openenv validate ./my_env --level static
 openenv validate ./my_env --level runtime --local --output report.json
 ```
 
+Static reports include the declared CPU, memory, scratch disk, and per-episode
+timeout under `static.resource_declaration`. Missing required fields are reported
+by `static.manifest`. The separate `static.timeout_ceiling` check compares the
+declared timeout with the selected policy's maximum (3,600 seconds in the bundled
+policies).
+
 To use a grader from a trusted installed Python package, register it in the
 `openenv.validation.graders` entry-point group. Start with the shipped JSON
 severity policy (`v1` for static and `v2` for runtime), give the copy its own

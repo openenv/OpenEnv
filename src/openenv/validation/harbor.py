@@ -1182,12 +1182,19 @@ def validate_harbor(
                 "served-package providers, including --space; "
                 + "run Harbor trials on HF Jobs with --sandbox hf-sandbox"
             )
-        manifest_passed = any(
-            result.check_id == "static.manifest" and result.status is CheckStatus.PASS
-            for result in results
+        # Only the built-in static checks gate native trials. Installed
+        # graders still contribute to the verdict independently.
+        passed = {
+            result.check_id for result in results if result.status is CheckStatus.PASS
+        }
+        prerequisites = (
+            "static.manifest",
+            "static.resource_declaration",
+            "static.timeout_ceiling",
         )
-        if not manifest_passed:
-            problem = "unmet dependency: static.manifest"
+        failed_checks = [check for check in prerequisites if check not in passed]
+        if failed_checks:
+            problem = "unmet dependency: " + ", ".join(failed_checks)
         startup = _result(
             "runtime.startup",
             CheckStatus.SKIP,
@@ -1209,7 +1216,7 @@ def validate_harbor(
         if (
             semantic
             and subject.manifest.capabilities.oracle is None
-            and manifest_passed
+            and "static.manifest" in passed
         ):
             # RFC 008: a missing oracle is a graded FAIL, never a SKIP.
             semantic_graded = True
