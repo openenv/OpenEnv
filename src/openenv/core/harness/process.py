@@ -188,6 +188,10 @@ class HarnessProcess:
                 os.killpg(proc.pid, 0)
             except ProcessLookupError:
                 break
+            except PermissionError:
+                # A group can be temporarily unprobeable while its leader exits.
+                # Keep the grace deadline and the normal escalation path.
+                pass
             if time.monotonic() >= deadline:
                 self._signal_group(proc, signal.SIGKILL)
                 break
