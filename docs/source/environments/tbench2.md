@@ -34,7 +34,7 @@ Before using the environment, build the Docker image:
 
 ```bash
 # From project root
-docker build -t tbench2-env:latest -f envs/tbench2_env/server/Dockerfile .
+docker build -t tbench2-env:latest -f envs/tbench2_env/server/Dockerfile envs/tbench2_env
 ```
 
 ## Environment Details

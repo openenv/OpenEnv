@@ -26,7 +26,7 @@ docker build -t envtorch-base:latest -f src/openenv/core/containers/images/Docke
 Then build the FinRL environment image:
 
 ```bash
-docker build -t finrl-env:latest -f envs/finrl_env/server/Dockerfile .
+docker build -t finrl-env:latest -f envs/finrl_env/server/Dockerfile envs/finrl_env
 ```
 
 ### 2. Run the Server

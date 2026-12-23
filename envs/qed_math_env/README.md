@@ -84,7 +84,7 @@ async with QEDMathEnv(base_url="http://localhost:8000") as env:
 
 ```bash
 # Build Docker image (from project root)
-docker build -t qed-math-env:latest -f envs/qed_math_env/server/Dockerfile .
+docker build -t qed-math-env:latest -f envs/qed_math_env/server/Dockerfile envs/qed_math_env
 
 # Run the server
 docker run -p 8000:8000 -e OPENAI_API_KEY=$OPENAI_API_KEY qed-math-env:latest
