@@ -18,14 +18,22 @@ import types
 
 import pytest
 
+graph_mod = pytest.importorskip("openenv.core.harness.capture.graph")
 validate = pytest.importorskip("openenv.core.harness.capture.validate")
 capabilities = pytest.importorskip("openenv.harbor.capabilities")
 
+RolloutGraph = graph_mod.RolloutGraph
+TurnNode = graph_mod.TurnNode
+check_rollout = validate.check_rollout
 check_turn = validate.check_turn
 
 
 def codes(report) -> set[str]:
     return {f.code for f in report.findings}
+
+
+def fatal_codes(report) -> set[str]:
+    return {f.code for f in report.fatal}
 
 
 # --- per-turn validation ----------------------------------------------------
@@ -159,3 +167,85 @@ def test_the_install_hint_does_not_point_at_the_unsatisfiable_extra():
     detail = capabilities._missing_sdk(cls)
     assert "harbor[cloud]" not in detail
     assert "openenv[harbor]" in detail
+
+
+# --- per-rollout validation -----------------------------------------------
+def _turn(node_id: str, prompt: list[int], sampled: list[int]) -> TurnNode:
+    return TurnNode(
+        node_id=node_id,
+        prompt_ids=prompt,
+        sampled_ids=sampled,
+        sampled_logprobs=[-0.1] * len(sampled),
+    )
+
+
+def _per_turn_roots_graph() -> RolloutGraph:
+    graph = RolloutGraph()
+    graph.add_turn(_turn("a", [1, 2], [3]))
+    graph.add_turn(_turn("b", [9, 8], [7]))
+    return graph
+
+
+def _multi_root_graph() -> RolloutGraph:
+    graph = RolloutGraph()
+    graph.add_turn(_turn("a", [1, 2], [3]))
+    graph.add_turn(_turn("b", [1, 2, 3, 4], [5]))
+    graph.add_turn(_turn("c", [9, 8], [7]))
+    return graph
+
+
+def _single_root_graph() -> RolloutGraph:
+    graph = RolloutGraph()
+    graph.add_turn(_turn("a", [1, 2], [3]))
+    graph.add_turn(_turn("b", [1, 2, 3, 4], [5]))
+    return graph
+
+
+@pytest.mark.parametrize(
+    "capture_level, expected_diagnostic",
+    [
+        ("tokens", "per_turn_capture_only"),
+        ("messages", "per_turn_trace_only"),
+    ],
+)
+def test_expect_single_root_fails_when_every_turn_is_its_own_root(
+    capture_level, expected_diagnostic
+):
+    graph = _per_turn_roots_graph()
+    assert graph.stats()["n_turns"] == graph.stats()["n_roots"] == 2
+    report = check_rollout(graph, expect_single_root=True, capture_level=capture_level)
+    assert not report.ok
+    assert "root_count" in fatal_codes(report)
+    assert expected_diagnostic in codes(report)
+
+
+def test_expect_single_root_fails_on_multiple_roots():
+    graph = _multi_root_graph()
+    assert graph.stats()["n_turns"] == 3
+    assert graph.stats()["n_roots"] == 2
+    report = check_rollout(graph, expect_single_root=True)
+    assert not report.ok
+    assert "root_count" in fatal_codes(report)
+    assert "multiple_roots" in codes(report)
+
+
+def test_expect_single_root_passes_for_single_root_chain():
+    graph = _single_root_graph()
+    assert graph.stats()["n_roots"] == 1
+    report = check_rollout(graph, expect_single_root=True)
+    assert report.ok
+    assert "root_count" not in codes(report)
+
+
+def test_multi_root_rollout_stays_ok_when_single_root_not_required():
+    for graph in (_per_turn_roots_graph(), _multi_root_graph()):
+        report = check_rollout(graph)
+        assert report.ok
+        assert "root_count" not in codes(report)
+
+
+def test_empty_rollout_reports_no_turns_even_with_expect_single_root():
+    report = check_rollout(RolloutGraph(), expect_single_root=True)
+    assert not report.ok
+    assert "no_turns" in fatal_codes(report)
+    assert "root_count" not in codes(report)
