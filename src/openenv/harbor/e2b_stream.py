@@ -18,6 +18,8 @@ class E2BStreamingEnvironment(E2BEnvironment):
     model requests retain their existing policies. The SDK decompresses in envd.
     """
 
+    _UPLOAD_BATCH_SIZE = 20
+
     @retry(
         stop=stop_after_attempt(2), wait=wait_exponential(min=1, max=10), reraise=True
     )
