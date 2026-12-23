@@ -38,7 +38,7 @@ class LLMJudge(Rubric):
             An LLMClient instance for making LLM calls.
         score_pattern (`str`, *optional*):
             Regex to extract the score from the LLM response. Defaults to matching
-            the first decimal number.
+            the first standalone signed or unsigned decimal number.
         default_score (`float`, *optional*, defaults to `0.0`):
             Score returned when parsing fails.
         normalize (`bool`, *optional*, defaults to `True`):
@@ -57,7 +57,12 @@ class LLMJudge(Rubric):
         super().__init__()
         self.prompt_template = prompt_template
         self._client = client
-        self._score_pattern = re.compile(score_pattern or r"(\d+\.?\d*)")
+        # A leading dot can touch text ("Score.75"), but not a version
+        # number ("GPT-4.1") or the last dot in "Score...0.75".
+        self._score_pattern = re.compile(
+            score_pattern
+            or r"((?<![\d.+-])[+-]?\.\d+(?!\d|\.\d)|(?<![\w+-])(?<!\d\.)[+-]?\d+\.?\d*)"
+        )
         self.default_score = default_score
         self.normalize = normalize
 
