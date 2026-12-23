@@ -4,8 +4,11 @@
 and a close() in another thread does not strand a pending call."""
 
 import asyncio
+import logging
+import sys
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -383,3 +386,157 @@ def test_concurrent_first_sync_returns_one_wrapper(monkeypatch):
         second.join(5)
     assert len(wrappers) == 2
     assert wrappers[0] is wrappers[1] is client.sync()
+
+
+def test_close_preserves_close_async_error_when_loop_join_times_out(
+    connected_client, caplog
+):
+    sync = connected_client._sync_client
+    loop = sync._loop
+    thread = sync._loop_thread
+    started = threading.Event()
+    draining = threading.Event()
+    release = threading.Event()
+
+    async def task():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            draining.set()
+            await asyncio.to_thread(release.wait)
+
+    background = asyncio.run_coroutine_threadsafe(task(), loop)
+    try:
+        assert started.wait(5)
+        with (
+            caplog.at_level(logging.WARNING, logger="openenv.core.sync_client"),
+            patch.object(
+                connected_client,
+                "_close_async",
+                new_callable=AsyncMock,
+                side_effect=ValueError("close failed"),
+            ),
+            patch.object(thread, "join", side_effect=lambda timeout: draining.wait(5)),
+        ):
+            with pytest.raises(ValueError, match="close failed") as exc_info:
+                connected_client.close()
+        assert draining.is_set()
+        assert sync._loop_thread is thread
+        if sys.version_info >= (3, 11):
+            assert any(
+                "TimeoutError: Timed out stopping sync client event loop" in note
+                for note in exc_info.value.__notes__
+            )
+        assert any(
+            "TimeoutError: Timed out stopping sync client event loop"
+            in record.getMessage()
+            for record in caplog.records
+        )
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert background.cancelled()
+    assert connected_client.connect() is connected_client
+
+
+def test_close_preserves_setup_error_when_stop_loop_times_out(connected_client, caplog):
+    sync = connected_client._sync_client
+    loop = sync._loop
+    thread = sync._loop_thread
+    started = threading.Event()
+    draining = threading.Event()
+    release = threading.Event()
+
+    async def task():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            draining.set()
+            await asyncio.to_thread(release.wait)
+
+    background = asyncio.run_coroutine_threadsafe(task(), loop)
+    try:
+        assert started.wait(5)
+        with (
+            caplog.at_level(logging.WARNING, logger="openenv.core.sync_client"),
+            patch.object(
+                sync,
+                "_claim_sync_mode",
+                side_effect=RuntimeError("wrong mode"),
+            ),
+            patch.object(thread, "join", side_effect=lambda timeout: draining.wait(5)),
+        ):
+            with pytest.raises(RuntimeError, match="wrong mode") as exc_info:
+                connected_client.close()
+        assert draining.is_set()
+        if sys.version_info >= (3, 11):
+            assert any(
+                "TimeoutError: Timed out stopping sync client event loop" in note
+                for note in exc_info.value.__notes__
+            )
+        assert any(
+            "TimeoutError: Timed out stopping sync client event loop"
+            in record.getMessage()
+            for record in caplog.records
+        )
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert background.cancelled()
+
+
+def test_close_preserves_setup_error_when_stop_loop_raises_runtime_error(
+    connected_client, caplog
+):
+    sync = connected_client._sync_client
+    with (
+        caplog.at_level(logging.WARNING, logger="openenv.core.sync_client"),
+        patch.object(sync, "_claim_sync_mode", side_effect=ValueError("setup failed")),
+        patch.object(
+            sync,
+            "_stop_loop",
+            side_effect=RuntimeError("Event loop is closed"),
+        ),
+    ):
+        with pytest.raises(ValueError, match="setup failed") as exc_info:
+            connected_client.close()
+    if sys.version_info >= (3, 11):
+        assert any(
+            "RuntimeError: Event loop is closed" in note
+            for note in exc_info.value.__notes__
+        )
+    assert any(
+        "RuntimeError: Event loop is closed" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_close_logs_cleanup_error_without_add_note_on_python_310(
+    connected_client, caplog, monkeypatch
+):
+    sync = connected_client._sync_client
+    monkeypatch.setattr(
+        "openenv.core.sync_client.sys",
+        SimpleNamespace(version_info=(3, 10, 0)),
+        raising=False,
+    )
+    with (
+        caplog.at_level(logging.WARNING, logger="openenv.core.sync_client"),
+        patch.object(sync, "_claim_sync_mode", side_effect=ValueError("setup failed")),
+        patch.object(
+            sync,
+            "_stop_loop",
+            side_effect=RuntimeError("Event loop is closed"),
+        ),
+    ):
+        with pytest.raises(ValueError, match="setup failed") as exc_info:
+            connected_client.close()
+    assert "__notes__" not in vars(exc_info.value)
+    assert any(
+        "RuntimeError: Event loop is closed" in record.getMessage()
+        for record in caplog.records
+    )
