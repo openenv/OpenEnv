@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    tags:
+      - 'v*'
     paths:
       - 'envs/**/Dockerfile'
       - 'envs/**/*.py'
@@ -13,14 +15,23 @@ on:
 env:
   REGISTRY: ghcr.io
   IMAGE_PREFIX: ${{ github.repository_owner }}/openenv
+  # Mirror of every image on the Hugging Face Container Registry (cr.hf.co).
+  # Off until the `openenv` Hub org has the container repos and their trusted
+  # publishers set up and the repo variable HF_CONTAINERS_ENABLED is "true".
+  HF_REGISTRY: cr.hf.co
+  HF_NAMESPACE: openenv
+  PUSH_TO_HF: ${{ github.repository_owner == 'openenv' && vars.HF_CONTAINERS_ENABLED == 'true' }}
 
 jobs:
   # Job 1: Build base image first
   build-base:
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     permissions:
       contents: read
       packages: write
+      id-token: write  # OIDC token for the cr.hf.co trusted publisher
 
     steps:
       - name: Checkout code
@@ -43,9 +54,13 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-base
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
             type=sha
+          # semver would also add `latest` on tag runs, keep it for main only
+          flavor: latest=false
 
       - name: Build and push base image
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -56,6 +71,30 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=base
           cache-to: type=gha,mode=max,scope=base
+
+      - name: Install the hf CLI
+        if: env.PUSH_TO_HF == 'true'
+        run: pipx install "huggingface_hub>=1.19.0,<2"
+
+      - name: Log in to cr.hf.co
+        if: env.PUSH_TO_HF == 'true'
+        env:
+          HF_OIDC_RESOURCE: containers/${{ env.HF_NAMESPACE }}/openenv-base
+        run: hf auth token | docker login ${{ env.HF_REGISTRY }} -u oauth2 --password-stdin
+
+      - name: Mirror image to cr.hf.co
+        if: env.PUSH_TO_HF == 'true'
+        env:
+          SOURCE: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-base@${{ steps.build.outputs.digest }}
+          TARGET: ${{ env.HF_REGISTRY }}/${{ env.HF_NAMESPACE }}/openenv-base
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          args=()
+          for tag in $TAGS; do
+            args+=(--tag "$TARGET:${tag##*:}")
+          done
+          docker buildx imagetools create "${args[@]}" "$SOURCE"
+
   # Job 2: Build environment images (depends on base)
   build-envs:
     runs-on: ubuntu-latest
@@ -63,6 +102,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write  # OIDC token for the cr.hf.co trusted publisher
 
     strategy:
       fail-fast: false
@@ -137,9 +177,13 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-${{ matrix.image.name }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
             type=sha
+          # semver would also add `latest` on tag runs, keep it for main only
+          flavor: latest=false
 
       - name: Build and push environment image
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.image.context || '.' }}
@@ -151,4 +195,27 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.image.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}
           build-args: |
-            BASE_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-base:latest
+            BASE_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-base@${{ needs.build-base.outputs.digest }}
+
+      - name: Install the hf CLI
+        if: env.PUSH_TO_HF == 'true'
+        run: pipx install "huggingface_hub>=1.19.0,<2"
+
+      - name: Log in to cr.hf.co
+        if: env.PUSH_TO_HF == 'true'
+        env:
+          HF_OIDC_RESOURCE: containers/${{ env.HF_NAMESPACE }}/openenv-${{ matrix.image.name }}
+        run: hf auth token | docker login ${{ env.HF_REGISTRY }} -u oauth2 --password-stdin
+
+      - name: Mirror image to cr.hf.co
+        if: env.PUSH_TO_HF == 'true'
+        env:
+          SOURCE: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-${{ matrix.image.name }}@${{ steps.build.outputs.digest }}
+          TARGET: ${{ env.HF_REGISTRY }}/${{ env.HF_NAMESPACE }}/openenv-${{ matrix.image.name }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          args=()
+          for tag in $TAGS; do
+            args+=(--tag "$TARGET:${tag##*:}")
+          done
+          docker buildx imagetools create "${args[@]}" "$SOURCE"
