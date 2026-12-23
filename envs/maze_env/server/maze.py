@@ -137,7 +137,7 @@ class Maze:
 
         self.__previous_cell = self.__current_cell = start_cell
         self.__total_reward = 0.0  # accumulated reward
-        self.__visited = set()  # a set() only stores unique values
+        self.__visited = {start_cell}
 
         if self.__render in (Render.TRAINING, Render.MOVES):
             # render the maze
