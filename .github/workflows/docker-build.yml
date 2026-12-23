@@ -207,9 +207,16 @@ jobs:
         env:
           VERSION: ${{ github.ref_name }}
         run: |
+          # publish-pypi only releases vX.Y.Z tags
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "$VERSION is not a PyPI release tag, not waiting"
+            exit 0
+          fi
           version="${VERSION#v}"
+          # pip reads the same simple index as the image builds
           for _ in $(seq 1 60); do
-            if curl -fsS "https://pypi.org/pypi/openenv/$version/json" > /dev/null; then
+            if python3 -m pip download --quiet --no-deps --no-cache-dir \
+                "openenv==$version" -d "$RUNNER_TEMP/pypi-check"; then
               exit 0
             fi
             sleep 30
