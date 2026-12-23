@@ -19,11 +19,25 @@ import random
 
 import chardet
 import requests
-from models import WebContent, WebSearchAction, WebSearchObservation
+
+# Support both in-repo and standalone imports
+try:
+    from ..models import WebContent, WebSearchAction, WebSearchObservation
+except ImportError:
+    from models import WebContent, WebSearchAction, WebSearchObservation
+
+
+SERPER_SEARCH_URL = "https://google.serper.dev/search"
+KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
+SUPPORTED_PROVIDERS = ("serper", "keenable")
 
 
 class WebSearchTool:
-    """A tool for searching the web using Google Search API (via Serper.dev)."""
+    """A tool for searching the web.
+
+    Uses Google Search via Serper.dev by default. Set ``provider="keenable"``
+    to search with Keenable (https://docs.keenable.ai) instead.
+    """
 
     def __init__(
         self,
@@ -32,7 +46,14 @@ class WebSearchTool:
         timeout: int = 60,
         snippet_only: bool = False,
         proxy: str | None = None,
+        provider: str = "serper",
     ):
+        if provider not in SUPPORTED_PROVIDERS:
+            raise ValueError(
+                f"Unknown web search provider {provider!r}; "
+                f"expected one of {', '.join(SUPPORTED_PROVIDERS)}"
+            )
+        self.provider = provider
         self.api_key = api_key
         self.top_k = top_k
         self.timeout = timeout
@@ -45,8 +66,11 @@ class WebSearchTool:
         """
         query = web_search_action.query.strip()
         api_key = web_search_action.temp_api_key or self.api_key
+        search = (
+            self.keenable_search if self.provider == "keenable" else self.google_search
+        )
         try:
-            web_contents = self.google_search(
+            web_contents = search(
                 api_key=api_key,
                 query=query,
                 top_k=self.top_k,
@@ -103,7 +127,7 @@ class WebSearchTool:
         proxies = {"http": self.proxy, "https": self.proxy} if self.proxy else None
 
         resp = requests.post(
-            "https://google.serper.dev/search",
+            SERPER_SEARCH_URL,
             json={
                 "q": query,
                 "num": top_k,
@@ -121,6 +145,62 @@ class WebSearchTool:
         response = resp.json()
         items = response.get("organic", [])
 
+        return self._build_web_contents(items, snippet_only)
+
+    def keenable_search(
+        self,
+        api_key: str,
+        query: str,
+        top_k: int = 5,
+        timeout: int = 60,
+        snippet_only: bool = False,
+    ) -> list[WebContent]:
+        """
+        Perform a web search using the Keenable search API.
+
+        Takes the same arguments as `google_search` and returns results in the
+        same shape, so both providers go through the same snippet/full-page logic.
+
+        Args:
+            api_key: Keenable API key.
+            query: Search query string.
+            top_k: Number of results to return.
+            timeout: Request timeout in seconds.
+            snippet_only: If `True`, return only snippets; if `False`, fetch full webpage content.
+
+        Returns:
+            list[WebContent]: List of search results with titles and content.
+        """
+        proxies = {"http": self.proxy, "https": self.proxy} if self.proxy else None
+
+        resp = requests.post(
+            KEENABLE_SEARCH_URL,
+            json={"query": query, "max_results": top_k},
+            headers={
+                "Content-Type": "application/json",
+                "X-API-Key": api_key,
+            },
+            timeout=timeout,
+            proxies=proxies,
+        )
+        resp.raise_for_status()
+        response = resp.json()
+        # Map Keenable results onto the Serper "organic" item keys used below.
+        items = [
+            {
+                "title": item.get("title", ""),
+                "link": item.get("url", ""),
+                "snippet": item.get("snippet", ""),
+            }
+            for item in response.get("results", [])
+        ]
+
+        return self._build_web_contents(items, snippet_only)
+
+    def _build_web_contents(
+        self, items: list[dict], snippet_only: bool
+    ) -> list[WebContent]:
+        """Turn search result items (title/link/snippet) into `WebContent`s."""
         web_contents = []
         if snippet_only:
             # Quick mode: just use snippets
