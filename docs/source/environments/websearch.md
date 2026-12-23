@@ -30,6 +30,17 @@ This environment requires a Serper.dev API key to function.
 
    > **Important:** Never commit your API key to code. Always use environment variables or secrets management.
 
+### Optional: search with Keenable instead of Serper
+
+Serper stays the default. To use [Keenable](https://docs.keenable.ai) instead, set the provider and a Keenable API key (from [keenable.ai](https://keenable.ai)):
+
+```bash
+export WEBSEARCH_PROVIDER=keenable
+export KEENABLE_API_KEY="your-keenable-api-key"
+```
+
+For Docker, pass both with `-e`; for Hugging Face Spaces, add `KEENABLE_API_KEY` as a secret and `WEBSEARCH_PROVIDER` as a variable. Results come back in the same `WebContent` shape, and `snippet_only`/full-page expansion work the same way. Without `WEBSEARCH_PROVIDER` (or with `WEBSEARCH_PROVIDER=serper`), nothing changes.
+
 ## Quick Start
 
 The simplest way to use the Web Search environment is through the `WebSearchEnv` client:
@@ -81,14 +92,14 @@ From `envs/websearch_env/`:
 openenv push --repo-id my-org/websearch-env --secret SERPER_API_KEY=your-api-key-here
 ```
 
-The environment doesn't work without `SERPER_API_KEY`. `--secret` stores it as a Space secret and never logs it. See the [`openenv push` reference](https://huggingface.co/docs/openenv/reference/cli#openenv-push) for all options. The Space serves the web UI at `/web`, the API docs at `/docs` and a health check at `/health`.
+The environment doesn't work without `SERPER_API_KEY`. `--secret` stores it as a Space secret and never logs it. See the [`openenv push` reference](https://openenv.github.io/OpenEnv/main/reference/cli#openenv.cli.commands.push) for all options. The Space serves the web UI at `/web`, the API docs at `/docs` and a health check at `/health`.
 
 ## Environment Details
 
 ### Action
 **WebSearchAction**: Contains a single field
 - `query` (str) - The query to search for
-- `temp_api_key` (str) - Temporary Serper.dev API key if not set in environment variables.
+- `temp_api_key` (str) - Temporary API key for the configured provider (Serper.dev by default) if not set in environment variables.
 
 ### Observation
 **WebSearchObservation**: Contains the echo response and metadata

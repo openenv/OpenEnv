@@ -22,6 +22,8 @@ my_env/
 ├── openenv.yaml               # Manifest
 ├── pyproject.toml             # Package metadata and dependencies
 ├── uv.lock
+├── validation/
+│   └── runtime.json           # Replay plan for runtime validation
 └── server/
     ├── __init__.py
     ├── app.py                 # FastAPI app built with create_app
@@ -33,7 +35,7 @@ my_env/
 Class names come from the environment name, with a trailing `_env` dropped: `my_env` gives `MyAction`, `MyObservation`, `MyEnvironment` and `MyEnv`. The steps below go through each file. Edit them to replace the echo logic with yours. If you're working inside the OpenEnv repo, move the folder under `envs/`.
 
 > [!TIP]
-> If you already have an ORS/OpenReward or Prime Intellect Verifiers environment, or an AgentEnv bundle, run `openenv import SOURCE --name my_env --output-dir DIR` instead. It detects the source type and vendors non-secret data files and portable dependencies into the generated package. ORS/OpenReward and Verifiers use generated wrappers; AgentEnv delegates serving to `agent_env.openenv.build_app` and vendors only the selected bundle. AgentEnv requires local Docker, and the generated Dockerfile alone cannot provide a working deployment. Its generated client is an `MCPToolClient`. See the generated README and [CLI reference](../reference/cli#openenv-import) for prerequisites.
+> If you already have an ORS/OpenReward or Prime Intellect Verifiers environment, or an AgentEnv bundle, run `openenv import SOURCE --name my_env --output-dir DIR` instead. It detects the source type and vendors non-secret data files and portable dependencies into the generated package. ORS/OpenReward and Verifiers use generated wrappers; AgentEnv delegates serving to `agent_env.openenv.build_app` and vendors only the selected bundle. AgentEnv requires local Docker, and the generated Dockerfile alone cannot provide a working deployment. Its generated client is an `MCPToolClient`. See the generated README and [CLI reference](../reference/cli#openenv.cli.commands.import_env) for prerequisites.
 
 ## 2. Define the models
 
@@ -218,6 +220,11 @@ runtime: fastapi
 app: server.app:app
 port: 8000
 validation:
+  execution:
+    kind: openenv_ws
+    probe_path: validation/runtime.json
+    dockerfile: server/Dockerfile
+    context: .
   reward:
     range: [0.0, 1.0]
     oracle_tolerance: 0.0
@@ -239,6 +246,27 @@ Check it before deploying:
 ```bash
 openenv validate --level static --skip-build
 ```
+
+`validation.execution` tells the validator how to run the environment: it builds the image from `server/Dockerfile`, starts it and replays `validation/runtime.json`, one reset and a short list of actions:
+
+```json
+{
+  "plan_schema_version": "1",
+  "reset": {"episode_id": "my_env-smoke", "seed": 0},
+  "actions": [
+    {"message": "Hello"},
+    {"message": "Hello, World!"}
+  ]
+}
+```
+
+With Docker running, the runtime checks (startup, observation schema, reward range, state, seeding, isolation, network and resource bounds) run against the real server:
+
+```bash
+openenv validate --level runtime
+```
+
+When you change `MyAction`, update the actions in `validation/runtime.json` so they stay valid actions for your environment.
 
 ### Keep secrets away from model code
 

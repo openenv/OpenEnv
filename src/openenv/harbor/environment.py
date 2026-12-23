@@ -7,11 +7,15 @@ that the harness drives. There is no meaningful `step()` to expose while opencod
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+from weakref import WeakSet
 
 from openenv.core.env_server.mcp_environment import MCPEnvironment
 from openenv.core.env_server.types import Observation
@@ -21,6 +25,17 @@ from .models import HarborState
 # A rollout is minutes, not seconds. OpenEnv's MCP tools default to 30s and there is no config knob,
 # so the only way to raise it is to shadow `step`/`step_async` and inject a default.
 _ROLLOUT_TIMEOUT_S = 1800.0
+
+
+def _rollout_timeout_s() -> float:
+    """How long one `run_rollout` call may take, sandbox setup and verifier included.
+
+    The 1800s default is shorter than some agent timeouts (an hour on Terminal-Bench 2.1, three on
+    DeepSWE): past it the call fails with no result, though the agent timeout already bounds the
+    rollout. `OPENENV_HARBOR_ROLLOUT_TIMEOUT_S` raises it; the client reads the same variable.
+    """
+    raw = os.environ.get("OPENENV_HARBOR_ROLLOUT_TIMEOUT_S", "").strip()
+    return float(raw) if raw else _ROLLOUT_TIMEOUT_S
 
 
 def _trials_dir() -> Path:
@@ -38,6 +53,33 @@ def _trials_dir() -> Path:
     return Path(
         os.environ.get("OPENENV_HARBOR_TRIALS_DIR") or "/tmp/openenv-harbor-trials"
     )
+
+
+_SIZED_LOOPS: WeakSet[asyncio.AbstractEventLoop] = WeakSet()
+
+
+def _size_default_executor() -> None:
+    """Leave enough workers for sandbox I/O while long-running agent calls hold threads."""
+    loop = asyncio.get_running_loop()
+    if loop in _SIZED_LOOPS:
+        return
+
+    # Match ThreadPoolExecutor's default, which respects process CPU affinity from Python 3.13.
+    cpus = os.process_cpu_count() if sys.version_info >= (3, 13) else os.cpu_count()
+    default_workers = min(32, (cpus or 1) + 4)
+    override = os.environ.get("OPENENV_SANDBOX_THREADS")
+    workers = (
+        int(override)
+        if override
+        else 4 * int(os.environ.get("MAX_CONCURRENT_ENVS", "4"))
+    )
+    if workers > default_workers:
+        loop.set_default_executor(
+            ThreadPoolExecutor(
+                max_workers=workers, thread_name_prefix="openenv-sandbox"
+            )
+        )
+    _SIZED_LOOPS.add(loop)
 
 
 class HarborEnvironment(MCPEnvironment):
@@ -99,6 +141,7 @@ class HarborEnvironment(MCPEnvironment):
             provider: str = "openai",
             purpose: str = "auto",
             eval_sampling: dict[str, Any] | None = None,
+            top_logprobs: int = 0,
         ) -> str:
             """Run one Harbor rollout and return a JSON `HarborRolloutResult`.
 
@@ -109,6 +152,8 @@ class HarborEnvironment(MCPEnvironment):
             captured model calls, including auxiliary calls, and sets a native step limit where
             supported. Zero leaves calls uncapped. `sampling={"temperature": ...}` pins an explicit
             full-vocabulary training policy; use the same temperature as the trainer.
+            `top_logprobs` records that many of the sampler's most likely tokens, with their
+            logprobs, at each sampled position.
 
             Naming `llm_url` probes that engine (once per engine, then cached) and decides this
             rollout's tier from what it can actually return: token ids and processed logprobs mean
@@ -134,6 +179,7 @@ class HarborEnvironment(MCPEnvironment):
                 provider,
                 purpose,
                 eval_sampling,
+                top_logprobs,
             )
 
         @mcp.tool
@@ -206,13 +252,15 @@ class HarborEnvironment(MCPEnvironment):
     def step(
         self, action: Any, timeout_s: float | None = None, **kwargs: Any
     ) -> Observation:
-        return super().step(action, timeout_s=timeout_s or _ROLLOUT_TIMEOUT_S, **kwargs)
+        return super().step(
+            action, timeout_s=timeout_s or _rollout_timeout_s(), **kwargs
+        )
 
     async def step_async(
         self, action: Any, timeout_s: float | None = None, **kwargs: Any
     ) -> Observation:
         return await super().step_async(
-            action, timeout_s=timeout_s or _ROLLOUT_TIMEOUT_S, **kwargs
+            action, timeout_s=timeout_s or _rollout_timeout_s(), **kwargs
         )
 
     @property
@@ -245,6 +293,7 @@ class HarborEnvironment(MCPEnvironment):
         provider: str = "openai",
         purpose: str = "auto",
         eval_sampling: dict[str, Any] | None = None,
+        top_logprobs: int = 0,
     ) -> str:
         from .models import HarborRolloutResult
         from .rollout import run_rollout as _run
@@ -358,8 +407,10 @@ class HarborEnvironment(MCPEnvironment):
                 agent_timeout_sec=agent_timeout_sec or None,
                 agent_step_limit=agent_step_limit or None,
                 sampling=sampling,
+                top_logprobs=top_logprobs,
             )
 
+        _size_default_executor()
         result = await _resolve_and_run()
 
         self._state.rollouts_completed += 1
