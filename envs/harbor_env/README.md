@@ -66,6 +66,12 @@ the token fields are empty and `rollout_type == "eval"`; nothing pretends otherw
 pip install "openenv[harbor]"      # Harbor and every sandbox backend, needs Python 3.12 or newer
 ```
 
+For training, install the server and the trainer in separate environments. Harbor 0.26 and newer
+need FastAPI 0.162 or newer, which current vLLM releases don't allow, so `openenv[harbor]` next to
+vLLM either fails to resolve or falls back to an old Harbor. Run `openenv harbor serve` from its own
+environment with `openenv[harbor]`, and install plain `openenv` where the trainer or client runs.
+The client and `HarborSessionFactory` don't import Harbor.
+
 `$LLM` below is an OpenAI-compatible endpoint: vLLM or SGLang for trainable rollouts, or any hosted
 provider for evaluation rollouts (see [Prerequisites](#prerequisites)).
 
@@ -289,6 +295,8 @@ TRL trains a policy on these rollouts with `HarnessAsyncGRPOTrainer`
 rollouts are harness sessions: you pass a
 `HarborSessionFactory` (a `functools.partial` with the server URL), and the trainer calls it with its
 sampling policy, opens one session per rollout and trains on each session's validated `TrainingTrace`.
+The trainer's environment needs only plain `openenv`, and the server keeps `openenv[harbor]` in its own
+(see [Quick Start](#quick-start)).
 
 - [`examples/async_grpo_harbor`](https://github.com/huggingface/trl/tree/main/examples/async_grpo_harbor):
   a complete training script, with local setup and a Hugging Face Jobs launcher.
