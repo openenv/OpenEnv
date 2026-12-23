@@ -29,14 +29,18 @@ except ImportError:
 
 SERPER_SEARCH_URL = "https://google.serper.dev/search"
 KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
-SUPPORTED_PROVIDERS = ("serper", "keenable")
+SEARCHAPI_SEARCH_URL = "https://www.searchapi.io/api/v1/search"
+SEARCHAPI_NO_RESULTS = "Google didn't return any results."
+SUPPORTED_PROVIDERS = ("serper", "keenable", "searchapi")
 
 
 class WebSearchTool:
     """A tool for searching the web.
 
     Uses Google Search via Serper.dev by default. Set ``provider="keenable"``
-    to search with Keenable (https://docs.keenable.ai) instead.
+    to search with Keenable (https://docs.keenable.ai), or
+    ``provider="searchapi"`` to search Google through SearchApi
+    (https://www.searchapi.io/docs/google).
     """
 
     def __init__(
@@ -66,9 +70,11 @@ class WebSearchTool:
         """
         query = web_search_action.query.strip()
         api_key = web_search_action.temp_api_key or self.api_key
-        search = (
-            self.keenable_search if self.provider == "keenable" else self.google_search
-        )
+        search = {
+            "serper": self.google_search,
+            "keenable": self.keenable_search,
+            "searchapi": self.searchapi_search,
+        }[self.provider]
         try:
             web_contents = search(
                 api_key=api_key,
@@ -197,6 +203,87 @@ class WebSearchTool:
 
         return self._build_web_contents(items, snippet_only)
 
+    def searchapi_search(
+        self,
+        api_key: str | None,
+        query: str,
+        top_k: int = 5,
+        timeout: int = 60,
+        snippet_only: bool = False,
+    ) -> list[WebContent]:
+        """
+        Perform a Google search using SearchApi.
+
+        Takes the same arguments as `google_search` and returns results in the
+        same shape. Many links are `google.com/goto` redirects, so the title also
+        names the site the result comes from.
+
+        Args:
+            api_key (`str` or `None`):
+                SearchApi API key.
+            query (`str`):
+                Search query string.
+            top_k (`int`, *optional*, defaults to `5`):
+                Maximum number of results to return.
+            timeout (`int`, *optional*, defaults to `60`):
+                Request timeout in seconds.
+            snippet_only (`bool`, *optional*, defaults to `False`):
+                Return only snippets instead of fetching the full webpages.
+
+        Returns:
+            `list[WebContent]`: Search results with titles and content.
+        """
+        api_key = (api_key or "").strip()
+        if not api_key:
+            raise ValueError("No SearchApi API key: set SEARCHAPI_API_KEY")
+        # requests quotes the whole header in its error for a key with a line break.
+        if not (api_key.isascii() and api_key.isprintable()):
+            raise ValueError(
+                "The SearchApi API key has characters that are not valid in a header"
+            )
+
+        proxies = {"http": self.proxy, "https": self.proxy} if self.proxy else None
+
+        resp = requests.get(
+            SEARCHAPI_SEARCH_URL,
+            params={"engine": "google", "q": query, "gl": "us", "hl": "en"},
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=timeout,
+            proxies=proxies,
+        )
+        resp.raise_for_status()
+        response = resp.json()
+
+        # An empty search is also a 200, with this error or without results.
+        error = response.get("error")
+        if error == SEARCHAPI_NO_RESULTS:
+            return []
+        if error:
+            raise RuntimeError("SearchApi returned an error instead of results")
+        rows = response.get("organic_results")
+        if not rows:
+            if response.get("search_metadata"):
+                return []
+            raise RuntimeError("SearchApi returned an unexpected response")
+
+        items = []
+        for row in rows:
+            link, title = row.get("link"), row.get("title")
+            if not link or not title:
+                continue
+            domain = row.get("domain")
+            items.append(
+                {
+                    "title": f"{title} ({domain})" if domain else title,
+                    "link": link,
+                    "snippet": row.get("snippet") or "",
+                }
+            )
+        if not items:
+            raise RuntimeError("SearchApi returned no usable results")
+
+        return self._build_web_contents(items[:top_k], snippet_only)
+
     def _build_web_contents(
         self, items: list[dict], snippet_only: bool
     ) -> list[WebContent]:
@@ -232,6 +319,9 @@ class WebSearchTool:
                     if i < len(raw_contents) and raw_contents[i]
                     else snippet
                 )
+                # A Google redirect often returns a Google page, not the result's.
+                if self.provider == "searchapi":
+                    context = context or snippet
 
                 if title or context:
                     title = title or "No title."
