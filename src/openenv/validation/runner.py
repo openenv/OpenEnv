@@ -39,6 +39,7 @@ from .graders.runtime.repeatability import (
 from .graders.static import (
     ResourceDeclarationGrader,
     StaticManifestGrader,
+    StaticTaskDistributionPinningGrader,
     TimeoutCeilingGrader,
 )
 from .manifest import ManifestError, NormalizedManifest, NormalizedManifestV2
@@ -136,6 +137,7 @@ def default_grader_registry(policy: SeverityPolicy) -> GraderRegistry:
     registry.register(StaticManifestGrader(policy.bounds))
     registry.register(ResourceDeclarationGrader())
     registry.register(TimeoutCeilingGrader(policy.bounds))
+    registry.register(StaticTaskDistributionPinningGrader())
     registry.register(RewardWellFormedGrader())
     registry.register(ObservationSchemaGrader())
     registry.register(StateContractGrader())
@@ -732,6 +734,8 @@ def run_validation(
                     sandbox=sandbox,
                     flavor=flavor,
                     namespace=namespace,
+                    graders=graders,
+                    selected=selected,
                 )
             (
                 runtime_results,
