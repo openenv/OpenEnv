@@ -40,6 +40,12 @@ ASSETS = [
     "logo-white.svg",
 ]
 
+# doc-builder's header for agents on the .md pages ends with this sentence. That
+# server searches the huggingface.co copy of the docs, which is no longer updated.
+HF_MCP_SENTENCE = (
+    " To search these docs, use the Hugging Face MCP server: https://huggingface.co/mcp"
+)
+
 
 @dataclasses.dataclass
 class Site:
@@ -282,8 +288,10 @@ def main() -> None:
     for path in out.rglob("*"):
         if path.suffix in {".md", ".txt"}:
             text = path.read_text(encoding="utf-8")
-            text = text.replace(hub_docs_url, site_url).replace(
-                doc_builder_base, site_url
+            text = (
+                text.replace(hub_docs_url, site_url)
+                .replace(doc_builder_base, site_url)
+                .replace(HF_MCP_SENTENCE, "")
             )
             path.write_text(text, encoding="utf-8")
         if path.suffix not in {".html", ".js"}:

@@ -51,16 +51,18 @@ class WebSearchEnvironment(Environment):
         self._state = State(episode_id=str(uuid4()), step_count=0)
         self._reset_count = 0
 
-        # Get API key from environment
-        api_key = os.environ.get("SERPER_API_KEY")
+        # Serper is the default provider; WEBSEARCH_PROVIDER=keenable opts into Keenable.
+        provider = (os.environ.get("WEBSEARCH_PROVIDER") or "serper").strip().lower()
+        key_name = "KEENABLE_API_KEY" if provider == "keenable" else "SERPER_API_KEY"
+        api_key = os.environ.get(key_name)
 
         # Log API key status for debugging (without exposing the full key)
         if api_key:
-            logger.info(f"SERPER_API_KEY found (ends with: {api_key[-3:]}...)")
+            logger.info(f"{key_name} found (ends with: {api_key[-3:]}...)")
         else:
-            logger.warning("SERPER_API_KEY not found in environment variables!")
+            logger.warning(f"{key_name} not found in environment variables!")
             logger.warning(
-                "Please set SERPER_API_KEY in Hugging Face Spaces secrets or as an environment variable"
+                f"Please set {key_name} in Hugging Face Spaces secrets or as an environment variable"
             )
 
         self._web_search_tool = WebSearchTool(
@@ -69,6 +71,7 @@ class WebSearchEnvironment(Environment):
             timeout=60,
             snippet_only=False,
             proxy=None,
+            provider=provider,
         )
 
     def reset(self) -> WebSearchObservation:
