@@ -189,6 +189,14 @@ class TestWeightedSum:
         with pytest.raises(ValueError, match="must sum to 1.0"):
             WeightedSum([FixedRubric(0.5), FixedRubric(0.5)], [0.5, 0.3])
 
+    @pytest.mark.parametrize(
+        "weights",
+        [[float("nan")], [float("inf"), float("-inf")]],
+    )
+    def test_non_finite_weights(self, weights):
+        with pytest.raises(ValueError, match="Weights must sum to 1.0"):
+            WeightedSum([FixedRubric(0.5) for _ in weights], weights)
+
     def test_lengths_must_match(self):
         """Raises error if lengths don't match."""
         with pytest.raises(ValueError, match="must match"):
