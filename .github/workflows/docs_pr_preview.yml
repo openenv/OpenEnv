@@ -1,7 +1,9 @@
 name: Docs PR preview
 
 # Publishes the docs built by docs.yml for a pull request to
-# <site>/pr-preview/pr-N/ and removes them when the pull request closes.
+# <site>/pr-preview/pr-N/, and once a day removes the previews of closed pull
+# requests. GitHub restricts pull_request_target on public repositories, so the
+# removal does not run on the closed event.
 #
 # docs.yml builds pull requests without write access (forks included). This
 # workflow runs from main with write access and never runs pull request code: it
@@ -14,16 +16,17 @@ on:
   workflow_run:
     workflows: [Docs]
     types: [completed]
-  pull_request_target:
-    types: [closed]
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
 
 permissions: {}
 
-# Publishing and removing the preview of the same pull request run one at a time,
-# so a preview published while its pull request closes is still removed.
+# Publishes of the same branch run one at a time. A preview published while its
+# pull request closes is removed by the next daily run.
 concurrency:
   group: >-
-    ${{ github.workflow }}-${{ github.event.workflow_run.head_repository.full_name || github.event.pull_request.head.repo.full_name }}:${{ github.event.workflow_run.head_branch || github.event.pull_request.head.ref }}
+    ${{ github.workflow }}-${{ github.event.workflow_run.head_repository.full_name || 'cleanup' }}:${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
 jobs:
@@ -96,7 +99,7 @@ jobs:
           marker="<!-- docs-preview -->"
           if [ "$TRUSTED" = true ]; then
             body="$marker
-          The docs for this pull request are available at $ROOT_URL/pr-preview/pr-$NUMBER/ (commit ${HEAD_SHA:0:7}). The preview may take a minute to update and is removed when the pull request closes."
+          The docs for this pull request are available at $ROOT_URL/pr-preview/pr-$NUMBER/ (commit ${HEAD_SHA:0:7}). The preview may take a minute to update and is removed within a day of the pull request closing."
           else
             body="$marker
           The docs for this pull request built successfully. A maintainer can publish a preview of this commit by adding the \`docs-preview\` label and re-running the Docs check."
@@ -110,15 +113,23 @@ jobs:
           fi
 
   remove:
-    if: github.event_name == 'pull_request_target'
+    if: github.event_name != 'workflow_run'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
     steps:
-      # Checks out main, not the pull request.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Remove the preview
-        env:
-          NUMBER: ${{ github.event.pull_request.number }}
-        run: docs/pages/publish.sh "pr-preview/pr-$NUMBER"
+      - name: Remove the previews of closed pull requests
+        run: |
+          git fetch --quiet --depth 1 origin gh-pages
+          for dir in $(git ls-tree --name-only FETCH_HEAD pr-preview/); do
+            number=${dir#pr-preview/pr-}
+            if [ "$(gh api "repos/$REPO/pulls/$number" --jq .state)" = closed ]; then
+              docs/pages/publish.sh "pr-preview/pr-$number"
+            fi
+          done
