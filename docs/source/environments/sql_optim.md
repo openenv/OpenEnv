@@ -70,11 +70,11 @@ Composite score in `[0, 1]`, computed inside the environment:
 | Component | Weight | Source |
 |-----------|--------|--------|
 | Execution speedup | 35% | real DuckDB timing ratio |
-| Result correctness | 20% | do both queries return identical rows? |
-| Issue detection | 25% | flagged issues vs. ground truth |
-| Approval correctness | 8% | correctly judged the query bad/good |
-| Summary quality | 7% | thoroughness of the written analysis |
-| Severity labels | 5% | severities present |
+| Result correctness | 20% | do both queries return identical rows? a mismatch scores 0 |
+| Issue detection | 25% | each suggestion can match one ground-truth issue; keyword lists earn nothing and unmatched suggestions lower the score |
+| Approval correctness | 8% | correct decision scaled by issue detection, with full credit for a matching rewrite or correctly approving an issue-free query |
+| Summary quality | 7% | summary length scaled by the same evidence as approval |
+| Severity labels | 5% | fraction of matched suggestions with a valid severity, scaled by issue detection |
 
 ## Tasks
 

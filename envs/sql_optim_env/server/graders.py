@@ -27,6 +27,7 @@ try:
     from ..models import SQLOptimAction as Action
     from .executor import get_executor
     from .scoring_models import Reward
+    from .tasks import TASKS
 except ImportError as e:
     if "relative import" not in str(e) and "no known parent package" not in str(e):
         raise
@@ -34,6 +35,7 @@ except ImportError as e:
     from models import SQLOptimAction as Action
     from server.executor import get_executor
     from server.scoring_models import Reward
+    from server.tasks import TASKS
 
 
 @dataclass(frozen=True)
@@ -104,20 +106,71 @@ def _kw_match(text: str, keywords: List[str]) -> bool:
     return any(_kw_pattern(kw).search(t) for kw in keywords)
 
 
-def _suggestions_text(action: Action) -> str:
-    # Only the agent's analysis (summary + structured suggestions) counts toward
-    # issue detection — deliberately NOT `optimized_query`. Otherwise echoing the
-    # slow SQL (which contains the anti-pattern tokens) would farm keyword credit
-    # without any real analysis.
-    parts = [action.summary, action.estimated_improvement]
-    for s in action.suggestions:
-        parts += [
-            str(s.get("issue_type", "")),
-            str(s.get("description", "")),
-            str(s.get("fix", "")),
-            str(s.get("severity", "")),
-        ]
-    return " ".join(parts)
+_MAX_KEYWORDS_PER_SUGGESTION = 12
+_KEYWORDS = {
+    keyword.lower()
+    for task in TASKS.values()
+    for issue in task["ground_truth_issues"]
+    for keyword in issue["keywords"]
+}
+
+
+def _is_keyword_list(text: str) -> bool:
+    """Measure the share of letters and digits covered by keywords."""
+    hits = set()
+    covered = set()
+    for keyword in _KEYWORDS:
+        for match in _kw_pattern(keyword).finditer(text):
+            hits.add(keyword)
+            # Padding can dilute the coverage of a long list.
+            if len(hits) > _MAX_KEYWORDS_PER_SUGGESTION:
+                return True
+            # Overlapping matches such as "join" and "left join" share letters.
+            covered.update(
+                i for i in range(match.start(), match.end()) if text[i].isalnum()
+            )
+    letters = sum(map(str.isalnum, text))
+    # A concise explanation of a correlated LIMIT 1 can reach 76% coverage.
+    return not letters or len(covered) / letters > 0.77
+
+
+def _match_issues(
+    suggestions: List[Dict[str, Any]], issues: List[Dict[str, Any]]
+) -> Dict[int, int]:
+    """Assign each detected issue to a distinct suggestion."""
+    candidates = {}
+    seen = set()
+    for i, suggestion in enumerate(suggestions):
+        detail = f"{suggestion.get('description', '')} {suggestion.get('fix', '')}"
+        detail = " ".join(detail.lower().split())
+        if not detail or detail in seen or detail in _KEYWORDS:
+            continue
+        seen.add(detail)
+        issue_type = " ".join(str(suggestion.get("issue_type", "")).lower().split())
+        text = f"{issue_type} {detail}"
+        if not _is_keyword_list(text):
+            candidates[i] = [
+                j
+                for j, issue in enumerate(issues)
+                if _kw_match(text, issue["keywords"])
+            ]
+
+    matched: Dict[int, int] = {}
+
+    def assign(i: int, visited: set[int]) -> bool:
+        # Move an earlier suggestion if it can cover a different issue.
+        for j in candidates[i]:
+            if j in visited:
+                continue
+            visited.add(j)
+            if j not in matched or assign(matched[j], visited):
+                matched[j] = i
+                return True
+        return False
+
+    for i in candidates:
+        assign(i, set())
+    return matched
 
 
 # ── Speedup → score mapping ───────────────────────────────────────────────
@@ -154,7 +207,6 @@ def grade(
     original_query: str = task_data["sql_query"]
     optimized_query: str = (action.optimized_query or "").strip()
     ground_truth: List[Dict[str, Any]] = task_data["ground_truth_issues"]
-    full_text = _suggestions_text(action)
 
     # ── 1. Real Execution (0.0–0.35) ─────────────────────────────────
     exec_info: Dict[str, Any] = {}
@@ -176,13 +228,8 @@ def grade(
             speedup_sc = _speedup_score(speedup, has_error=bool(opt_err) or not r_match)
 
             # 1b. Correctness score (0.0-0.20)
-            if opt_err:
-                correctness_sc = 0.0
-            elif r_match:
+            if r_match and not opt_err:
                 correctness_sc = 0.20
-            elif exec_info.get("optimized_rows", 0) > 0:
-                # Query ran but different results -- partial credit
-                correctness_sc = 0.05
 
             # Feedback lines
             exec_feedback = [
@@ -202,35 +249,40 @@ def grade(
             exec_feedback = [f"\n[WARN] Execution engine error: {exc}"]
 
     # ── 2. Issue Detection (0.0–0.25) ────────────────────────────────
-    detected = 0
+    matched = _match_issues(action.suggestions, ground_truth)
     detection_fb: List[str] = ["\n[Issue Detection]"]
-    for gt in ground_truth:
-        found = _kw_match(full_text, gt["keywords"])
-        if found:
-            detected += 1
+    for j, gt in enumerate(ground_truth):
+        if j in matched:
             detection_fb.append(f"   [FOUND] {gt['type']} (line ~{gt['line']})")
         else:
             detection_fb.append(f"   [MISS ] {gt['type']} (line ~{gt['line']})")
-    detection_sc = (detected / len(ground_truth)) * 0.25 if ground_truth else 0.0
+    precision = len(matched) / len(action.suggestions) if action.suggestions else 0.0
+    recall = len(matched) / len(ground_truth) if ground_truth else 0.0
+    detection = precision * recall
+    detection_sc = 0.25 * detection
 
     # ── 3. Approval Correctness (0.0–0.08) ───────────────────────────
     expected_approved = task_data.get("approved_expected", False)
-    approval_sc = 0.08 if action.approved == expected_approved else 0.0
+    work = detection
+    if correctness_sc or (expected_approved and action.approved and not ground_truth):
+        work = 1.0
+    approval_sc = 0.08 * work if action.approved == expected_approved else 0.0
 
     # ── 4. Summary Quality (0.0–0.07) ────────────────────────────────
     summary_sc = 0.0
     slen = len(action.summary)
     if slen > 50:
-        summary_sc = 0.03
+        summary_sc = 0.03 * work
     if slen > 120:
-        summary_sc = 0.07
+        summary_sc = 0.07 * work
 
     # ── 5. Severity Labels (0.0–0.05) ────────────────────────────────
     sev_kw = ["critical", "high", "medium", "low"]
-    has_sev = any(
-        _kw_match(str(s.get("severity", "")), sev_kw) for s in action.suggestions
+    labeled = sum(
+        str(action.suggestions[i].get("severity", "")).strip().lower() in sev_kw
+        for i in matched.values()
     )
-    severity_sc = 0.05 if has_sev else 0.0
+    severity_sc = 0.05 * detection * labeled / len(matched) if matched else 0.0
 
     breakdown = {
         "execution_speedup": round(speedup_sc, 4),
