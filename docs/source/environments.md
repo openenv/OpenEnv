@@ -412,5 +412,13 @@ The OpenEnv community has built a catalog of ready-to-run environments that cove
         <a href="https://github.com/KyleClouthier/secondstrike-openenv" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">💻 Code</a>
       </div>
     </div>
+    <div class="border dark:border-gray-700 p-5 rounded-lg shadow">
+      <div class="font-bold mb-2">PC Place Desktop</div>
+      <p class="text-sm">A real Linux desktop for computer-use agents, worked by mouse, keyboard and screenshots and put back to a clean state at each reset, with five self-grading tasks in real programs. Needs a PC Place account; a local stand-in is included.</p>
+      <div class="flex gap-2 mt-3">
+        <a href="https://github.com/kay-pcplace/pcplace-openenv/blob/main/pcplace_desktop_env/README.md" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">📄 Docs</a>
+        <a href="https://github.com/kay-pcplace/pcplace-openenv" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">💻 Code</a>
+      </div>
+    </div>
   </div>
 </div>
