@@ -89,6 +89,7 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
         self._close_lock = threading.Condition()
         self._opening_sessions = 0
         self._pending_calls: set[asyncio.Task[Any]] = set()
+        self._interrupted_calls: set[threading.Event] = set()
         self._closing = False
         self._async_wrapper_cache: Dict[str, Any] = {}
         self._child_clients: list[SyncEnvClient[ActT, ObsT, StateT]] = []
@@ -131,7 +132,7 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
         if hasattr(self._async, "_claim_execution_mode"):
             self._async._claim_execution_mode("sync")
 
-    async def _track_call(self, coro: Any) -> Any:
+    async def _track_call(self, coro: Any, finished: threading.Event) -> Any:
         task = asyncio.current_task()
         assert task is not None
         self._pending_calls.add(task)
@@ -139,6 +140,7 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
             return await coro
         finally:
             self._pending_calls.remove(task)
+            finished.set()
 
     def _run(self, coro: Any) -> Any:
         """Run coroutine on dedicated loop and block for result."""
@@ -147,18 +149,34 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
             try:
                 if self._closing:
                     raise RuntimeError("Client is closing")
+                if self._interrupted_calls:
+                    if not all(done.is_set() for done in self._interrupted_calls):
+                        raise RuntimeError("An interrupted call is still cleaning up")
+                    self._interrupted_calls.clear()
                 self._claim_sync_mode()
                 loop = self._ensure_loop()
             except BaseException:
                 coro.close()
                 raise
-            future = asyncio.run_coroutine_threadsafe(self._track_call(coro), loop)
+            finished = threading.Event()
+            future = asyncio.run_coroutine_threadsafe(
+                self._track_call(coro, finished), loop
+            )
         try:
             return future.result()
         except concurrent.futures.CancelledError:
             raise RuntimeError(
                 "Client was closed while this call was pending"
             ) from None
+        except KeyboardInterrupt:
+            # A timeout or another Ctrl-C can end the wait before the loop
+            # releases the socket. Keep new calls out until cleanup finishes.
+            with self._close_lock:
+                self._interrupted_calls.add(finished)
+            if future.cancel():
+                with suppress(KeyboardInterrupt):
+                    finished.wait(timeout=_SHUTDOWN_TIMEOUT)
+            raise
 
     @staticmethod
     def _join_loop(thread: threading.Thread) -> None:
