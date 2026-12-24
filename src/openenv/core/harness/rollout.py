@@ -363,7 +363,11 @@ def _resolve_env_reward(
 
 
 class StepEnvSessionAdapter(ResourceSession):
-    """Expose an existing step/reset/state client as a resource session."""
+    """Expose an existing step/reset/state client as a resource session.
+
+    Once a step reports `done`, further tool calls return an error result
+    without stepping the client.
+    """
 
     def __init__(
         self,
@@ -485,6 +489,9 @@ class StepEnvSessionAdapter(ResourceSession):
             raise KeyError(f"Reserved orchestration tool: {name}")
         if name not in self._tools_by_name:
             raise KeyError(f"Unknown tool: {name}")
+        if self._last_result is not None and self._last_result.done:
+            # Another step would replace the final result that verify() reports.
+            return ToolResult(done=True, error=f"Episode is done; {name} was not run")
 
         action = self._action_builder(name, dict(arguments))
         result = self._client.step(action)
