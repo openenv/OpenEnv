@@ -166,6 +166,10 @@ def echo_scorer():
 Pass the task to `InspectAIHarness` via `EvalConfig`. The `task` key in
 `eval_parameters` takes a task object or a registered task name string.
 
+For a short trial, set `"limit": 2` in `eval_parameters` to evaluate only the
+first two samples. Set `"max_samples": 1` to run one sample at a time. You can
+combine the two settings to run those two samples sequentially.
+
 ```python
 import inspect_ai
 import openenv
