@@ -1809,6 +1809,29 @@ def test_a_page_run_with_several_rewards_is_shown_not_failed(monkeypatch, tmp_pa
     assert "--reward-key" in page and "correctness" in page and "submission" in page
 
 
+def test_page_shows_a_single_reward_that_does_not_match_the_selected_key():
+    """A reward.txt task may run on a server configured for --reward-key correctness."""
+    from openenv.harbor import ui_pages
+    from openenv.harbor.ui_trace import _verdict
+
+    result = HarborRolloutResult(
+        task_name="one-reward",
+        rewards={"reward": 1.0},
+        rollout_type="eval",
+        capture_level="text",
+        n_turns=1,
+        findings=[
+            "[WARN] no headline reward: reward_key 'correctness' not in ['reward']"
+        ],
+    ).model_dump(mode="json")
+    assert _verdict(result)[1] == "Graded"
+    page = ui_pages.run_html({"id": "one-reward", "status": "done", "result": result})
+    assert "did not produce a reward" not in page and "not graded" not in page.lower()
+    assert "--reward-key" in page and "1 reward" in page
+    assert '<b>reward</b><span class="sc">1.000</span>' in page
+    assert _verdict({**result, "ok": False})[1] == "Failed"
+
+
 def test_the_reward_key_is_a_serve_and_push_setting():
     from openenv.cli.commands import harbor
 

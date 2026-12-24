@@ -477,11 +477,11 @@ def _stepper(rec: dict[str, Any], live: Any, turns: int) -> str:
     elif result:
         n = int(result.get("n_turns") or 0)
         reward = result.get("reward")
-        several = len(result.get("rewards") or {}) > 1
+        rewards = result.get("rewards") or {}
         if result.get("ok") and reward is not None:
             graded = ("ok", "Result", f"reward {float(reward):.2f}")
-        elif result.get("ok") and several:
-            graded = ("ok", "Result", _plural(len(result["rewards"]), "reward"))
+        elif result.get("ok") and rewards:
+            graded = ("ok", "Result", _plural(len(rewards), "reward"))
         elif result.get("ok"):
             graded = ("bad", "Result", "not graded")
         else:
