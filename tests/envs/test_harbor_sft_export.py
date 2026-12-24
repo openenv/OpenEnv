@@ -185,6 +185,21 @@ def test_min_reward_keeps_solved_and_drops_ungraded():
     assert (stats.below_min_reward, stats.ungraded) == (1, 1)
 
 
+@pytest.mark.parametrize("reward", [float("nan"), float("inf"), float("-inf")])
+def test_min_reward_treats_nonfinite_rewards_as_ungraded(reward):
+    results = [
+        rollout(reward=reward),
+        rollout(reward=None, rewards={"correctness": reward, "submission": 1.0}),
+    ]
+    rows, stats = sft.export_sft(results, min_reward=1.0, reward_key="correctness")
+    assert rows == []
+    assert (stats.ungraded, stats.below_min_reward) == (2, 0)
+
+    rows, stats = sft.export_sft(results, reward_key="correctness")
+    assert len(rows) == 2
+    assert stats.ungraded == 0
+
+
 def test_reward_from_named_rewards():
     several = {"correctness": 1.0, "submission": 1.0}
     unpicked = rollout(reward=None, rewards=several)
