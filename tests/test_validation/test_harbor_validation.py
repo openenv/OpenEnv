@@ -8,7 +8,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from openenv.validation import harbor
+from openenv.validation import graders, harbor
 from openenv.validation.harbor import DockerInspector
 from openenv.validation.manifest import ManifestError
 from openenv.validation.parsers.harbor_toml import (
@@ -16,8 +16,10 @@ from openenv.validation.parsers.harbor_toml import (
     read_harbor_contract,
     read_harbor_task,
 )
+from openenv.validation.policy import load_policy
+from openenv.validation.report import CheckResult
 from openenv.validation.runner import run_validation, source_digest
-from openenv.validation.types import CheckStatus, Level, SignatureKind, Verdict
+from openenv.validation.types import CheckStatus, Lane, Level, SignatureKind, Verdict
 
 pytest.importorskip("harbor.models.task.task")
 
@@ -412,6 +414,81 @@ def result(report, check_id):
 
 def statuses(report):
     return {check.check_id: check.status for check in report.results}
+
+
+def install_plugin(
+    monkeypatch, status, *, check_id="static.layout", level=Level.STATIC, applies=True
+):
+    grader = SimpleNamespace(
+        check_id=check_id,
+        level=level,
+        requires_capabilities=frozenset(),
+        requires_provider=frozenset(),
+        depends_on=("static.manifest",),
+        applies_to=lambda manifest: applies,
+        run=lambda subject: CheckResult(check_id=check_id, status=status, duration_s=0),
+    )
+    entry = SimpleNamespace(name=check_id, load=lambda: grader)
+    monkeypatch.setattr(
+        graders, "entry_points", lambda: SimpleNamespace(select=lambda group: [entry])
+    )
+
+
+@pytest.mark.parametrize(
+    "status", [CheckStatus.SKIP, CheckStatus.ERROR, CheckStatus.FAIL]
+)
+def test_static_plugin_does_not_gate_native_trials(task, boundary, monkeypatch, status):
+    install_plugin(monkeypatch, status)
+    report = run_validation(task, load_grader_entry_points=True)
+    assert result(report, "static.layout").status is status
+    assert result(report, "static.manifest").status is CheckStatus.PASS
+    assert boundary.trials
+
+
+def test_static_plugin_does_not_mask_missing_oracle(task, boundary, monkeypatch):
+    (task / "solution/solve.sh").unlink()
+    install_plugin(monkeypatch, CheckStatus.SKIP)
+    report = run_validation(task, load_grader_entry_points=True)
+    assert result(report, "semantic.oracle_max").status is CheckStatus.FAIL
+    assert report.verdict is Verdict.FAIL
+    assert not boundary.trials
+
+
+def test_inapplicable_static_plugin_is_not_a_missing_grader(
+    task, boundary, monkeypatch
+):
+    install_plugin(monkeypatch, CheckStatus.FAIL, applies=False)
+    report = run_validation(task, skip_build=True, load_grader_entry_points=True)
+    assert "static.layout" not in statuses(report)
+    assert result(report, "static.sbom").evidence == [
+        "grader not implemented in this build"
+    ]
+
+
+@pytest.mark.parametrize("level", [Level.RUNTIME, 1])
+def test_wrong_plugin_level_leaves_static_check_unimplemented(
+    task, boundary, monkeypatch, level
+):
+    install_plugin(monkeypatch, CheckStatus.PASS, level=level)
+    report = run_validation(task, skip_build=True, load_grader_entry_points=True)
+    check = result(report, "static.layout")
+    assert check.status is CheckStatus.SKIP
+    assert check.evidence == ["grader not implemented in this build"]
+
+
+@pytest.mark.parametrize("policy_level", [Level.SEMANTIC, Level.STATIC])
+def test_static_plugin_cannot_shadow_native_oracle_check(
+    task, boundary, monkeypatch, policy_level
+):
+    (task / "solution/solve.sh").unlink()
+    check_id = "semantic.oracle_max"
+    install_plugin(monkeypatch, CheckStatus.PASS, check_id=check_id)
+    policy = load_policy("v2")
+    policy.entries_for_lane(Lane.LOCAL)[check_id].level = policy_level
+    report = run_validation(task, policy=policy, load_grader_entry_points=True)
+    assert [r.status for r in report.results if r.check_id == check_id] == [
+        CheckStatus.FAIL
+    ]
 
 
 def test_parser_is_pure_and_describes_process_binding(task, monkeypatch):
@@ -1042,19 +1119,27 @@ def test_anonymous_volumes_are_registered_removed_and_rechecked(
     assert "anonymous-owned" in cleanup["before"]["volumes"]
 
 
-def test_excessive_episode_timeout_blocks_harbor_trials(task, boundary):
+@pytest.mark.parametrize("with_plugin", [False, True])
+def test_excessive_episode_timeout_blocks_harbor_trials(
+    task, boundary, monkeypatch, with_plugin
+):
+    if with_plugin:
+        install_plugin(monkeypatch, CheckStatus.FAIL)
     path = task / "validation/openenv.json"
     contract = json.loads(path.read_text())
     contract["resources"]["episode_timeout_s"] = 3601
     path.write_text(json.dumps(contract))
 
-    report = run_validation(task)
+    report = run_validation(task, load_grader_entry_points=with_plugin)
 
     assert report.verdict is Verdict.FAIL
+    if with_plugin:
+        assert result(report, "static.layout").status is CheckStatus.FAIL
     assert result(report, "static.timeout_ceiling").status is CheckStatus.FAIL
     startup = result(report, "runtime.startup")
     assert startup.status is CheckStatus.SKIP
     assert "static.timeout_ceiling" in startup.evidence[0]
+    assert "static.layout" not in startup.evidence[0]
     assert not boundary.trials
 
 

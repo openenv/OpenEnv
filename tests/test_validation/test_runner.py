@@ -1,15 +1,16 @@
 import hashlib
 import os
 import shutil
+from types import SimpleNamespace
 
 import pytest
 from conftest import FIXTURES
 from openenv.validation import runner
-from openenv.validation.policy import load_policy
+from openenv.validation.policy import load_policy, PolicyEntry
 from openenv.validation.report import CheckResult, ValidationReport
 from openenv.validation.runner import run_validation, source_digest
 from openenv.validation.signature import SignatureError
-from openenv.validation.types import CheckStatus, Lane, Level, Verdict
+from openenv.validation.types import CheckStatus, Lane, Level, Severity, Verdict
 from support.runtime import evidence, FakeRuntimeProvider
 
 
@@ -93,6 +94,75 @@ def test_registered_runtime_graders_use_metadata_throughout_run(
             assert result.evidence == [
                 "unmet dependency: runtime.startup (package source changed during validation)"
             ]
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_served_runtime_plugin_respects_static_dependencies(
+    tmp_path, monkeypatch, valid
+):
+    package = tmp_path / "subject"
+    shutil.copytree(FIXTURES / "runtime" / "served_probe", package)
+    if not valid:
+        path = package / "openenv.yaml"
+        path.write_text(
+            path.read_text().replace("floor_margin: 0.5", "floor_margin: 0.01")
+        )
+
+    class Plugin:
+        check_id = "runtime.configured_check"
+        level = Level.RUNTIME
+        requires_capabilities = frozenset()
+        requires_provider = frozenset()
+        depends_on = ("static.manifest", "runtime.startup")
+
+        def applies_to(self, manifest):
+            return True
+
+        def run(self, subject):
+            return CheckResult(
+                check_id=self.check_id, status=CheckStatus.PASS, duration_s=0
+            )
+
+    class StartupCollision(Plugin):
+        check_id = "runtime.startup"
+        depends_on = ()
+
+    policy = load_policy("v2")
+    policy.entries.append(
+        PolicyEntry(
+            check_id=Plugin.check_id,
+            level=Plugin.level,
+            lane=Lane.LOCAL,
+            severity=Severity.FAIL,
+        )
+    )
+    entries = [
+        SimpleNamespace(name="configured", load=lambda: Plugin),
+        SimpleNamespace(name="collision", load=lambda: StartupCollision),
+    ]
+    monkeypatch.setattr(
+        "openenv.validation.graders.entry_points",
+        lambda: {"openenv.validation.graders": entries},
+    )
+    monkeypatch.setattr(runner, "collect_runtime_evidence", lambda *a, **kw: evidence())
+    report = run_validation(
+        package,
+        max_level=Level.RUNTIME,
+        provider=FakeRuntimeProvider(),
+        policy=policy,
+        load_grader_entry_points=True,
+    )
+    # Only the runner can provide startup evidence.
+    assert sum(r.check_id == "runtime.startup" for r in report.results) == 1
+    results = {result.check_id: result for result in report.results}
+    assert results["runtime.startup"].status is CheckStatus.PASS
+    assert results["static.manifest"].status is (
+        CheckStatus.PASS if valid else CheckStatus.FAIL
+    )
+    check = results[Plugin.check_id]
+    assert check.status is (CheckStatus.PASS if valid else CheckStatus.SKIP)
+    if not valid:
+        assert check.evidence == ["unmet dependencies: static.manifest"]
 
 
 def test_valid_package_names_unimplemented_static_checks():

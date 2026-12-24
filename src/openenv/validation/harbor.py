@@ -66,7 +66,7 @@ _JOB_STOP_TIMEOUT_S = 60
 # Readiness budget inside the 600-second start budget; allocation can take longer.
 _SANDBOX_START_TIMEOUT_S = 540
 # Checks this binding measures; every other local check is a named SKIP.
-_IMPLEMENTED = {
+NATIVE_CHECK_IDS = {
     "runtime.startup",
     "runtime.reward_well_formed",
     "runtime.episode_determinism",
@@ -1109,7 +1109,7 @@ def _reward_only(trial):
 
 
 def _skip_reason(entry, contract):
-    if entry.check_id not in _IMPLEMENTED:
+    if entry.check_id not in NATIVE_CHECK_IDS:
         if entry.level is Level.STATIC:
             return "grader not implemented in this build"
         return f"not implemented for the harbor_task binding ({HARBOR_PROFILE})"
@@ -1123,6 +1123,7 @@ def validate_harbor(
     *,
     max_level,
     policy,
+    graders,
     results,
     digest_before,
     artifacts_dir,
@@ -1181,11 +1182,17 @@ def validate_harbor(
                 "served-package providers, including --space; "
                 + "run Harbor trials on HF Jobs with --sandbox hf-sandbox"
             )
-        failed_checks = [
-            result.check_id
-            for result in results
-            if result.status is not CheckStatus.PASS
-        ]
+        # Only the built-in static checks gate native trials. Installed
+        # graders still contribute to the verdict independently.
+        passed = {
+            result.check_id for result in results if result.status is CheckStatus.PASS
+        }
+        prerequisites = (
+            "static.manifest",
+            "static.resource_declaration",
+            "static.timeout_ceiling",
+        )
+        failed_checks = [check for check in prerequisites if check not in passed]
         if failed_checks:
             problem = "unmet dependency: " + ", ".join(failed_checks)
         startup = _result(
@@ -1209,7 +1216,7 @@ def validate_harbor(
         if (
             semantic
             and subject.manifest.capabilities.oracle is None
-            and all(result.status is CheckStatus.PASS for result in results)
+            and "static.manifest" in passed
         ):
             # RFC 008: a missing oracle is a graded FAIL, never a SKIP.
             semantic_graded = True
@@ -1481,6 +1488,12 @@ def validate_harbor(
         present = {result.check_id for result in results}
         for entry in policy.entries_for_lane(Lane.LOCAL).values():
             if entry.level <= max_level and entry.check_id not in present:
+                # Every applicable registered static grader already emitted a result.
+                if (
+                    entry.level is Level.STATIC
+                    and graders.get(entry.check_id) is not None
+                ):
+                    continue
                 results.append(
                     _result(
                         entry.check_id,

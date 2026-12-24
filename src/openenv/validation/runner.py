@@ -280,7 +280,7 @@ def _applicable(check_id, manifest):
     return True
 
 
-def _runtime(subject, graders, *, skip_build, provider, sandbox):
+def _runtime(subject, graders, *, static_results, skip_build, provider, sandbox):
     """Own build/start/collection/stop and retain failure evidence through teardown."""
     manifest = subject.manifest
     plan = None
@@ -476,7 +476,7 @@ def _runtime(subject, graders, *, skip_build, provider, sandbox):
                 graders,
                 subject,
                 provider_capabilities=provider.capabilities,
-                prior=[result],
+                prior=[*static_results, result],
             )
         )
         # Cleanup failure cannot invalidate evidence already collected from a
@@ -594,6 +594,7 @@ def run_validation(
     max_level: Level = Level.SEMANTIC,
     skip_build: bool = False,
     policy: SeverityPolicy | None = None,
+    load_grader_entry_points: bool = False,
     provider=None,
     artifacts_dir: Path | None = None,
     report_target: str | None = None,
@@ -620,6 +621,8 @@ def run_validation(
             Skip the image build; build-dependent checks SKIP with a reason.
         policy ([`~openenv.validation.policy.SeverityPolicy`], *optional*):
             `None` chooses v1 for static and v2 for runtime/semantic ceilings.
+        load_grader_entry_points (`bool`, *optional*, defaults to `False`):
+            Register installed graders matching local policy check ids and levels.
         provider ([`~openenv.validation.providers.ValidationProvider`], *optional*):
             Validation-only provider; defaults to Docker-local for runtime runs.
         artifacts_dir (`Path`, *optional*):
@@ -692,6 +695,24 @@ def run_validation(
     inspection = {}
     cleanup = {"required": False, "completed": True}
     if manifest is not None:
+        native_harbor = (
+            isinstance(manifest, NormalizedManifestV2)
+            and manifest.execution.kind == "harbor_task"
+        )
+        if load_grader_entry_points:
+            # These results are recorded outside the registry, even under a custom policy.
+            reserved = {"runtime.startup"}
+            if native_harbor:
+                from .harbor import NATIVE_CHECK_IDS
+
+                reserved.update(NATIVE_CHECK_IDS)
+            graders.load_entry_points(
+                allowed_levels={
+                    check_id: entry.level
+                    for check_id, entry in policy.entries_for_lane(Lane.LOCAL).items()
+                    if check_id not in reserved
+                }
+            )
         selected = {
             grader.check_id: grader for grader in graders.select(manifest, max_level)
         }
@@ -713,16 +734,14 @@ def run_validation(
             )
         )
         if wants_runtime:
-            if (
-                isinstance(manifest, NormalizedManifestV2)
-                and manifest.execution.kind == "harbor_task"
-            ):
+            if native_harbor:
                 from .harbor import validate_harbor
 
                 return validate_harbor(
                     subject,
                     max_level=max_level,
                     policy=policy,
+                    graders=graders,
                     results=results,
                     digest_before=digest_before,
                     artifacts_dir=artifacts_dir,
@@ -749,6 +768,7 @@ def run_validation(
                     for grader in selected.values()
                     if grader.level is Level.RUNTIME
                 ],
+                static_results=results,
                 skip_build=skip_build,
                 provider=provider,
                 sandbox=sandbox,
