@@ -246,6 +246,13 @@ def validate(
             help="User or organization that owns the --sandbox hf-sandbox jobs",
         ),
     ] = None,
+    measure_resources: Annotated[
+        bool,
+        typer.Option(
+            "--measure-resources",
+            help="Measure CPU, memory, writable layer size and elapsed time for both Harbor oracle runs on local Docker.",
+        ),
+    ] = False,
 ) -> None:
     """
     Validate a local package or a running OpenEnv server.
@@ -337,6 +344,20 @@ def validate(
             raise typer.Exit(EXIT_FAIL)
         runtime_target = target
 
+    if measure_resources and (
+        runtime_target
+        or space
+        or hf_sandbox
+        or level != "semantic"
+        or skip_build
+        or not (Path(target or ".") / "task.toml").is_file()
+    ):
+        typer.echo(
+            "Error: --measure-resources requires a local Harbor task, semantic level and Docker builds",
+            err=True,
+        )
+        raise typer.Exit(EXIT_FAIL)
+
     if runtime_target is not None:
         if local:
             typer.echo("Error: --local cannot be combined with a running URL", err=True)
@@ -415,6 +436,7 @@ def validate(
                 sandbox=sandbox,
                 flavor=flavor,
                 namespace=namespace,
+                measure_resources=measure_resources,
             )
         report_json = write_report(validation_report, output)
     except (SignatureError, UnsupportedPackageError) as exc:

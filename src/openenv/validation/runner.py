@@ -66,7 +66,7 @@ from .runtime.replay import collect_replays, REPLAY_BUDGET_SECONDS
 from .runtime.scheduler import execute_graders, order_graders
 from .runtime.transport import http_deadline
 from .signature import detect_signature
-from .types import CheckStatus, Lane, Level, ProviderCapability
+from .types import CheckStatus, Lane, Level, ProviderCapability, SignatureKind
 
 REPORT_SCHEMA_VERSION = "1"
 
@@ -600,6 +600,7 @@ def run_validation(
     sandbox: str = "docker",
     flavor: str = "cpu-basic",
     namespace: str | None = None,
+    measure_resources: bool = False,
 ) -> ValidationReport | ValidationReportV2:
     """
     Validate a package end to end and return the report.
@@ -636,6 +637,8 @@ def run_validation(
         namespace (`str`, *optional*):
             User or organization that owns the `"hf-sandbox"` jobs; defaults to
             the token's user.
+        measure_resources (`bool`, defaults to `False`):
+            Measure the local Harbor oracle and replay with extra headroom.
 
     Returns:
         [`~openenv.validation.report.ValidationReport`]: the completed report.
@@ -650,6 +653,16 @@ def run_validation(
             "runtime validation requires policy v2; v1 supports --level static"
         )
     signature = detect_signature(target)
+    if measure_resources and (
+        signature != SignatureKind.HARBOR_TASK
+        or max_level != Level.SEMANTIC
+        or skip_build
+        or sandbox != "docker"
+        or provider is not None
+    ):
+        raise ValueError(
+            "Resource measurement requires local Docker Harbor semantic validation with builds enabled"
+        )
     try:
         digest_before = source_digest(target)
     except (ValueError, OSError):
@@ -732,6 +745,7 @@ def run_validation(
                     sandbox=sandbox,
                     flavor=flavor,
                     namespace=namespace,
+                    measure_resources=measure_resources,
                 )
             (
                 runtime_results,
