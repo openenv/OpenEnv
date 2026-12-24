@@ -114,13 +114,19 @@ class OpenEnvYamlParser:
                 remediation=SCHEMA_REMEDIATION,
             ) from exc
 
-        # Schema v1 accepts infinities, which cannot round-trip in a JSON report.
-        resources = manifest.resources
-        errors = [
-            f"resources.{field} must be finite"
-            for field in ("cpu", "episode_timeout_s")
-            if not math.isfinite(getattr(resources, field))
-        ]
+        # Schema v1 accepts non-finite numbers, which cannot round-trip in a JSON report.
+        errors, pending = set(), [("", manifest.model_dump())]
+        while pending:
+            path, value = pending.pop()
+            if isinstance(value, dict):
+                pending.extend(
+                    (f"{path}.{key}" if path else str(key), child)
+                    for key, child in value.items()
+                )
+            elif isinstance(value, (list, tuple)):
+                pending.extend((path, child) for child in value)
+            elif isinstance(value, float) and not math.isfinite(value):
+                errors.add(f"{path} must be finite")
         if errors:
-            raise ManifestError(errors, remediation=SCHEMA_REMEDIATION)
+            raise ManifestError(sorted(errors), remediation=SCHEMA_REMEDIATION)
         return manifest
