@@ -60,6 +60,7 @@ is a one-line change.
 | `ACASandboxProvider` | Azure Container Apps Sandboxes | `pip install openenv[aca]` | ✅ |
 | `ModalProvider` | Modal sandboxes | `pip install openenv[modal]` | ✅ |
 | `NovitaSandboxProvider` | Novita AI sandboxes | `pip install openenv[novita]` | ✅ |
+| `BlinkVMProvider` | BlinkVM microVM sandboxes | `pip install openenv[blinkvm]` | ✅ |
 | `HFSandboxProvider` | Hugging Face sandboxes (billed as HF Jobs) | core | ✅ |
 | `KubernetesProvider` | Kubernetes cluster | `pip install openenv[kubernetes]` | ✅ |
 
@@ -91,8 +92,8 @@ async with MyEnv(provider=provider) as env:
     ...
 ```
 
-`ModalProvider`, `DaytonaProvider`, `ACASandboxProvider`, and `HFSandboxProvider`
-support this provider-owned flow. Providers that require an explicit image at
+`ModalProvider`, `DaytonaProvider`, `ACASandboxProvider`, `BlinkVMProvider`, and
+`HFSandboxProvider` support this provider-owned flow. Providers that require an explicit image at
 `start_container()` time, such as `LocalDockerProvider` and
 `DockerSwarmProvider`, should still be started manually and passed in with the
 returned `base_url`:
@@ -177,6 +178,38 @@ provider = ACASandboxProvider(
     sdk_kwargs={},
 )
 ```
+
+### BlinkVMProvider
+
+Runs the server in a BlinkVM sandbox, a Linux microVM. Install with
+`pip install openenv[blinkvm]`. Requires the `BLINK_SANDBOX_API_KEY`
+environment variable (an API key from https://blinkvm.dev).
+
+```python
+from openenv.core.containers.runtime.blinkvm_provider import BlinkVMProvider
+
+image = BlinkVMProvider.image_from_dockerfile("envs/echo_env/server/Dockerfile")
+provider = BlinkVMProvider(image=image)
+```
+
+A registry image (`BlinkVMProvider(image="ghcr.io/org/echo-env:latest")`) or a
+template your team already built (`image="template:<name>"`) works too.
+BlinkVM starts sandboxes from templates, so the provider builds one from the
+image, or from the Dockerfile as written plus its build context (multi-stage
+builds and BuildKit cache mounts work), on first use and reuses it afterwards.
+The template name carries a content hash, so a changed Dockerfile or context
+builds a new one (`.git`, `__pycache__` and `*.pyc` are left out of the
+context, along with `.dockerignore` matches). `cpu_count` and `memory_mb` size the template's sandboxes.
+
+BlinkVM sandbox ports are private and authorized by a signed preview token.
+`start_container` returns a loopback URL (`http://127.0.0.1:<port>`) served by
+the same local proxy `HFSandboxProvider` uses, which sends the token with each
+request and forwards it to the sandbox over https/wss. The token lives as long
+as the sandbox (`timeout`, one hour by default), after which BlinkVM deletes the
+sandbox. Commands and the server run as `root`, as `docker run` runs an image
+that declares no `USER`; pass `user=` for an image that needs another user.
+
+Full example: [`examples/blinkvm_echo_env.py`](https://github.com/openenv/OpenEnv/blob/main/examples/blinkvm_echo_env.py).
 
 ### DaytonaProvider
 

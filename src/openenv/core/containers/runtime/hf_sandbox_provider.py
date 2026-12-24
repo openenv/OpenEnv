@@ -216,6 +216,9 @@ class _LocalAuthProxy:
             port=self.port,
             log_level="warning",
             access_log=False,
+            # The proxy app has no startup/shutdown hooks; with lifespan on,
+            # stop()'s force_exit logs a CancelledError traceback.
+            lifespan="off",
         )
         self._server = uvicorn.Server(config)
         self._thread = threading.Thread(target=self._server.run, daemon=True)
