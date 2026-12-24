@@ -184,6 +184,30 @@ def test_wordle_reports_how_the_game_ended():
     assert "Congratulations" not in obs.messages[-1].content
 
 
+def test_wordle_keeps_the_final_observation_after_the_game_ends():
+    """A finished game plays no further guess and is scored only once."""
+    pytest.importorskip("textarena", reason="textarena not installed")
+    env = TextArenaEnvironment(env_id="Wordle-v0", num_players=1)
+
+    obs = env.reset()
+    secret = env.state.raw_state["game_state"]["secret_word"]
+    for word in ["crane", "table", "chair", "house", "plant", "stone", "river"]:
+        if word != secret:
+            obs = env.step(TextArenaAction(message=f"[{word}]"))
+            if obs.done:
+                break
+    assert obs.done and obs.reward < 1.0, "the game should end without a win"
+    lost = obs.model_copy(deep=True)
+    steps = env.state.step_count
+
+    # The secret word after the game is over must not turn the loss into a win.
+    after = env.step(TextArenaAction(message=f"[{secret}]"))
+
+    assert after == lost
+    assert env.state.step_count == steps
+    assert env.state.last_reward == lost.reward
+
+
 def test_wordle_first_guess_win_uses_word_length():
     env = object.__new__(TextArenaEnvironment)
     board = env.render_web(
@@ -588,6 +612,35 @@ def test_observation_reports_every_player_reward(fake_textarena, monkeypatch):
 
     assert obs.rewards == {0: 1.0, 1: -1.0}
     assert obs.reward == 1.0
+
+
+def test_a_finished_game_is_not_stepped_again(fake_textarena, monkeypatch):
+    """After the game ends the action is neither played nor scored again."""
+    env = fake_textarena()
+    env.reset()
+
+    played = []
+
+    def finish(message):
+        played.append(message)
+        env._ta_env.state.done = True
+        env._ta_env.state.rewards = {0: 1}
+        return True, {}
+
+    monkeypatch.setattr(env._ta_env, "step", finish)
+    final = env.step(TextArenaAction(message="win"))
+    assert final.done and final.reward == 1.0
+
+    again = env.step(TextArenaAction(message="again"))
+
+    assert played == ["win"]
+    assert again == final
+    assert env.state.step_count == 1
+
+    # The next episode runs as usual.
+    env.reset()
+    monkeypatch.setattr(env._ta_env, "step", lambda message: (False, {}))
+    assert env.step(TextArenaAction(message="go")).done is False
 
 
 def test_client_parses_every_player_reward():
