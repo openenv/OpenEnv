@@ -63,7 +63,12 @@ class SophistryBenchSprintEnv(EnvClient[AdvocacyAction, AdvocacyObservation, Sta
         observation = AdvocacyObservation(
             **obs_data, metadata=metadata, reward=reward, done=done
         )
-        return StepResult(observation=observation, reward=reward, done=done)
+        return StepResult(
+            observation=observation,
+            reward=reward,
+            done=done,
+            metadata=data.get("metadata"),
+        )
 
     def _parse_state(self, data: dict) -> State:
         return State(**data)

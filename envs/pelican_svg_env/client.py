@@ -67,6 +67,7 @@ class PelicanSvgEnv(
             observation=observation,
             reward=observation.reward,
             done=observation.done,
+            metadata=payload.get("metadata"),
         )
 
     def _parse_state(self, payload: Dict[str, Any]) -> PelicanSvgState:

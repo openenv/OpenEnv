@@ -92,11 +92,16 @@ class GitEnv(EnvClient[GitAction, GitObservation, GitState]):
         Returns:
             StepResult containing GitObservation
         """
-        obs = GitObservation(**payload["observation"])
+        obs = GitObservation(
+            **payload["observation"],
+            reward=payload.get("reward"),
+            done=bool(payload.get("done", False)),
+        )
         return StepResult(
             observation=obs,
             reward=payload.get("reward"),
             done=bool(payload.get("done", False)),
+            metadata=payload.get("metadata"),
         )
 
     def _parse_state(self, payload: dict) -> GitState:

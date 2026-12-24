@@ -72,11 +72,16 @@ class CarlaEnv(EnvClient[CarlaAction, CarlaObservation, CarlaState]):
 
     def _parse_result(self, payload: Dict[str, Any]) -> StepResult[CarlaObservation]:
         """Parse JSON response to StepResult."""
-        observation = CarlaObservation(**payload["observation"])
+        observation = CarlaObservation(
+            **payload["observation"],
+            reward=payload.get("reward"),
+            done=payload.get("done", False),
+        )
         return StepResult(
             observation=observation,
             reward=payload.get("reward"),
             done=payload.get("done", False),
+            metadata=payload.get("metadata"),
         )
 
     def _parse_state(self, payload: Dict[str, Any]) -> CarlaState:

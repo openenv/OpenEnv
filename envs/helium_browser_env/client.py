@@ -14,9 +14,12 @@ class BrowserClient(EnvClient[BrowserAction, BrowserObservation, BrowserState]):
         observation = BrowserObservation.model_validate(payload["observation"])
         done = bool(payload.get("done", False) or observation.done)
         return StepResult(
-            observation=observation.model_copy(update={"done": done}),
+            observation=observation.model_copy(
+                update={"done": done, "reward": payload.get("reward")}
+            ),
             reward=payload.get("reward"),
             done=done,
+            metadata=payload.get("metadata"),
         )
 
     def _parse_state(self, payload):
