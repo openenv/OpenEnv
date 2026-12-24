@@ -365,6 +365,7 @@ class RolloutGraph:
         what the engine tokenised — which is exactly why they are not used when ids are available.
         For a trace they are sufficient: the question is only which conversation a call continues.
         """
+        node_cmp = _without_leading_system(node.request_messages)
         best_id, best_len = None, 0
         for candidate_id in self._order:
             candidate = self._nodes[candidate_id]
@@ -381,17 +382,14 @@ class RolloutGraph:
                 *candidate.request_messages,
                 *([{"role": "assistant", **reply}] if reply else []),
             ]
-            if not end or len(end) > len(node.request_messages) or len(end) <= best_len:
-                continue
             # Compared with leading system messages dropped from BOTH sides: a harness that
             # re-renders its system prompt every step would otherwise fail at index 0 and orphan every
             # turn. See `_without_leading_system`.
             end_cmp = _without_leading_system(end)
-            node_cmp = _without_leading_system(node.request_messages)
-            if not end_cmp or len(end_cmp) > len(node_cmp):
+            if not best_len < len(end_cmp) <= len(node_cmp):
                 continue
             if all(_same_message(a, b) for a, b in zip(end_cmp, node_cmp)):
-                best_id, best_len = candidate_id, len(end)
+                best_id, best_len = candidate_id, len(end_cmp)
         return best_id
 
     # --- structure -----------------------------------------------------
