@@ -85,6 +85,55 @@ def test_wordle_reset_clears_reward_signals_from_raw_state():
     assert "reward_signals" not in env.state.raw_state
 
 
+def _wordle_signals(env: TextArenaEnvironment, guess: str) -> Dict[str, float]:
+    obs = env.step(TextArenaAction(message=f"[{guess}]"))
+    return obs.info["reward_signals"]
+
+
+@pytest.mark.parametrize(
+    "guesses, expected",
+    [
+        # "zzzzz" is not a word: the step has no feedback of its own.
+        (["crate", "zzzzz"], (0.0, 0.0)),
+        # A win prints no feedback line; every letter of the guess is green.
+        (["crate", "crane"], (1.0, 0.0)),
+        (["crane"], (1.0, 0.0)),
+    ],
+)
+def test_wordle_signals_describe_the_current_guess(guesses, expected):
+    pytest.importorskip("textarena", reason="textarena not installed")
+    env = TextArenaEnvironment(env_id="Wordle-v0", num_players=1)
+    env.reset()
+    env._ta_env.state.game_state["secret_word"] = "crane"
+
+    for guess in guesses:
+        signals = _wordle_signals(env, guess)
+
+    assert (signals["wordle.greens"], signals["wordle.yellows"]) == expected
+
+
+def test_wordle_signals_count_the_feedback_of_each_guess():
+    pytest.importorskip("textarena", reason="textarena not installed")
+    env = TextArenaEnvironment(env_id="Wordle-v0", num_players=1)
+    env.reset()
+    env._ta_env.state.game_state["secret_word"] = "crane"
+
+    # crate: C R A T E -> G G G X G; react: R E A C T -> Y Y G Y X.
+    assert _wordle_signals(env, "crate")["wordle.greens"] == pytest.approx(0.8)
+    signals = _wordle_signals(env, "react")
+    assert signals["wordle.greens"] == pytest.approx(0.2)
+    assert signals["wordle.yellows"] == pytest.approx(0.6)
+
+    # The player's own prose can repeat the win message.
+    obs = env.step(
+        TextArenaAction(
+            message="[arise] Congratulations! You guessed the word correctly!"
+        )
+    )
+    assert not obs.done
+    assert obs.info["reward_signals"]["wordle.greens"] == pytest.approx(0.4)
+
+
 def test_textarena_web_playground():
     pytest.importorskip("textarena", reason="textarena not installed")
     env = TextArenaEnvironment(env_id="Wordle-v0", num_players=1)
