@@ -844,6 +844,64 @@ artifacts beside the report.
 Served `openenv_ws` packages have no oracle execution contract yet, so their
 semantic checks are named SKIPs.
 
+### PostTrain task.md binding
+
+`task.md` packages with YAML frontmatter validate under the `posttrain-task-md-v1`
+profile, which pins the format as BenchFlow 0.10.5 reads it and narrows it to
+one-shot tasks. The parser reads the header and the package layout without
+importing BenchFlow or executing package code. It accepts BenchFlow's own key set
+and its older spellings (`environment:` for `sandbox:`, `version:` for
+`schema_version:`, `solution/` for `oracle/`, `tests/` for `verifier/`). It reports
+every structural finding at once under `static.manifest`: unknown keys, a missing
+`agent.timeout_sec` (the oracle's budget), an empty prompt, a Dockerfile that does not start with `FROM`
+when no image is declared, a missing `test.sh` and malformed canaries. Roles or
+scenes, a simulated user and an LLM-judge verifier are the `multi-agent`,
+`simulated-user` and `hosted-verifier` categories and exit 2. The normalized
+schema-2 execution kind is `posttrain_task`, with a `process` agent boundary.
+
+The package declares the reward range (`verifier.reward_range`, `[0, 1]` when
+absent), the resources (`sandbox.cpus`, `memory_mb`, `storage_mb`), the network mode
+and the phase budgets. `resources.episode_timeout_s` is the longer of
+`agent.timeout_sec`, the oracle's budget, and `verifier.timeout_sec`, and each phase
+runs under its own budget. The profile fixes the
+oracle tolerance at 0.01 and the floor margin at 0.9, the thresholds of BenchFlow's
+acceptance gate (an oracle reward of at least 0.99 and a no-op reward of at most
+0.1). A package needs no contract file. Canaries are the `*.sh` files in
+`validation/canaries/`, at most eight.
+
+Trials follow BenchFlow's runtime contract. Each runs in a fresh container from one
+immutable image, in the order do-nothing, oracle, oracle replay, then one per canary.
+On Docker-local the image is built from `environment/`, or a digest-pinned
+`sandbox.docker_image` is pulled, and tagged `openenv-validation:<run id>`. The
+oracle folder is uploaded to `/oracle` and `bash /oracle/solve.sh` runs as the
+task's agent user in its working directory. After the agent phase the validator
+clears `/logs/verifier`, uploads `verifier/` to `/verifier`, links `/tests` to it and
+runs `test.sh` as root, or as `verifier.user`, with `TEST_DIR=/verifier`. The graded
+reward is `reward` in `reward.json`, else the number in `reward.txt`; both must agree
+when both exist, and every reward must be finite, nonboolean and in range. `no-network`
+packages run every phase without a network interface, and the declared CPUs and
+memory become container limits. A failed build, or a phase that exceeds its budget,
+is a package FAIL naming the trial and phase. Image retention and removal follow the
+Harbor binding.
+
+Unsupported shapes give `runtime.startup` SKIP with a named reason and run no
+trials: multi-step tasks, a `sandbox.docker_image` without a digest, a task-authored
+`docker-compose.yaml`, GPU/TPU or MCP requirements, credentials (`${VAR}` host
+substitutions), other task environment variables, allowlist or differing phase
+networks, healthchecks, setup commands, skills, verifier collection, artifacts,
+separate verifiers, and `verifier.md` strategies other than a script running
+`./test.sh`. A `denylist` network has no RFC 008 network policy and fails
+`static.manifest`. With `--sandbox hf-sandbox`, each trial is one Hugging Face Job from the
+task's digest-pinned image, all trials start at once, and the same labels, read-back
+and cleanup rules as the Harbor binding apply. HF Sandbox enforces `no-network` but
+cannot switch users, so agent or verifier users are unsupported there.
+
+Results map to the same check ids, evidence and dependency rules as the Harbor
+binding, including the oracle replay for `runtime.episode_determinism`.
+`posttrain-evidence.json` records each trial's role, container or job, image
+identity, exit codes, raw reward file hashes, bounded output tails and cleanup
+outcome.
+
 ## Explicitly out of scope
 
 No hub/runner/queue/coordinator; no submission or auth APIs; no statistical-level implementations

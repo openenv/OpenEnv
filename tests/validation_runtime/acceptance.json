@@ -125,7 +125,10 @@
       "tests.test_validation.integration.test_runtime_cli::test_cli_runtime_contract_findings[missing_rubric_config-runtime.rubric_introspectable]",
       "tests.test_validation.integration.test_runtime_cli::test_cli_runtime_contract_findings[bad_attribution-runtime.reward_attribution]",
       "tests.test_validation.integration.test_runtime_cli::test_cli_runtime_contract_findings[changed_rubric_config-runtime.reward_attribution]",
-      "tests.test_validation.integration.test_runtime_cli::test_cli_runtime_contract_findings[empty_tools-None]"
+      "tests.test_validation.integration.test_runtime_cli::test_cli_runtime_contract_findings[empty_tools-None]",
+      "tests.test_validation.integration.test_posttrain_docker::test_task_md_fixture_grades_as_designed[valid]",
+      "tests.test_validation.integration.test_posttrain_docker::test_task_md_fixture_grades_as_designed[vacuous_verifier]",
+      "tests.test_validation.integration.test_posttrain_docker::test_task_md_fixture_grades_as_designed[bad_structure]"
     ]
   }
 }
