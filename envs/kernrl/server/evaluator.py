@@ -16,7 +16,6 @@ All feedback is curated to be actionable for LLM agents.
 """
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -394,9 +393,46 @@ torch.cuda.synchronize()
 ''')
         return runner_path
 
+    def _run_result_subprocess(
+        self,
+        script: str,
+        timeout: int,
+    ) -> tuple[subprocess.CompletedProcess[str], Optional[dict], Optional[str]]:
+        """Run a check script and read its JSON payload from a dedicated result file."""
+        with tempfile.TemporaryDirectory() as result_dir:
+            result_path = Path(result_dir) / "result.json"
+            proc = subprocess.run(
+                [sys.executable, "-c", script, str(result_path)],
+                capture_output=True,
+                env=solution_env(),
+                text=True,
+                timeout=timeout,
+            )
+            raw_result = (
+                result_path.read_text(encoding="utf-8") if result_path.is_file() else ""
+            )
+
+        output = (proc.stdout + proc.stderr)[:2000]
+        if proc.returncode != 0:
+            return (
+                proc,
+                None,
+                f"Subprocess exited with code {proc.returncode}: {output}",
+            )
+        if not raw_result.strip():
+            return proc, None, f"Subprocess exited without reporting a result: {output}"
+        try:
+            data = json.loads(raw_result)
+        except json.JSONDecodeError:
+            return proc, None, f"Failed to parse evaluator result: {output}"
+        if not isinstance(data, dict):
+            return proc, None, f"Invalid evaluator result format: {output}"
+        return proc, data, None
+
     def _check_compilation(self, solution_path: Path) -> CompilationResult:
         """Check if solution compiles and has required interface."""
         check_script = f'''
+import json
 import sys
 import warnings
 captured_warnings = []
@@ -420,34 +456,25 @@ try:
     model = mod.Model()
     assert hasattr(model, "forward"), "Model missing forward method"
 
-    print("OK")
-    for w in captured_warnings:
-        print(f"WARNING: {{w}}")
+    payload = {{"ok": True, "warnings": captured_warnings}}
 except Exception as e:
-    print(f"ERROR: {{e}}")
     import traceback
-    traceback.print_exc()
+    payload = {{"ok": False, "error": f"ERROR: {{e}}\\n{{traceback.format_exc()}}"}}
+
+with open(sys.argv[1], "w", encoding="utf-8") as _rf:
+    json.dump(payload, _rf)
 '''
         try:
-            proc = subprocess.run(
-                [sys.executable, "-c", check_script],
-                capture_output=True,
-                env=solution_env(),
-                text=True,
-                timeout=30,
+            _, data, err = self._run_result_subprocess(check_script, timeout=30)
+            if err is not None or data is None:
+                return CompilationResult(success=False, error=(err or "")[:2000])
+            if data.get("ok") is True:
+                return CompilationResult(
+                    success=True, warnings=list(data.get("warnings", []))
+                )
+            return CompilationResult(
+                success=False, error=str(data.get("error", ""))[:2000]
             )
-
-            output = proc.stdout + proc.stderr
-
-            if "OK" in proc.stdout:
-                warnings = [
-                    line.replace("WARNING: ", "")
-                    for line in proc.stdout.split("\n")
-                    if line.startswith("WARNING:")
-                ]
-                return CompilationResult(success=True, warnings=warnings)
-            else:
-                return CompilationResult(success=False, error=output[:2000])
 
         except subprocess.TimeoutExpired:
             return CompilationResult(success=False, error="Compilation timeout (30s)")
@@ -542,30 +569,20 @@ try:
         "mismatch_percentage": 100.0 * mismatched / total if total > 0 else 0.0,
     }}
 
-    print(json.dumps(result))
-
 except Exception as e:
     import traceback
-    print(json.dumps({{"error": str(e), "traceback": traceback.format_exc()}}))
+    result = {{"error": str(e), "traceback": traceback.format_exc()}}
+
+with open(sys.argv[1], "w", encoding="utf-8") as _rf:
+    json.dump(result, _rf)
 '''
 
         try:
-            proc = subprocess.run(
-                [sys.executable, "-c", correctness_script],
-                capture_output=True,
-                env=solution_env(),
-                text=True,
-                timeout=self.timeout,
+            _, data, err = self._run_result_subprocess(
+                correctness_script, timeout=self.timeout
             )
-
-            # Parse JSON output
-            try:
-                data = json.loads(proc.stdout.strip().split("\n")[-1])
-            except:
-                return CorrectnessResult(
-                    correct=False,
-                    error=f"Failed to parse output: {proc.stdout[:500]} {proc.stderr[:500]}",
-                )
+            if err is not None or data is None:
+                return CorrectnessResult(correct=False, error=err or "Unknown error")
 
             if "error" in data:
                 return CorrectnessResult(
@@ -684,28 +701,20 @@ try:
         "benchmark_runs": runs,
     }}
 
-    print(json.dumps(result))
-
 except Exception as e:
     import traceback
-    print(json.dumps({{"error": str(e), "traceback": traceback.format_exc()}}))
+    result = {{"error": str(e), "traceback": traceback.format_exc()}}
+
+with open(sys.argv[1], "w", encoding="utf-8") as _rf:
+    json.dump(result, _rf)
 '''
 
         try:
-            proc = subprocess.run(
-                [sys.executable, "-c", benchmark_script],
-                capture_output=True,
-                env=solution_env(),
-                text=True,
-                timeout=self.timeout * 2,  # Longer timeout for benchmark
+            _, data, err = self._run_result_subprocess(
+                benchmark_script, timeout=self.timeout * 2
             )
-
-            try:
-                data = json.loads(proc.stdout.strip().split("\n")[-1])
-            except:
-                return BenchmarkResult(
-                    error=f"Failed to parse: {proc.stdout[:500]} {proc.stderr[:500]}"
-                )
+            if err is not None or data is None:
+                return BenchmarkResult(error=err or "Unknown error")
 
             if "error" in data:
                 return BenchmarkResult(error=data["error"])
