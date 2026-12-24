@@ -149,3 +149,35 @@ def test_env_values_the_env_file_cannot_hold_are_rejected(monkeypatch, env_vars)
     )
     with pytest.raises(ValueError):
         LocalDockerProvider().start_container("echo-env:latest", env_vars=env_vars)
+
+
+@pytest.mark.parametrize("provider_cls", [LocalDockerProvider, DockerSwarmProvider])
+@pytest.mark.parametrize("late_success", [False, True])
+def test_readiness_bounds_probe_and_sleep(monkeypatch, provider_cls, late_success):
+    monkeypatch.setattr(subprocess, "run", Mock())
+    if provider_cls is DockerSwarmProvider:
+        monkeypatch.setattr(
+            provider_cls, "_ensure_swarm_initialized", lambda self: None
+        )
+    provider = provider_cls()
+    now = 0.0
+    probes = []
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    def get(url, timeout, proxies):
+        probes.append(timeout)
+        advance(0.3 if late_success else 0.1)
+        return SimpleNamespace(status_code=200 if late_success else 503)
+
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setattr(time, "sleep", advance)
+    monkeypatch.setattr("requests.get", get)
+
+    with pytest.raises(TimeoutError, match="0.25s"):
+        provider.wait_for_ready("http://localhost:8000", timeout_s=0.25)
+    assert probes == [0.25]
+    assert now == pytest.approx(0.3 if late_success else 0.25)
