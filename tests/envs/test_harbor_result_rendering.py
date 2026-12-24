@@ -14,6 +14,8 @@ claiming to be the main one.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 models = pytest.importorskip("openenv.harbor.models")
@@ -131,6 +133,47 @@ def _agent_doc(response):
             }
         ],
     )
+
+
+@pytest.mark.parametrize(
+    "response, call_id",
+    [
+        (
+            {
+                "tool_calls": [
+                    {
+                        "id": "call_42",
+                        "function": {"name": "read", "arguments": '{"n":2}'},
+                    }
+                ]
+            },
+            "call_42",
+        ),
+        (
+            {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_42",
+                        "name": "read",
+                        "input": {"n": 2},
+                    }
+                ]
+            },
+            "toolu_42",
+        ),
+    ],
+)
+def test_capture_preserves_tool_call_identity_and_wire_arguments(response, call_id):
+    from openenv.harbor.contract import to_trace_entries
+
+    doc = _agent_doc(response)
+    doc["turns"][0].update(n_prompt=1, n_sampled=2, finish_reason="tool_calls")
+    turns = turns_from_document(doc)
+    entry = to_trace_entries(models.HarborRolloutResult(reward=1.0, turns=turns))[0]
+    call = entry["response"]["choices"][0]["message"]["tool_calls"][0]
+    assert call["id"] == call_id
+    assert json.loads(call["function"]["arguments"]) == {"n": 2}
 
 
 def test_turn_text_and_tool_calls_from_chat_completions():

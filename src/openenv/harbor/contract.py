@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from openenv.core.harness.capture.validate import validate_training_turn
@@ -39,16 +40,18 @@ def _openai_tool_calls(flat: list[dict[str, Any]]) -> list[dict[str, Any]]:
         name = call.get("name")
         if not name:
             continue
+        arguments = call.get("arguments", "")
+        # Anthropic tool_use blocks carry decoded input. Leave wire strings byte-for-byte intact.
+        if isinstance(arguments, dict):
+            arguments = json.dumps(arguments)
         out.append(
             {
-                # An id is required by the schema and is what pairs a call with its tool result. The
-                # capture does not keep the harness's own id, so a positional one is minted: within a
-                # single assistant message that is enough to keep the pairing unambiguous.
+                # Fall back to position only when the capture lacks the ID used by tool results.
                 "id": str(call.get("id") or f"call_{index}"),
                 "type": "function",
                 "function": {
                     "name": str(name),
-                    "arguments": call.get("arguments", ""),
+                    "arguments": arguments,
                 },
             }
         )
