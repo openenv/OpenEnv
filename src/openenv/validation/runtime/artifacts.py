@@ -322,6 +322,12 @@ def write_runtime_bundle(
     for name in (
         "runtime-plan.json",
         "session-telemetry.json",
+        "isolation-sequential-trace.json",
+        "isolation-sequential-evidence.json",
+        "isolation-sequential-telemetry.json",
+        "isolation-fresh-trace.json",
+        "isolation-fresh-evidence.json",
+        "isolation-fresh-telemetry.json",
         "replays.json",
         "discovery.json",
     ):
