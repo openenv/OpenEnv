@@ -206,6 +206,21 @@ class TestGenericEnvClientInstantiation:
         client = GenericEnvClient(base_url="ws://localhost:8000")
         assert client._ws_url == "ws://localhost:8000/ws"
 
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            (
+                "https://example.com/env/?route=a%2Fb&route=c/",
+                "wss://example.com/env/ws?route=a%2Fb&route=c/",
+            ),
+            ("ws://localhost:8000?env=echo#view", "ws://localhost:8000/ws?env=echo"),
+            ("localhost:8000/prefix/", "ws://localhost:8000/prefix/ws"),
+        ],
+    )
+    def test_websocket_endpoint_uses_base_path(self, url, expected):
+        client = GenericEnvClient(base_url=url)
+        assert client._ws_url == expected
+
     def test_instantiation_with_custom_timeouts(self):
         """Test custom timeout parameters."""
         client = GenericEnvClient(
