@@ -897,7 +897,7 @@ wheels = [
 
 [[package]]
 name = "openenv"
-version = "1.1.1.dev0"
+version = "1.2.0"
 source = { directory = "../../" }
 dependencies = [
     { name = "fastapi" },
