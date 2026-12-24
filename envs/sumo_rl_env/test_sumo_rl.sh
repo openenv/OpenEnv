@@ -10,7 +10,7 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo ""
 
 # Navigate to repo root
-cd /Users/sanyambhutani/GH/OpenEnv
+cd "$(dirname "$0")/../.."
 
 echo "📁 Working directory: $(pwd)"
 echo ""
@@ -25,7 +25,7 @@ if docker images | grep -q "envtorch-base.*latest"; then
 else
     echo "⚠️  envtorch-base:latest not found - building it now..."
     echo ""
-    docker build -t envtorch-base:latest -f src/core/containers/images/Dockerfile .
+    docker build -t envtorch-base:latest -f src/openenv/core/containers/images/Dockerfile .
     echo ""
     echo "✅ Base image built successfully"
 fi
@@ -38,7 +38,7 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo "⏳ This will take 5-10 minutes (installing SUMO)..."
 echo ""
 
-docker build -f envs/sumo_rl_env/server/Dockerfile -t sumo-rl-env:latest .
+docker build -f envs/sumo_rl_env/server/Dockerfile -t sumo-rl-env:latest envs/sumo_rl_env
 
 echo ""
 echo "✅ SUMO-RL environment built successfully"
