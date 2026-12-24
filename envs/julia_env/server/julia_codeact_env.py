@@ -39,6 +39,9 @@ logger = logging.getLogger("julia_env.codeact")
 # Thread-safe request counter for tracking
 _request_counter = itertools.count(1)
 
+# The count columns of Julia's test summary table, in the order it prints them.
+_SUMMARY_COLUMNS = ("Pass", "Fail", "Error", "Broken")
+
 
 def _detect_infinite_loop(code: str) -> tuple[bool, str]:
     """
@@ -342,12 +345,23 @@ class JuliaCodeActEnv(Environment):
         """
         Parse Julia test output to count passed/failed tests.
 
-        Julia's Test module outputs results like:
-        "Test Summary:      | Pass  Fail  Total  Time"
-        "Add function Tests |    1     1      2  1.5s"
+        Every top-level ``@testset`` prints its own summary table, and the row
+        right under the header is that testset's aggregate (the indented rows
+        below it are nested testsets, already counted in the aggregate)::
 
-        Also checks error messages:
-        "Some tests did not pass: 1 passed, 1 failed, 0 errored, 0 broken."
+            Test Summary: | Pass  Fail  Total  Time
+            part 1        |    1     1      2  1.5s
+
+        The counts are read after the ``|``, so digits in a testset's name are
+        not mistaken for them, and summed over the tables, so testsets that ran
+        before a failing one still count.
+
+        Julia also ends a failing run with "Some tests did not pass: 1 passed,
+        1 failed, 0 errored, 0 broken.", but that line only covers the testset
+        that raised it, so it is used only when no summary table was printed.
+
+        A broken test is an expected failure and counts as neither passed nor
+        failed; an errored test counts as failed.
 
         Args:
             stdout: Standard output from Julia execution
@@ -356,96 +370,38 @@ class JuliaCodeActEnv(Environment):
         Returns:
             Tuple of (tests_passed, tests_failed)
         """
-        # Combine stdout and stderr for analysis
+        output = stdout + "\n" + stderr
+        lines = output.split("\n")
+
         passed = 0
         failed = 0
-        output = stdout + "\n" + stderr
+        found_summary = False
+        for i, line in enumerate(lines):
+            if "Test Summary:" not in line or i + 1 >= len(lines):
+                continue
+            # Julia prints the count columns in this order, leaving out the ones
+            # that are zero everywhere in the table.
+            columns = [name for name in _SUMMARY_COLUMNS if name in line]
+            _, _, row = lines[i + 1].rpartition("|")
+            numbers = re.findall(r"\d+", row)
+            # The aggregate row fills every column of the header, then Total and Time.
+            if not columns or len(numbers) < len(columns) + 1:
+                continue
+            counts = dict(zip(columns, (int(number) for number in numbers)))
+            found_summary = True
+            passed += counts.get("Pass", 0)
+            failed += counts.get("Fail", 0) + counts.get("Error", 0)
 
-        # Method 1: Look for "Some tests did not pass" error message
-        # Pattern: "Some tests did not pass: X passed, Y failed, Z errored, W broken."
+        if found_summary:
+            return passed, failed
+
         error_pattern = r"Some tests did not pass:\s*(\d+)\s+passed,\s*(\d+)\s+failed,\s*(\d+)\s+errored"
         match = re.search(error_pattern, output)
-
         if match:
-            passed = int(match.group(1))
-            failed = int(match.group(2))
-            errored = int(match.group(3))
-            return passed, failed + errored  # Treat errors as failures
+            # Treat errors as failures.
+            return int(match.group(1)), int(match.group(2)) + int(match.group(3))
 
-        # Method 2: Look for Test Summary table
-        # Multiple possible formats:
-        # All pass:     "Test Summary: | Pass  Total  Time"
-        #               "My Tests     |    3      3  0.5s"
-        # Some fail:    "Test Summary: | Pass  Fail  Total  Time"
-        #               "My Tests     |    2     1      3  0.5s"
-        # All error:    "Test Summary: | Error  Total  Time"
-        #               "My Tests     |     3      3  0.9s"
-        # Mixed:        "Test Summary: | Pass  Fail  Error  Total  Time"
-        #               "My Tests     |    1     1      1      3  0.5s"
-        summary_lines = output.split("\n")
-        for i, line in enumerate(summary_lines):
-            if "Test Summary:" in line and i + 1 < len(summary_lines):
-                header_line = line
-                next_line = summary_lines[i + 1]
-
-                # Determine which columns are present
-                has_pass = "Pass" in header_line
-                has_fail = "Fail" in header_line
-                has_error = "Error" in header_line
-
-                # Extract all numbers from the line
-                all_numbers = re.findall(r"\d+", next_line)
-                if not all_numbers:
-                    continue
-
-                # Last number is always Total, second to last is Time (skip it)
-                # Extract based on which columns exist
-                if has_pass and has_fail and has_error:
-                    # Pass  Fail  Error  Total  Time
-                    if len(all_numbers) >= 5:
-                        passed = int(all_numbers[0])
-                        failed = int(all_numbers[1]) + int(
-                            all_numbers[2]
-                        )  # Fail + Error
-                        return passed, failed
-                elif has_pass and has_fail:
-                    # Pass  Fail  Total  Time
-                    if len(all_numbers) >= 4:
-                        passed = int(all_numbers[0])
-                        failed = int(all_numbers[1])
-                        return passed, failed
-                elif has_pass and has_error:
-                    # Pass  Error  Total  Time
-                    if len(all_numbers) >= 4:
-                        passed = int(all_numbers[0])
-                        failed = int(all_numbers[1])  # Treat errors as failures
-                        return passed, failed
-                elif has_fail and has_error:
-                    # Fail  Error  Total  Time (no passes)
-                    if len(all_numbers) >= 4:
-                        passed = 0
-                        failed = int(all_numbers[0]) + int(all_numbers[1])
-                        return passed, failed
-                elif has_pass:
-                    # Pass  Total  Time (no failures/errors)
-                    if len(all_numbers) >= 3:
-                        passed = int(all_numbers[0])
-                        failed = 0
-                        return passed, failed
-                elif has_error:
-                    # Error  Total  Time (all errors, no passes)
-                    if len(all_numbers) >= 3:
-                        passed = 0
-                        failed = int(all_numbers[0])  # Treat all errors as failures
-                        return passed, failed
-                elif has_fail:
-                    # Fail  Total  Time (all failures, no passes)
-                    if len(all_numbers) >= 3:
-                        passed = 0
-                        failed = int(all_numbers[0])
-                        return passed, failed
-
-        return passed, failed
+        return 0, 0
 
     def _calculate_reward(
         self, code_compiles: bool, tests_passed: int, tests_failed: int

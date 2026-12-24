@@ -185,6 +185,75 @@ class TestJuliaSafetyTransform:
         assert "safety_violation" in obs.metadata
 
 
+def _parse(stdout, stderr=""):
+    """Run the test-report parser without starting Julia."""
+    from julia_env.server import JuliaCodeActEnv
+
+    env = object.__new__(JuliaCodeActEnv)
+    return env._parse_test_results(stdout, stderr)
+
+
+class TestParseTestResults:
+    """Count the tests Julia reported, from its own output (Julia 1.11)."""
+
+    def test_counts_every_top_level_testset(self):
+        """A testset that ran before a failing one still counts."""
+        stdout = (
+            "Test Summary: | Pass  Total  Time\n"
+            "part 1        |    3      3  0.0s\n"
+            "part 2: Test Failed at runtests.jl:12\n"
+            "  Expression: add(1, 1) == 3\n"
+            "   Evaluated: 2 == 3\n"
+            "Test Summary: | Fail  Total  Time\n"
+            "part 2        |    1      1  0.1s\n"
+        )
+        stderr = (
+            "ERROR: LoadError: Some tests did not pass: 0 passed, 1 failed, "
+            "0 errored, 0 broken.\n"
+        )
+
+        assert _parse(stdout, stderr) == (3, 1)
+
+    @pytest.mark.parametrize("name", ["add2 numbers", "add2 | part 4"])
+    def test_digits_in_a_testset_name_are_not_counts(self, name):
+        stdout = f"Test Summary: | Pass  Total  Time\n{name}  |    3      3  0.0s\n"
+
+        assert _parse(stdout) == (3, 0)
+
+    def test_nested_rows_are_not_counted_twice(self):
+        stdout = (
+            "Test Summary: | Pass  Fail  Total  Time\n"
+            "suite         |    1     1      2  0.1s\n"
+            "  part 1      |    1            1  0.0s\n"
+            "  part 2      |          1      1  0.1s\n"
+        )
+        stderr = (
+            "ERROR: LoadError: Some tests did not pass: 1 passed, 1 failed, "
+            "0 errored, 0 broken.\n"
+        )
+
+        assert _parse(stdout, stderr) == (1, 1)
+
+    def test_errors_count_as_failures_and_broken_tests_do_not(self):
+        stdout = (
+            "Test Summary: | Pass  Fail  Error  Broken  Total  Time\n"
+            "suite         |    2     1      1       1      5  0.3s\n"
+        )
+
+        assert _parse(stdout) == (2, 2)
+
+    def test_falls_back_to_the_error_line_without_a_summary(self):
+        stderr = (
+            "ERROR: LoadError: Some tests did not pass: 2 passed, 1 failed, "
+            "1 errored, 0 broken.\n"
+        )
+
+        assert _parse("", stderr) == (2, 2)
+
+    def test_no_test_output_counts_nothing(self):
+        assert _parse("Hello, Julia!\n") == (0, 0)
+
+
 def test_process_pool_failed_init_cleans_up(monkeypatch):
     """__del__ must not raise when __init__ fails before the pool is set up."""
     import gc
@@ -290,6 +359,34 @@ class TestJuliaCodeActEnv:
 
         assert obs.tests_passed == 0
         assert obs.tests_failed == 1
+
+    def test_step_with_several_testsets(self):
+        """Tests that passed before a failing testset still count."""
+        from julia_env import JuliaAction
+        from julia_env.server import JuliaCodeActEnv
+
+        env = JuliaCodeActEnv(use_process_pool=False)
+        env.reset()
+
+        action = JuliaAction(
+            core_code="add(a, b) = a + b",
+            test_code="""
+            using Test
+            @testset "part 1" begin
+                @test add(1, 2) == 3
+                @test add(2, 2) == 4
+                @test add(3, 3) == 6
+            end
+            @testset "part 2" begin
+                @test add(1, 1) == 3  # This will fail
+            end
+            """,
+        )
+        obs = env.step(action)
+
+        assert obs.tests_passed == 3
+        assert obs.tests_failed == 1
+        assert obs.reward == 0.75
 
     def test_step_compilation_error(self):
         """Test executing Julia code with syntax error."""
