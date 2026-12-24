@@ -29,8 +29,14 @@ def _openai_tool_calls(flat: list[dict[str, Any]]) -> list[dict[str, Any]]:
     `_decode_tool_call_arguments` parses it before rendering, so parsing it here would hand the
     template a dict it does not expect.
     """
+    calls = flat or []
+    captured_ids = {
+        str(call["id"]) for call in calls if isinstance(call, dict) and call.get("id")
+    }
+    # Reserve every positional fallback, including positions later in this message.
+    next_id = len(calls)
     out: list[dict[str, Any]] = []
-    for index, call in enumerate(flat or []):
+    for index, call in enumerate(calls):
         if not isinstance(call, dict):
             continue
         # Already nested (a future capture change, or another dialect): pass it through untouched.
@@ -44,10 +50,15 @@ def _openai_tool_calls(flat: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # Anthropic tool_use blocks carry decoded input. Leave wire strings byte-for-byte intact.
         if isinstance(arguments, dict):
             arguments = json.dumps(arguments)
+        call_id = call.get("id")
+        if not call_id:
+            call_id = f"call_{index}"
+            while call_id in captured_ids:
+                call_id = f"call_{next_id}"
+                next_id += 1
         out.append(
             {
-                # Fall back to position only when the capture lacks the ID used by tool results.
-                "id": str(call.get("id") or f"call_{index}"),
+                "id": str(call_id),
                 "type": "function",
                 "function": {
                     "name": str(name),

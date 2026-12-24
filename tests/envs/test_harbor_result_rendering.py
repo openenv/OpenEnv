@@ -176,6 +176,35 @@ def test_capture_preserves_tool_call_identity_and_wire_arguments(response, call_
     assert json.loads(call["function"]["arguments"]) == {"n": 2}
 
 
+@pytest.mark.parametrize(
+    "ids",
+    [
+        ["call_1", None],
+        [None, "call_0"],
+        [None, "call_0", None, "call_2", "call_5"],
+        [None, None],
+    ],
+)
+def test_fallback_ids_do_not_collide_with_captured_calls(ids):
+    from openenv.harbor.contract import to_trace_entries
+
+    calls = []
+    for call_id in ids:
+        call = {"function": {"name": "read", "arguments": "{}"}}
+        if call_id is not None:
+            call["id"] = call_id
+        calls.append(call)
+    doc = _agent_doc({"tool_calls": calls})
+    doc["turns"][0].update(n_prompt=1, n_sampled=2, finish_reason="tool_calls")
+    turns = turns_from_document(doc)
+    entry = to_trace_entries(models.HarborRolloutResult(reward=1.0, turns=turns))[0]
+    exported = entry["response"]["choices"][0]["message"]["tool_calls"]
+    assert len({call["id"] for call in exported}) == len(ids)
+    for index, original in enumerate(ids):
+        if original is not None or f"call_{index}" not in ids:
+            assert exported[index]["id"] == (original or f"call_{index}")
+
+
 def test_turn_text_and_tool_calls_from_chat_completions():
     turns = turns_from_document(
         _agent_doc(
