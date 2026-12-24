@@ -197,9 +197,18 @@ class TestInspectAIHarnessRun:
         assert kwargs["epochs"] == 3
         assert kwargs["model_base_url"] == "https://example.test/v1"
 
+    @pytest.mark.parametrize("limit", [2, (1, 3)])
+    def test_limit_is_independent_of_sample_concurrency(self, limit):
+        _, mock_eval = self._run_harness(
+            {"model": "mockllm/model", "limit": limit, "max_samples": 1}
+        )
+        assert mock_eval.call_args.kwargs["limit"] == limit
+        assert mock_eval.call_args.kwargs["max_samples"] == 1
+
     def test_none_optional_kwargs_omitted(self):
         _, mock_eval = self._run_harness({"model": "openai/gpt-4o"})
         _, kwargs = mock_eval.call_args
+        assert "limit" not in kwargs
         assert "max_samples" not in kwargs
         assert "max_connections" not in kwargs
         assert "temperature" not in kwargs
