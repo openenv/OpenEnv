@@ -27,6 +27,8 @@ PROFILE_VERSION = "0.1-draft"
 ENVIRONMENT_MEDIA_TYPE = "application/vnd.openenv.environment-card+json"
 ARD_CONTEXT = "https://agenticresourcediscovery.org/context/v1"
 SIMULATION_CONTROLS = frozenset({"reset", "step", "state", "get_state"})
+# `openenv-core` is the distribution name OpenEnv used before `openenv`.
+OPENENV_DISTRIBUTIONS = frozenset({"openenv", "openenv-core"})
 MAX_CATALOG_BYTES = 16 * 1024 * 1024
 
 NonEmpty = Annotated[
@@ -266,9 +268,9 @@ class EnvironmentCard(ProfileModel):
     def declared_requirement(cls, value: str | None) -> str | None:
         if value is not None:
             requirement = Requirement(value)
-            if canonicalize_name(requirement.name) != "openenv":
+            if canonicalize_name(requirement.name) not in OPENENV_DISTRIBUTIONS:
                 raise ValueError(
-                    "framework_requirement must declare the openenv package"
+                    "framework_requirement must declare openenv or openenv-core"
                 )
         return value
 
