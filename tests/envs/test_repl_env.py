@@ -288,6 +288,66 @@ class TestREPLEnvironment:
         assert obs.done
         assert "Maximum iterations" in obs.result.stdout
 
+    @pytest.mark.parametrize("max_iterations", [2, 3])
+    def test_last_step_runs_its_code(self, max_iterations):
+        """The step that reaches max_iterations still runs and can answer."""
+        env = REPLEnvironment(max_iterations=max_iterations)
+        env.reset(expected_answer="42")
+        for _ in range(max_iterations - 1):
+            env.step(REPLAction(code="x = 41"))
+        obs = env.step(REPLAction(code="print(f'FINAL({x + 1})')"))
+        assert obs.done
+        assert obs.metadata["final_answer"] == "42"
+        assert obs.reward == 1.0
+
+    def test_single_step_budget_runs_the_step(self):
+        """With max_iterations=1 the only step still runs."""
+        env = REPLEnvironment(max_iterations=1)
+        env.reset(expected_answer="42")
+        obs = env.step(REPLAction(code="print('FINAL(42)')"))
+        assert obs.done
+        assert obs.metadata["final_answer"] == "42"
+        assert obs.reward == 1.0
+
+    def test_last_step_partial_answer_is_kept(self):
+        """A partial answer written on the last step is used at the limit."""
+        env = REPLEnvironment(max_iterations=2)
+        env.reset()
+        env.step(REPLAction(code="x = 1"))
+        obs = env.step(REPLAction(code="answer['content'] = 'partial'"))
+        assert obs.done
+        assert "Maximum iterations" in obs.result.stdout
+        assert obs.metadata["final_answer"] == "partial"
+
+    def test_steps_past_the_limit_do_not_run(self):
+        """A step after the limit ends the episode without running its code."""
+        env = REPLEnvironment(max_iterations=1)
+        env.reset()
+        assert env.step(REPLAction(code="x = 1")).done
+        obs = env.step(REPLAction(code="x = 2"))
+        assert obs.done
+        assert "Maximum iterations" in obs.result.stdout
+        assert env._executor.get_variable("x") == 1
+
+    @pytest.mark.parametrize(
+        "max_iterations, first, second",
+        [
+            (2, "answer['content'] = 'draft'\nprint('FINAL(42)')", "x = 1"),
+            (2, "print('FINAL(42)')", "answer['content'] = 'partial'"),
+            (1, "answer['content'] = 'draft'\nprint('FINAL(42)')", "x = 1"),
+        ],
+    )
+    def test_limit_keeps_earlier_final_answer(self, max_iterations, first, second):
+        """Hitting the limit after a final answer does not replace it."""
+        env = REPLEnvironment(max_iterations=max_iterations)
+        env.reset(expected_answer="42")
+        assert env.step(REPLAction(code=first)).done
+        obs = env.step(REPLAction(code=second))
+        assert obs.done
+        assert obs.metadata["final_answer"] == "42"
+        assert env.state.final_answer == "42"
+        assert obs.reward == 1.0
+
     def test_state_property(self):
         """Test state property."""
         env = REPLEnvironment(context="test")
