@@ -53,6 +53,20 @@ except ImportError:  # Windows: no advisory locks, keep gradio's unlocked downlo
 logger = logging.getLogger(__name__)
 
 
+def _drain_pipe(pipe, label: str) -> None:
+    try:
+        for line in pipe:
+            text = (
+                line.decode(errors="replace") if isinstance(line, bytes) else line
+            ).rstrip()
+            if any(marker in text.lower() for marker in ("error", "failed", "warn")):
+                logger.warning("%s: %s", label, text[:1000])
+            else:
+                logger.debug("%s: %s", label, text[:1000])
+    except (OSError, ValueError):
+        pass  # The owner may close the pipe during shutdown.
+
+
 class ForwardingError(RuntimeError):
     """Raised when a forwarder cannot be established. Never returns a half-open forward.
 
@@ -203,25 +217,15 @@ class GradioForwarder(PortForwarder):
             )
         for pipe in (self._tunnel.proc.stdout, self._tunnel.proc.stderr):
             if pipe is not None:
-                reader = threading.Thread(target=self._drain, args=(pipe,), daemon=True)
+                reader = threading.Thread(
+                    target=_drain_pipe,
+                    args=(pipe, "gradio tunnel"),
+                    daemon=True,
+                )
                 reader.start()
                 self._readers.append(reader)
         self._local_port, self._url = local_port, url
         return url
-
-    @staticmethod
-    def _drain(pipe) -> None:
-        try:
-            for line in iter(pipe.readline, b""):
-                text = line.decode(errors="replace").rstrip()
-                if any(
-                    marker in text.lower() for marker in ("error", "failed", "warn")
-                ):
-                    logger.warning("gradio tunnel: %s", text[:1000])
-                else:
-                    logger.debug("gradio tunnel: %s", text[:1000])
-        except (OSError, ValueError):
-            pass  # The owner may close the pipe during shutdown.
 
     def stop(self) -> None:
         if self._tunnel is not None:
@@ -269,6 +273,7 @@ class CloudflareForwarder(PortForwarder):
         self._binary = binary
         self._startup_timeout_s = startup_timeout_s
         self._proc: subprocess.Popen | None = None
+        self._reader: threading.Thread | None = None
 
     @classmethod
     def preflight(cls, binary: str = "cloudflared") -> None:
@@ -278,8 +283,18 @@ class CloudflareForwarder(PortForwarder):
                 "binary because frpc ships with gradio."
             )
 
+    def _start_drain(self) -> None:
+        if self._proc is not None and self._proc.stdout is not None:
+            self._reader = threading.Thread(
+                target=_drain_pipe,
+                args=(self._proc.stdout, "cloudflare tunnel"),
+                daemon=True,
+            )
+            self._reader.start()
+
     def start(self, local_port: int, *, local_host: str = "127.0.0.1") -> str:
         self.preflight(self._binary)
+        self.stop()
         target = f"http://{local_host}:{local_port}"
 
         if self._tunnel_name:
@@ -295,6 +310,7 @@ class CloudflareForwarder(PortForwarder):
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            errors="replace",
             bufsize=1,
             universal_newlines=True,
         )
@@ -302,6 +318,7 @@ class CloudflareForwarder(PortForwarder):
 
         # A named forwards serves a hostname we already know, so there is nothing to parse.
         if self._tunnel_name and self._hostname:
+            self._start_drain()
             self._url = f"https://{self._hostname}"
             return self._url
 
@@ -312,6 +329,7 @@ class CloudflareForwarder(PortForwarder):
                 f"cloudflared printed no forward URL within {self._startup_timeout_s:.0f}s. "
                 "Check that the binary can reach Cloudflare, or use GradioForwarder."
             )
+        self._start_drain()
         self._url = url
         return url
 
@@ -345,14 +363,25 @@ class CloudflareForwarder(PortForwarder):
                 return match.group(0)
 
     def stop(self) -> None:
-        proc, self._proc, self._url = self._proc, None, None
-        if proc is None or proc.poll() is not None:
+        proc, reader = self._proc, self._reader
+        self._proc = None
+        self._reader = None
+        self._url = None
+        if proc is None:
             return
-        proc.terminate()
         try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+        finally:
+            if reader is not None:
+                reader.join(timeout=1)
+            if proc.stdout is not None:
+                proc.stdout.close()
 
 
 _FORWARDERS: dict[str, type[PortForwarder]] = {
