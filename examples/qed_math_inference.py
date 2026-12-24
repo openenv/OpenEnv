@@ -10,7 +10,7 @@ Prerequisites
 -------------
 1. Build the QED Math Docker image::
 
-       docker build -f envs/qed_math_env/server/Dockerfile -t qed-math-env:latest .
+       docker build -f envs/qed_math_env/server/Dockerfile -t qed-math-env:latest envs/qed_math_env
 
 2. Run the container::
 
