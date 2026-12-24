@@ -1602,6 +1602,17 @@ class TestAnalysisCredit:
         assert grade(self.task, action).breakdown["issue_detection"] == 0.0
 
     @pytest.mark.parametrize(
+        "suggestion",
+        [
+            {"issue_type": None, "description": "function on column", "fix": None},
+            {"issue_type": None, "description": None, "fix": "function on column"},
+        ],
+    )
+    def test_null_fields_do_not_pad_a_bare_keyword(self, suggestion):
+        action = SQLOptimAction(suggestions=[suggestion])
+        assert grade(self.task, action).breakdown["issue_detection"] == 0.0
+
+    @pytest.mark.parametrize(
         "task, issue_type, description, fix",
         [
             (

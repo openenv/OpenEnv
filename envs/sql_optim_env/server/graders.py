@@ -141,12 +141,12 @@ def _match_issues(
     candidates = {}
     seen = set()
     for i, suggestion in enumerate(suggestions):
-        detail = f"{suggestion.get('description', '')} {suggestion.get('fix', '')}"
+        detail = f"{suggestion.get('description') or ''} {suggestion.get('fix') or ''}"
         detail = " ".join(detail.lower().split())
         if not detail or detail in seen or detail in _KEYWORDS:
             continue
         seen.add(detail)
-        issue_type = " ".join(str(suggestion.get("issue_type", "")).lower().split())
+        issue_type = " ".join(str(suggestion.get("issue_type") or "").lower().split())
         text = f"{issue_type} {detail}"
         if not _is_keyword_list(text):
             candidates[i] = [
