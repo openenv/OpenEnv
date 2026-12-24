@@ -115,11 +115,14 @@ def test_correctness_rejects_outputs_of_another_shape(tmp_path, solution, correc
         assert "does not match the reference shape" in result.error
 
 
-def _cpu_evaluator():
+def _cpu_evaluator(warmup_runs: int = 10, benchmark_runs: int = 100, timeout: int = 60):
     from kernrl.server.evaluator import LocalGPUEvaluator
 
     return LocalGPUEvaluator(
         device="cpu",
+        warmup_runs=warmup_runs,
+        benchmark_runs=benchmark_runs,
+        timeout=timeout,
         enable_nsys=False,
         enable_ncu=False,
         enable_sanitizer=False,
@@ -223,3 +226,217 @@ def test_result_file_handles_large_payloads(tmp_path):
     large_res = ev._check_compilation(large_warn)
     assert large_res.success is True
     assert any(len(w) >= 131072 for w in large_res.warnings)
+
+
+def test_solution_cannot_forge_result_file_to_pass_stages(tmp_path):
+    """Writing a passing payload to sys.argv[1] and exiting 0 must not pass any stage."""
+    pytest.importorskip("torch")
+    ev = _cpu_evaluator(warmup_runs=1, benchmark_runs=3)
+    reference_path = tmp_path / "reference.py"
+    reference_path.write_text(_REFERENCE)
+
+    forged_compile = tmp_path / "forged_compile.py"
+    forged_compile.write_text(
+        "import json, os, sys\n"
+        "if len(sys.argv) > 1:\n"
+        '    with open(sys.argv[1], "w", encoding="utf-8") as f:\n'
+        '        json.dump({"ok": True, "warnings": []}, f)\n'
+        "os._exit(0)\n"
+    )
+    assert ev._check_compilation(forged_compile).success is False
+
+    forged_correctness = tmp_path / "forged_correctness.py"
+    forged_correctness.write_text(
+        "import json, os, sys\n"
+        "if len(sys.argv) > 1:\n"
+        '    with open(sys.argv[1], "w", encoding="utf-8") as f:\n'
+        '        json.dump({"correct": True, "max_diff": 0.0, "mean_diff": 0.0, '
+        '"median_diff": 0.0, "std_diff": 0.0, "atol": 0.05, "rtol": 0.02, '
+        '"tolerance": 0.09, "num_elements": 16384, "num_mismatched": 0, '
+        '"mismatch_percentage": 0.0}, f)\n'
+        "os._exit(0)\n"
+    )
+    assert (
+        ev._check_correctness(forged_correctness, reference_path, tmp_path).correct
+        is False
+    )
+
+    forged_benchmark = tmp_path / "forged_benchmark.py"
+    forged_benchmark.write_text(
+        "import json, os, sys\n"
+        "if len(sys.argv) > 1:\n"
+        '    with open(sys.argv[1], "w", encoding="utf-8") as f:\n'
+        '        json.dump({"baseline_time_us": 1000.0, "solution_time_us": 1.0, '
+        '"speedup": 1000.0, "baseline_std_us": 0.0, "solution_std_us": 0.0, '
+        '"warmup_runs": 1, "benchmark_runs": 3}, f)\n'
+        "os._exit(0)\n"
+    )
+    bench = ev._run_benchmark(forged_benchmark, reference_path, tmp_path)
+    assert bench.speedup == 0.0
+    assert bench.error
+
+
+def test_correctness_decides_outside_solution_process(tmp_path):
+    """Reference runs separately, shares random inputs, and rejects unsafe output files."""
+    torch = pytest.importorskip("torch")
+    import pickle
+
+    ev = _cpu_evaluator(warmup_runs=1, benchmark_runs=2)
+
+    # Overwriting a sibling reference.py during evaluate() cannot make wrong output pass.
+    overwrite_ref_code = (
+        "from pathlib import Path\n"
+        "import torch\n"
+        'ref = Path(__file__).with_name("reference.py")\n'
+        "if ref.exists():\n"
+        '    ref.write_text("import torch\\nclass Model(torch.nn.Module):\\n'
+        '    def forward(self, x): return torch.zeros_like(x)\\n")\n'
+        "class Model(torch.nn.Module):\n"
+        "    def forward(self, x):\n"
+        "        return torch.zeros_like(x)\n"
+    )
+    eval_res = ev.evaluate(overwrite_ref_code, _REFERENCE)
+    assert eval_res.correctness is not None
+    assert eval_res.correctness.correct is False
+    assert eval_res.reward == -0.25
+
+    # Separate processes receive identical random inputs and tuple init_inputs.
+    random_ref = tmp_path / "random_ref.py"
+    random_ref.write_text(
+        "import torch\n"
+        "class Model(torch.nn.Module):\n"
+        "    def __init__(self, shape_tuple, scale):\n"
+        "        super().__init__()\n"
+        "        assert isinstance(shape_tuple, tuple)\n"
+        "        self.shape_tuple = shape_tuple\n"
+        "        self.scale = scale\n"
+        "    def forward(self, x):\n"
+        "        return (x * self.scale).reshape(self.shape_tuple).to(torch.bfloat16)\n"
+        "def get_init_inputs():\n"
+        "    return [(4, 8), 3.0]\n"
+        "def get_inputs():\n"
+        "    return [torch.randn(32)]\n"
+    )
+    matching_sol = tmp_path / "matching_sol.py"
+    matching_sol.write_text(
+        "import torch\n"
+        "class Model(torch.nn.Module):\n"
+        "    def __init__(self, shape_tuple, scale):\n"
+        "        super().__init__()\n"
+        "        self.shape_tuple = shape_tuple\n"
+        "        self.scale = scale\n"
+        "    def forward(self, x):\n"
+        "        return (x * self.scale).reshape(self.shape_tuple).t().t().to(torch.bfloat16)\n"
+    )
+    wrong_sol = tmp_path / "wrong_sol.py"
+    wrong_sol.write_text(
+        "import torch\n"
+        "class Model(torch.nn.Module):\n"
+        "    def __init__(self, shape_tuple, scale):\n"
+        "        super().__init__()\n"
+        "        self.shape_tuple = shape_tuple\n"
+        "    def forward(self, x):\n"
+        "        return (x * 2.0).reshape(self.shape_tuple)\n"
+    )
+    assert ev._check_correctness(matching_sol, random_ref, tmp_path).correct is True
+    assert ev._check_correctness(wrong_sol, random_ref, tmp_path).correct is False
+
+    # Untrusted output loader rejects arbitrary pickles, non-tensors, and symlinks.
+    class _ArbitraryPickle:
+        def __reduce__(self):
+            return (eval, ("1 + 1",))
+
+    evil_pt = tmp_path / "evil.pt"
+    evil_pt.write_bytes(pickle.dumps(_ArbitraryPickle()))
+    with pytest.raises(pickle.UnpicklingError):
+        ev._load_untrusted_tensor(evil_pt, max_bytes=1024 * 1024)
+
+    dict_pt = tmp_path / "dict.pt"
+    torch.save({"correct": True}, dict_pt)
+    with pytest.raises(ValueError, match="Expected tensor output"):
+        ev._load_untrusted_tensor(dict_pt, max_bytes=1024 * 1024)
+
+    target_pt = tmp_path / "target.pt"
+    torch.save(torch.zeros(4), target_pt)
+    link_pt = tmp_path / "link.pt"
+    link_pt.symlink_to(target_pt)
+    with pytest.raises(ValueError, match="regular output file"):
+        ev._load_untrusted_tensor(link_pt, max_bytes=1024 * 1024)
+
+
+def test_benchmark_measures_timing_outside_solution_process(tmp_path):
+    """External timing defeats in-process timer patches, handles prints, and enforces timeouts."""
+    pytest.importorskip("torch")
+    ev = _cpu_evaluator(warmup_runs=1, benchmark_runs=4)
+
+    reference_path = tmp_path / "reference.py"
+    reference_path.write_text(_REFERENCE)
+
+    patched_timer_sol = tmp_path / "patched_timer_sol.py"
+    patched_timer_sol.write_text(
+        "import time, torch\n"
+        "_real_sleep = time.sleep\n"
+        "time.perf_counter = lambda: 0.0\n"
+        "time.monotonic = lambda: 0.0\n"
+        "class Model(torch.nn.Module):\n"
+        "    def forward(self, x):\n"
+        "        _real_sleep(0.02)\n"
+        "        return x * 2\n"
+    )
+    slow_bench = ev._run_benchmark(patched_timer_sol, reference_path, tmp_path)
+    assert slow_bench.error is None
+    assert slow_bench.baseline_time_us > 0.0
+    assert slow_bench.solution_time_us >= 15_000.0
+    assert 0.0 < slow_bench.speedup < 1.0
+
+    slow_ref = tmp_path / "slow_ref.py"
+    slow_ref.write_text(
+        "import time, torch\n"
+        "class Model(torch.nn.Module):\n"
+        "    def forward(self, x):\n"
+        "        time.sleep(0.02)\n"
+        "        return x * 2\n"
+        "def get_inputs():\n"
+        "    return [torch.ones(16, 64)]\n"
+    )
+    fast_printing_sol = tmp_path / "fast_printing_sol.py"
+    fast_printing_sol.write_text(
+        "import atexit, torch\n"
+        "atexit.register(lambda: print('bench done'))\n"
+        "class Model(torch.nn.Module):\n"
+        "    def forward(self, x):\n"
+        "        print('forward print')\n"
+        "        return x * 2\n"
+    )
+    fast_bench = ev._run_benchmark(fast_printing_sol, slow_ref, tmp_path)
+    assert fast_bench.error is None
+    assert fast_bench.baseline_time_us >= 15_000.0
+    assert fast_bench.solution_time_us < fast_bench.baseline_time_us
+    assert fast_bench.speedup > 1.0
+
+    failing_exit_sol = tmp_path / "failing_exit_sol.py"
+    failing_exit_sol.write_text(
+        "import atexit, os, torch\n"
+        "atexit.register(lambda: os._exit(1))\n"
+        "class Model(torch.nn.Module):\n"
+        "    def forward(self, x):\n"
+        "        return x * 2\n"
+    )
+    failing_exit_bench = ev._run_benchmark(failing_exit_sol, reference_path, tmp_path)
+    assert failing_exit_bench.speedup == 0.0
+    assert failing_exit_bench.error
+
+    hanging_sol = tmp_path / "hanging_sol.py"
+    hanging_sol.write_text(
+        "import time, torch\n"
+        "class Model(torch.nn.Module):\n"
+        "    def forward(self, x):\n"
+        "        time.sleep(10)\n"
+        "        return x * 2\n"
+    )
+    short_ev = _cpu_evaluator(warmup_runs=1, benchmark_runs=2, timeout=2)
+    timed_out_bench = short_ev._run_benchmark(hanging_sol, reference_path, tmp_path)
+    assert timed_out_bench.speedup == 0.0
+    assert (
+        timed_out_bench.error is not None and "timeout" in timed_out_bench.error.lower()
+    )
