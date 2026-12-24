@@ -284,6 +284,21 @@ class TestTrajectoryRubricStateSerialization:
         assert rubric.gamma == 0.9
         assert rubric.intermediate_reward == 0.2
 
+    @pytest.mark.parametrize("gamma", [-0.1, 1.5, float("nan")])
+    def test_invalid_checkpoint_leaves_configuration_unchanged(self, gamma):
+        rubric = WinLossRubric(gamma=0.9, intermediate_reward=0.1)
+        original = rubric.state_dict()
+
+        with pytest.raises(ValueError, match="gamma must be"):
+            rubric.load_state_dict({"gamma": gamma, "intermediate_reward": 0.5})
+
+        assert rubric.state_dict() == original
+
+    def test_partial_checkpoint_preserves_gamma(self):
+        rubric = WinLossRubric(gamma=0.9)
+        rubric.load_state_dict({"intermediate_reward": 0.5})
+        assert rubric.state_dict() == {"gamma": 0.9, "intermediate_reward": 0.5}
+
 
 class TestTrajectoryRubricHooks:
     """Test that hooks work with trajectory rubrics."""
