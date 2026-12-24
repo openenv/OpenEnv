@@ -516,6 +516,42 @@ def test_a_new_session_goes_to_the_server_with_the_fewest_open():
         session.close()
 
 
+@pytest.mark.parametrize(
+    ("capacities", "expected"),
+    [([1, 3], "bbab"), ([3, 1], "aaba"), ([2, 2], "abab")],
+)
+def test_server_capacities_fill_available_slots_before_overloading_a_server(
+    capacities, expected
+):
+    """With 1 and 3 slots, alternating servers would refuse the third session."""
+    from contextlib import ExitStack
+
+    urls = ["http://a", "http://b"]
+    factory = harness.HarborSessionFactory(",".join(urls), server_capacities=capacities)
+    with ExitStack() as stack:
+        clients = []
+        for name in expected:
+            client = factory.new_client()
+            stack.callback(client.close)
+            clients.append(client)
+            assert client.base_url == f"http://{name}"
+
+        # Once the pool is full, the next client should take the newly freed slot.
+        clients[0].close()
+        replacement = factory.new_client()
+        stack.callback(replacement.close)
+        assert replacement.base_url == clients[0].base_url
+    assert factory._open == [0, 0]
+
+
+@pytest.mark.parametrize(
+    "capacities", [[], [1], [1, 2, 3], [0, 1], [1, -1], [True, 1], [1, 1.5]]
+)
+def test_invalid_server_capacities_fail_before_the_first_rollout(capacities):
+    with pytest.raises(ValueError, match="server_capacities"):
+        harness.HarborSessionFactory("http://a,http://b", server_capacities=capacities)
+
+
 def test_direct_client_close_releases_load_and_live_factory_pickles(monkeypatch):
     import pickle
 
