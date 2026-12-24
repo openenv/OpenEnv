@@ -659,7 +659,14 @@ def _read_output(path, root):
         if current.is_symlink():
             raise NativeEvidenceError("native output may not contain symbolic links")
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        # O_NOFOLLOW and O_NONBLOCK are POSIX-only constants. Neither protects
+        # anything extra on a platform that lacks it: the walk above already
+        # rejected every symlink in the path, and a platform without FIFOs
+        # cannot block on a writer here.
+        flags = (
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        )
+        fd = os.open(path, flags)
     except FileNotFoundError:
         return None
     with os.fdopen(fd, "rb") as stream:
