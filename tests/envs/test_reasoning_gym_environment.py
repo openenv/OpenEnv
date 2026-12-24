@@ -111,6 +111,35 @@ class TestReasoningGymEnvironment:
         assert env._dataset_seed == 99
         assert env._dataset_size == 5
 
+    def test_reset_with_seed_only_is_reproducible(self):
+        """Test that the same seed gives the same question, without a dataset_name."""
+        env = ReasoningGymEnvironment()
+
+        assert env.reset(seed=0).question == env.reset(seed=0).question
+        assert env._dataset_seed == 0
+
+    def test_reset_with_seed_only_differs_by_seed(self):
+        """Test that new envs given different seeds start from different questions."""
+        questions = {ReasoningGymEnvironment().reset(seed=s).question for s in range(5)}
+
+        assert len(questions) > 1
+
+    def test_reset_with_seed_only_keeps_current_dataset(self):
+        """Test that a seed-only reset rebuilds the current dataset with the new seed."""
+        env = ReasoningGymEnvironment()
+        config = {"min_animals": 5, "max_animals": 15}
+        first = env.reset(
+            dataset_name="leg_counting", dataset_config=config, seed=7, size=5
+        ).question
+
+        env.reset(seed=3)
+        assert (env._dataset_seed, env._dataset_size, env._dataset_config) == (
+            3,
+            5,
+            config,
+        )
+        assert env.reset(seed=7).question == first
+
     def test_reset_missing_seed_raises_error(self):
         """Test that reset without seed raises ValueError."""
         env = ReasoningGymEnvironment()
