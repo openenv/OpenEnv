@@ -51,9 +51,12 @@ class WebSearchEnvironment(Environment):
         self._state = State(episode_id=str(uuid4()), step_count=0)
         self._reset_count = 0
 
-        # Serper is the default provider; WEBSEARCH_PROVIDER=keenable opts into Keenable.
+        # Serper is the default provider; WEBSEARCH_PROVIDER opts into another one.
         provider = (os.environ.get("WEBSEARCH_PROVIDER") or "serper").strip().lower()
-        key_name = "KEENABLE_API_KEY" if provider == "keenable" else "SERPER_API_KEY"
+        key_name = {
+            "keenable": "KEENABLE_API_KEY",
+            "searchapi": "SEARCHAPI_API_KEY",
+        }.get(provider, "SERPER_API_KEY")
         api_key = os.environ.get(key_name)
 
         # Log API key status for debugging (without exposing the full key)
