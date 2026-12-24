@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=45", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openenv-gstr3b-env"
+version = "0.1.0"
+description = "GSTR-3B environment for OpenEnv - file India's monthly GST return from a month of invoices"
+requires-python = ">=3.10"
+dependencies = [
+    "openenv>=0.2.3",
+    "fastapi>=0.115.0",
+    "fastmcp>=2.0.0",
+    "pydantic>=2.0.0",
+    "uvicorn>=0.24.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0"]
+
+[project.scripts]
+server = "gstr3b_env.server.app:main"
+
+[tool.setuptools]
+packages = ["gstr3b_env", "gstr3b_env.server", "gstr3b_env.server.gstr3b"]
+package-dir = { "gstr3b_env" = ".", "gstr3b_env.server" = "server", "gstr3b_env.server.gstr3b" = "server/gstr3b" }
