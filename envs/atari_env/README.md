@@ -108,7 +108,7 @@ cd OpenEnv
 docker build \
   -f envs/atari_env/server/Dockerfile \
   -t atari-env:latest \
-  .
+  envs/atari_env
 ```
 
 **Run specific games:**
@@ -360,7 +360,7 @@ with AtariEnv(base_url='http://localhost:8000').sync() as env:
 
 ```bash
 # Build and run
-docker build -f envs/atari_env/server/Dockerfile -t atari-env:latest .
+docker build -f envs/atari_env/server/Dockerfile -t atari-env:latest envs/atari_env
 docker run -p 8000:8000 atari-env:latest
 
 # Test in another terminal

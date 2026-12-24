@@ -64,7 +64,7 @@ echo -e "${BLUE}STEP 1: Building Docker Image${NC}"
 echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 
 echo "Building ${IMAGE_NAME}:${IMAGE_TAG}..."
-if docker build -f envs/atari_env/server/Dockerfile -t ${IMAGE_NAME}:${IMAGE_TAG} . 2>&1 | tee /tmp/atari_build.log | tail -n 20; then
+if (set -o pipefail; docker build -f envs/atari_env/server/Dockerfile -t ${IMAGE_NAME}:${IMAGE_TAG} envs/atari_env 2>&1 | tee /tmp/atari_build.log | tail -n 20); then
     echo -e "${GREEN}✓${NC} Docker image built successfully"
 else
     echo -e "${RED}✗${NC} Docker build failed"

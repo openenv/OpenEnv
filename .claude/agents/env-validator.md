@@ -42,8 +42,9 @@ Read `.claude/docs/INVARIANTS.md` and verify:
 ### 4. Build Check (if Docker available)
 
 Try to build the Docker image:
+Match the context to the Dockerfile. For `COPY . /app/env`, pass the environment folder as below. For `COPY` paths relative to the repository root, use `.` instead.
 ```bash
-docker build -t test-env:latest -f envs/<name>/server/Dockerfile .
+docker build -t test-env:latest -f envs/<name>/server/Dockerfile envs/<name>
 ```
 Report any build failures.
 
