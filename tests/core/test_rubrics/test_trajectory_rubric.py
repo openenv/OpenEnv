@@ -246,6 +246,61 @@ class TestExponentialDiscounting:
 
         assert step_rewards == []
 
+    def test_step_rewards_discount_the_emitted_terminal_score(self):
+        """A sampled judge is not re-run, so the last step reward is the emitted one."""
+
+        class SampledJudgeRubric(ExponentialDiscountingTrajectoryRubric):
+            def __init__(self):
+                super().__init__(gamma=0.5)
+                self.samples = iter([0.6, 0.7])
+                self.calls = 0
+
+            def score_trajectory(self, trajectory):
+                self.calls += 1
+                return next(self.samples)
+
+        rubric = SampledJudgeRubric()
+        rubric(MockAction(), MockObservation(done=False))
+        terminal = rubric(MockAction(), MockObservation(done=True))
+
+        assert rubric.compute_step_rewards() == pytest.approx([0.3, 0.6])
+        assert terminal == 0.6
+        assert rubric.calls == 1
+
+    @pytest.mark.asyncio
+    async def test_async_score_trajectory(self):
+        """An async judge of the whole episode also yields step rewards."""
+
+        class AsyncJudgeRubric(ExponentialDiscountingTrajectoryRubric):
+            async def score_trajectory(self, trajectory):
+                return 1.0 if len(trajectory) == 3 else 0.0
+
+        rubric = AsyncJudgeRubric(gamma=0.5)
+        rubric(MockAction(), MockObservation(done=False))
+        rubric(MockAction(), MockObservation(done=False))
+
+        assert await rubric(MockAction(), MockObservation(done=True)) == 1.0
+        assert rubric.compute_step_rewards() == pytest.approx([0.25, 0.5, 1.0])
+
+    @pytest.mark.asyncio
+    async def test_late_score_does_not_replace_next_episode_score(self):
+        class AsyncJudge(ExponentialDiscountingTrajectoryRubric):
+            async def score_trajectory(self, trajectory):
+                return trajectory[-1][1].metadata["score"]
+
+        rubric = AsyncJudge()
+        first = rubric(
+            MockAction(), MockObservation(done=True, metadata={"score": 0.1})
+        )
+        rubric.reset()
+        second = rubric(
+            MockAction(), MockObservation(done=True, metadata={"score": 0.9})
+        )
+
+        assert await second == 0.9
+        assert await first == 0.1
+        assert rubric.compute_step_rewards() == [0.9]
+
 
 class TestTrajectoryRubricStateSerialization:
     """Test state_dict serialization for trajectory rubrics."""
