@@ -1,0 +1,14 @@
+{
+  "license": "BSD-3-Clause",
+  "tags": ["openenv", "forecasting", "time-series", "uncertainty", "calibration"],
+  "representative_queries": [
+    "forecast a time series with calibrated prediction intervals",
+    "find an environment that rewards probabilistic forecasts with a proper scoring rule",
+    "train an agent to quantify its uncertainty"
+  ],
+  "agent_tools": {
+    "protocol": "mcp",
+    "names": ["get_task", "analyze_history", "submit_forecast"],
+    "source": "envs/forecasting_env/server/forecasting_environment.py"
+  }
+}
