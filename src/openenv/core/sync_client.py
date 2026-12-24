@@ -131,7 +131,7 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
         if hasattr(self._async, "_claim_execution_mode"):
             self._async._claim_execution_mode("sync")
 
-    async def _track_call(self, coro: Any) -> Any:
+    async def _track_call(self, coro: Any, finished: threading.Event) -> Any:
         task = asyncio.current_task()
         assert task is not None
         self._pending_calls.add(task)
@@ -139,6 +139,7 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
             return await coro
         finally:
             self._pending_calls.remove(task)
+            finished.set()
 
     def _run(self, coro: Any) -> Any:
         """Run coroutine on dedicated loop and block for result."""
@@ -152,13 +153,22 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
             except BaseException:
                 coro.close()
                 raise
-            future = asyncio.run_coroutine_threadsafe(self._track_call(coro), loop)
+            finished = threading.Event()
+            future = asyncio.run_coroutine_threadsafe(
+                self._track_call(coro, finished), loop
+            )
         try:
             return future.result()
         except concurrent.futures.CancelledError:
             raise RuntimeError(
                 "Client was closed while this call was pending"
             ) from None
+        except KeyboardInterrupt:
+            # Cancelling the future only schedules cancellation on the loop.
+            # Let the interrupted call release its socket before the next call.
+            if future.cancel():
+                finished.wait(timeout=_SHUTDOWN_TIMEOUT)
+            raise
 
     @staticmethod
     def _join_loop(thread: threading.Thread) -> None:

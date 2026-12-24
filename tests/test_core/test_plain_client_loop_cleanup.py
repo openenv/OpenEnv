@@ -106,6 +106,37 @@ def test_plain_close_from_another_thread_ends_a_pending_step(connected_client):
     assert str(error) == "Client was closed while this call was pending"
 
 
+def test_interrupted_step_releases_the_socket_before_returning(connected_client):
+    original = connected_client._ws
+    receiving = threading.Event()
+
+    async def wait_for_response():
+        receiving.set()
+        await asyncio.Event().wait()
+
+    def interrupt_wait():
+        assert receiving.wait(timeout=5)
+        raise KeyboardInterrupt
+
+    original.recv.side_effect = wait_for_response
+    with patch("concurrent.futures.Future.result", side_effect=interrupt_wait):
+        with pytest.raises(KeyboardInterrupt):
+            connected_client.step({"x": 1})
+
+    assert not connected_client._sync_client._pending_calls
+    assert connected_client._ws is None
+    replacement = AsyncMock()
+    replacement.state = State.OPEN
+    replacement.recv.return_value = '{"type": "state", "data": {"step_count": 0}}'
+    with patch(
+        "openenv.core.env_client.ws_connect",
+        new_callable=AsyncMock,
+        return_value=replacement,
+    ):
+        assert connected_client.state() == {"step_count": 0}
+    original.close.assert_awaited_once()
+
+
 def test_plain_close_from_two_threads_runs_once():
     first_close_pending = threading.Event()
     release_first_close = threading.Event()
