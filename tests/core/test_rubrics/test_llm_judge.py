@@ -142,6 +142,21 @@ class TestLLMJudgeScoreParsing:
         assert score == 7.0
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("response", "expected"),
+        [("<score>0.3</score>", 0.3), ("Score: 0.8", 0.8)],
+    )
+    async def test_custom_pattern_with_alternatives(self, response, expected):
+        """The capture group of whichever alternative matched is used."""
+        judge = LLMJudge(
+            prompt_template="{action}",
+            client=MockLLMClient(response),
+            score_pattern=r"<score>([\d.]+)</score>|Score:\s*([\d.]+)",
+        )
+
+        assert await judge("test", "obs") == pytest.approx(expected)
+
+    @pytest.mark.asyncio
     async def test_normalization_clamps_low(self):
         """Negative scores (from custom pattern) are clamped to 0."""
         client = MockLLMClient("Score: -0.5")
