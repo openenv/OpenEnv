@@ -122,6 +122,7 @@ OpenEnv works with a growing ecosystem of RL frameworks and platforms. If your p
 
 | Framework | Example |
 |---|---|
+| AReaL | [OpenEnv RL examples](https://github.com/areal-project/AReaL/tree/main/examples/openenv) (async multi-turn GRPO on Echo and GridWorld) |
 | ART | [ART integration](https://art.openpipe.ai/integrations/openenv-integration) |
 | Lightning AI | [Templates](https://lightning.ai/templates?section=featured&query=openenv) |
 | Miles | [Terminal-Bench-2 GRPO](https://github.com/radixark/miles/tree/main/examples/experimental/openenv) |
