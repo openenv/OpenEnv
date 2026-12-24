@@ -113,3 +113,80 @@ def test_wider_interstitial_context_does_not_shift_the_span():
     rollout_mod._mask_out_nodes(doc, sequence, {"n1"})
     assert all(m == 0 for m in sequence["loss_mask"][start:end])
     assert sum(sequence["loss_mask"]) == 4
+
+
+@pytest.mark.parametrize("shape", ["mixed", "only_aux_targets", "separate", "rejected"])
+def test_training_summary_after_auxiliary_reconciliation(shape, tmp_path, monkeypatch):
+    """ATIF accounts for the four-token call. The five-token call is auxiliary."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from openenv.core.harness.capture.sessions import SessionRegistry
+
+    trial_module = pytest.importorskip("harbor.trial.trial")
+    if shape == "separate":
+        graph = chain([4])
+        graph.add_turn(
+            graph_mod.TurnNode(
+                node_id="n1",
+                prompt_ids=[7, 8],
+                sampled_ids=[50] * 5,
+                sampled_logprobs=[-0.1] * 5,
+                n_tools=1,
+            )
+        )
+    else:
+        graph = chain([4, 5])
+    if shape == "only_aux_targets":
+        # A turn without logprobs is context only, even before masking.
+        graph.get("n0").sampled_logprobs = None
+    doc = document(graph)
+    assert doc["trainable"]
+    if shape == "rejected":
+        # The rollout can fail validation even when a row has targets.
+        doc["trainable"] = False
+    trace = {
+        "schema_version": "1.0",
+        "agent": {"name": "opencode"},
+        "steps": [{"source": "agent", "metrics": {"completion_tokens": 4}}],
+    }
+
+    class Trial:
+        @classmethod
+        async def create(cls, config):
+            return cls()
+
+        async def run(self):
+            return SimpleNamespace(
+                verifier_result=SimpleNamespace(rewards={"reward": 1.0})
+            )
+
+    monkeypatch.setattr(trial_module, "Trial", Trial)
+    monkeypatch.setattr(rollout_mod, "build_trial_config", lambda **kw: None)
+    monkeypatch.setattr(rollout_mod, "export_session", lambda *a, **kw: doc)
+    monkeypatch.setattr(rollout_mod, "_trial_dir", lambda *a: tmp_path)
+    monkeypatch.setattr(rollout_mod, "load_trace", lambda path: (trace, "atif"))
+    result = asyncio.run(
+        rollout_mod.run_rollout(
+            task_dir=tmp_path,
+            harness="opencode",
+            sandbox="e2b",
+            registry=SessionRegistry(),
+            intercept_url="http://127.0.0.1:9",
+            model="m",
+            trials_dir=tmp_path,
+        )
+    )
+
+    assert result.atif == "match"
+    assert result.reward == 1.0
+    has_targets = shape != "only_aux_targets"
+    trainable = has_targets and shape != "rejected"
+    assert result.n_trainable_tokens == (4 if has_targets else 0)
+    assert result.ok is trainable
+    assert doc["trainable"] is trainable
+    assert doc["stats"]["n_trainable_sequences"] == int(has_targets)
+    assert doc["stats"]["n_trainable_tokens"] == result.n_trainable_tokens
+    if shape == "separate":
+        aux = next(row for row in doc["sequences"] if row["role"] == "auxiliary")
+        assert not aux["trainable"]
