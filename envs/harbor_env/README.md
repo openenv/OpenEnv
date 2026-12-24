@@ -178,6 +178,9 @@ Responses request instead.
 
 **The API key is the session id.** One proxy serves many concurrent rollouts with no port each, and
 a caller without a registered session is rejected, so the proxy is safe to expose to a sandbox.
+With the default `--expose gradio`, `serve` and `rollout` publish the proxy at a random
+`*.gradio.live` URL for as long as they run, and only `/health` answers there without a session. Use
+`--expose direct` when the sandbox can reach the proxy's host without a tunnel.
 
 Turns are linked into a graph by **exact token prefix**: a call whose `prompt_token_ids` begin with
 an existing node's full sequence becomes its child. Nothing else is consulted, because request ids
