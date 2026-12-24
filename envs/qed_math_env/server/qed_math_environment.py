@@ -12,6 +12,7 @@ submitted proofs using LLM-based rubric grading (0-7 scale).
 """
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -677,6 +678,9 @@ class QEDMathEnvironment(MCPEnvironment):
         self._reset_count = 0
         self._attempt_count = 0
         self._current_max_attempts = max(1, int(self._config.max_attempts))
+        # Payload of the submission that ended the episode; later submissions
+        # return it again instead of being graded.
+        self._final_payload: dict | None = None
         # Token count injected by the training harness via the HTTP step request
         # Set in step_async before the MCP dispatch
         # consumed and cleared in submit_proof_payload.
@@ -873,6 +877,7 @@ class QEDMathEnvironment(MCPEnvironment):
             step_count=0,
         )
         self._attempt_count = 0
+        self._final_payload = None
         self._reset_count += 1
 
         # Reset rubric state if the rubric exposes a reset hook.
@@ -1377,6 +1382,11 @@ class QEDMathEnvironment(MCPEnvironment):
                 metadata={"error": "No active problem. Call reset() first."},
             ).model_dump()
 
+        # Once the episode has ended, no submission is graded or scored again.
+        if self._final_payload is not None:
+            self._pending_output_length_tokens = 0
+            return copy.deepcopy(self._final_payload)
+
         self._attempt_count += 1
         problem_type = str(self._current_problem.get("problem_type", "proof"))
         is_multi_step = problem_type == "multi_step"
@@ -1421,7 +1431,7 @@ class QEDMathEnvironment(MCPEnvironment):
             done=done,
         )
 
-        return ProofSubmissionObservation(
+        payload = ProofSubmissionObservation(
             proof=proof,
             score=result.score,
             feedback=feedback,
@@ -1442,6 +1452,9 @@ class QEDMathEnvironment(MCPEnvironment):
                 ),
             },
         ).model_dump()
+        if done:
+            self._final_payload = copy.deepcopy(payload)
+        return payload
 
     def _build_verifier_metrics(
         self,
