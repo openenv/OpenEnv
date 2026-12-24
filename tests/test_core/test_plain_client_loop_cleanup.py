@@ -137,6 +137,58 @@ def test_interrupted_step_releases_the_socket_before_returning(connected_client)
     original.close.assert_awaited_once()
 
 
+@pytest.mark.parametrize("interrupt_again", [False, True])
+def test_interrupted_call_blocks_reuse_until_cleanup_finishes(
+    connected_client, interrupt_again
+):
+    sync = connected_client._sync_client
+    socket = connected_client._ws
+    receiving = threading.Event()
+    release = asyncio.Event()
+    done = threading.Event()
+
+    async def slow_receive():
+        asyncio.current_task().add_done_callback(lambda _: done.set())
+        receiving.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await release.wait()
+
+    def interrupt_wait():
+        assert receiving.wait(timeout=5)
+        raise KeyboardInterrupt("first")
+
+    socket.recv.side_effect = slow_receive
+    finished = threading.Event()
+    try:
+        with (
+            patch("concurrent.futures.Future.result", side_effect=interrupt_wait),
+            patch("openenv.core.sync_client.threading.Event", return_value=finished),
+            patch.object(
+                finished,
+                "wait",
+                return_value=False,
+                side_effect=KeyboardInterrupt("second") if interrupt_again else None,
+            ),
+            pytest.raises(KeyboardInterrupt, match="first"),
+        ):
+            connected_client.step({"x": 1})
+
+        socket.recv.side_effect = AssertionError("overlapping receive")
+        with pytest.raises(RuntimeError, match="interrupted call"):
+            connected_client.state()
+        assert socket.send.await_count == 1
+    finally:
+        sync._loop.call_soon_threadsafe(release.set)
+        assert done.wait(timeout=5)
+
+    assert connected_client._ws is None
+    with patch("openenv.core.env_client.ws_connect", new_callable=AsyncMock) as connect:
+        assert connected_client.connect() is connected_client
+        connect.assert_awaited_once()
+
+
 def test_plain_close_from_two_threads_runs_once():
     first_close_pending = threading.Event()
     release_first_close = threading.Event()

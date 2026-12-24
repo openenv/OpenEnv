@@ -89,6 +89,7 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
         self._close_lock = threading.Condition()
         self._opening_sessions = 0
         self._pending_calls: set[asyncio.Task[Any]] = set()
+        self._interrupted_calls: set[threading.Event] = set()
         self._closing = False
         self._async_wrapper_cache: Dict[str, Any] = {}
         self._child_clients: list[SyncEnvClient[ActT, ObsT, StateT]] = []
@@ -148,6 +149,10 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
             try:
                 if self._closing:
                     raise RuntimeError("Client is closing")
+                if self._interrupted_calls:
+                    if not all(done.is_set() for done in self._interrupted_calls):
+                        raise RuntimeError("An interrupted call is still cleaning up")
+                    self._interrupted_calls.clear()
                 self._claim_sync_mode()
                 loop = self._ensure_loop()
             except BaseException:
@@ -164,10 +169,13 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
                 "Client was closed while this call was pending"
             ) from None
         except KeyboardInterrupt:
-            # Cancelling the future only schedules cancellation on the loop.
-            # Let the interrupted call release its socket before the next call.
+            # A timeout or another Ctrl-C can end the wait before the loop
+            # releases the socket. Keep new calls out until cleanup finishes.
+            with self._close_lock:
+                self._interrupted_calls.add(finished)
             if future.cancel():
-                finished.wait(timeout=_SHUTDOWN_TIMEOUT)
+                with suppress(KeyboardInterrupt):
+                    finished.wait(timeout=_SHUTDOWN_TIMEOUT)
             raise
 
     @staticmethod
