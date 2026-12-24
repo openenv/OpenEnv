@@ -16,7 +16,7 @@ requires-python = ">=3.10"
 dependencies = [
     # Core OpenEnv runtime (provides FastAPI server + HTTP client types)
     # install from github
-    "openenv>=0.2.2",
+    "openenv>=0.5.0",
     # Environment-specific dependencies
     # Add all dependencies needed for your environment here
     "numpy>=1.19.0",
