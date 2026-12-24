@@ -13,8 +13,9 @@ where reward signals depend on future events:
 See RFC 004 "Delayed Rewards" section for design rationale.
 """
 
+import inspect
 from abc import abstractmethod
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from openenv.core.rubrics.base import Rubric
 
@@ -57,6 +58,7 @@ class TrajectoryRubric(Rubric):
     """
 
     _trajectory: List[Tuple[Any, Any]]
+    _final_score: Optional[float]
     intermediate_reward: float
 
     def __init__(self, intermediate_reward: float = 0.0):
@@ -69,6 +71,7 @@ class TrajectoryRubric(Rubric):
         super().__init__()
         self.intermediate_reward = intermediate_reward
         self._trajectory = []
+        self._final_score = None
 
     def forward(self, action: Any, observation: Any) -> float:
         """Accumulate step and return reward.
@@ -82,12 +85,26 @@ class TrajectoryRubric(Rubric):
         Returns:
             `float`: intermediate_reward if not done, else score_trajectory() result.
         """
-        self._trajectory.append((action, observation))
+        step = (action, observation)
+        self._trajectory.append(step)
+        self._final_score = None
 
         if getattr(observation, "done", False):
-            return self.score_trajectory(self._trajectory)
+            score = self.score_trajectory(self._trajectory)
+            if inspect.iscoroutine(score):
+                return self._keep_final_score(score, step)
+            self._final_score = score
+            return score
         else:
             return self.intermediate_reward
+
+    async def _keep_final_score(self, score_coro, step: Tuple[Any, Any]) -> float:
+        """Await an async score_trajectory() and keep its result."""
+        score = await score_coro
+        # A reset or a subsequent step may have replaced the terminal step.
+        if self._trajectory and self._trajectory[-1] is step:
+            self._final_score = score
+        return score
 
     @abstractmethod
     def score_trajectory(self, trajectory: List[Tuple[Any, Any]]) -> float:
@@ -120,6 +137,7 @@ class TrajectoryRubric(Rubric):
         """Clear accumulated trajectory. Call on env.reset()."""
         super().reset()
         self._trajectory = []
+        self._final_score = None
 
     @property
     def trajectory(self) -> List[Tuple[Any, Any]]:
@@ -190,12 +208,15 @@ class ExponentialDiscountingTrajectoryRubric(TrajectoryRubric):
 
         Returns:
             `list[float]`: Discounted rewards where `step_rewards[t] = gamma^(T-1-t) * R_final`,
-            T is the trajectory length and R_final is score_trajectory().
+            T is the trajectory length and R_final is the score returned for the
+            terminal step, or score_trajectory() before the episode ends.
         """
         if not self._trajectory:
             return []
 
-        final_score = self.score_trajectory(self._trajectory)
+        final_score = self._final_score
+        if final_score is None:
+            final_score = self.score_trajectory(self._trajectory)
         T = len(self._trajectory)
         return [final_score * (self.gamma ** (T - 1 - t)) for t in range(T)]
 
