@@ -40,19 +40,20 @@ from .server import create_app
 
 def _require_free_port(port: int) -> None:
     """Raise if anything is already listening on `port`, naming the holder when we can find it."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        # On Windows, SO_REUSEADDR lets this wildcard bind succeed even when
-        # a listener owns 127.0.0.1:port. Probe exclusively where supported.
-        option = getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR)
-        probe.setsockopt(socket.SOL_SOCKET, option, 1)
-        try:
-            probe.bind(("0.0.0.0", port))
-        except OSError as exc:
-            raise RuntimeError(
-                f"capture port :{port} is already in use ({exc.strerror}). {_port_holder(port)}"
-                " Stop it or pass a different port: a second server on this port cannot bind, and "
-                "the agent would silently talk to the older one."
-            ) from exc
+    # Windows needs an exclusive probe. On macOS a reusable wildcard bind can
+    # succeed while a listener still owns the loopback address used by /health.
+    option = getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR)
+    for host in ("0.0.0.0", "127.0.0.1"):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, option, 1)
+            try:
+                probe.bind((host, port))
+            except OSError as exc:
+                raise RuntimeError(
+                    f"capture port :{port} is already in use ({exc.strerror}). {_port_holder(port)}"
+                    " Stop it or pass a different port: a second server on this port cannot bind, and "
+                    "the agent would silently talk to the older one."
+                ) from exc
 
 
 def _port_holder(port: int) -> str:
