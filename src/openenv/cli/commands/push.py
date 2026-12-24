@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import tempfile
 from fnmatch import fnmatch
@@ -20,6 +21,11 @@ app = typer.Typer(help="Push an OpenEnv environment to Hugging Face Spaces")
 
 
 DEFAULT_PUSH_IGNORE_PATTERNS = [".*", "__pycache__", "*.pyc", "build/", "*.egg-info"]
+
+# Splits `FROM [--platform=<platform>] <image> [AS <name>]` around <image>.
+_DOCKERFILE_FROM_RE = re.compile(
+    r"^(?P<prefix>\s*FROM\s+(?:--\S+\s+)*)(?P<image>\S+)(?P<rest>.*)$"
+)
 
 
 def _format_kv_entry_for_error(entry: str, *, flag: str) -> str:
@@ -248,7 +254,7 @@ def _rewrite_dockerfile_for_space(
     lines = dockerfile_content.split("\n")
     new_lines = []
     cmd_found = False
-    base_image_updated = False
+    first_image = None
     web_interface_env_exists = "ENABLE_WEB_INTERFACE" in dockerfile_content
     last_instruction = None
 
@@ -259,10 +265,14 @@ def _rewrite_dockerfile_for_space(
 
         is_healthcheck_continuation = last_instruction == "HEALTHCHECK"
 
-        # Update base image if specified
-        if base_image and stripped.startswith("FROM") and not base_image_updated:
-            new_lines.append(f"FROM {base_image}")
-            base_image_updated = True
+        # Swap only the image of the first FROM and of later FROMs on the same
+        # image, so flags and stage names such as `AS builder` stay.
+        from_match = _DOCKERFILE_FROM_RE.match(line) if base_image else None
+        if from_match and first_image in (None, from_match.group("image")):
+            first_image = from_match.group("image")
+            new_lines.append(
+                from_match.group("prefix") + base_image + from_match.group("rest")
+            )
             last_instruction = "FROM"
             continue
 
@@ -284,11 +294,11 @@ def _rewrite_dockerfile_for_space(
     if not cmd_found and not web_interface_env_exists and enable_interface:
         new_lines.append("ENV ENABLE_WEB_INTERFACE=true")
 
-    if base_image and not base_image_updated:
+    if base_image and first_image is None:
         new_lines.insert(0, f"FROM {base_image}")
 
     changes = []
-    if base_image and base_image_updated:
+    if first_image is not None:
         changes.append("updated base image")
     if enable_interface and not web_interface_env_exists:
         changes.append("enabled web interface")
