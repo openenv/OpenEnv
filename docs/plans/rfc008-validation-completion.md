@@ -168,8 +168,11 @@ writes the amendment, and the Hub pipeline team implements the operator panel.
 
 ### 4. Determinism, replay and leakage graders
 
-`semantic.verifier_determinism`, `semantic.verifier_portability`,
-`semantic.replayability` and `semantic.no_solution_leakage` have no graders.
+`semantic.verifier_determinism` now grades Harbor tasks with a separate verifier:
+the first oracle run's collected artifacts are graded three times, each in a fresh
+environment, and every reward map must be equal. A shared verifier is a named SKIP.
+`semantic.verifier_portability`, `semantic.replayability` and
+`semantic.no_solution_leakage` have no graders.
 Harbor tasks now establish `runtime.episode_determinism` when an oracle replay in a
 fresh container reproduces every reward and the oracle exit code. Each trial is a
 one-shot episode with no per-step observations. Served environments retain the
