@@ -496,7 +496,7 @@ Start the env server: Task API for discovery, one long-running `run_rollout` MCP
 | `--add-datasets/--no-add-datasets` | flag | unset | UI visitors may add and remove Hub datasets |
 | `--rollouts/--no-rollouts` | flag | unset | UI visitors may start rollouts |
 | `--private-urls/--no-private-urls` | flag | unset | UI visitors may connect an endpoint on a private or local address |
-| `--reward-key` | str | unset | The reward UI runs report for tasks with several and none named `reward`. Unset, such a run lists each one |
+| `--reward-key` | str | unset | Headline reward key or comma-separated preference order. If none matches, the UI lists the available rewards |
 
 An unset UI flag keeps the default for where the server runs.
 
@@ -726,25 +726,24 @@ end with a timeout and no result.
 
 ### Rewards
 
-The verifier produces a dictionary. OpenEnv wants one number. The dictionary is forwarded unchanged
-and the scalar is chosen by an explicit rule:
+The verifier produces a dictionary of rewards. With `--reward-key`, OpenEnv looks for an exact
+match first, then tries the comma-separated keys in order. This applies even to a task with one
+reward. For example, `--reward-key correctness,reward` handles a split where some tasks only
+write `reward.txt`. Without a selection, OpenEnv uses the only key or, for multiple keys, `reward`.
 
-1. one key, use it
-2. a key named `reward`, use it
-3. otherwise fail and ask for `--reward-key`
+If no key matches, a rollout that requires a scalar fails. The UI keeps the verifier's scores
+and shows an otherwise successful run as **Graded** without counting it as solved. All reward
+shaping belongs in the trainer.
 
-Combining several keys automatically would be inventing reward semantics, so it refuses instead.
-All shaping belongs in the trainer.
-
-**`reward=None` is not zero.** It means the verifier never ran. A dead sandbox scored as zero looks
-like a wrong answer, which is how an infrastructure failure gets mistaken for a model result.
+**A missing headline reward is different from a score of zero.** When `reward=None`, check
+`rewards` to distinguish an unselected score from a run with no verifier scores.
 
 ### Reading a result
 
 | field | meaning |
 |---|---|
 | `ok` | the rollout is usable. `False` means something failed, and `error` says what |
-| `reward` | the verifier's number, or `None` if it never ran |
+| `reward` | the selected score, or `None` if there is no headline reward |
 | `n_turns` | model calls captured |
 | `n_roots` | independent conversations. More than one means subagents or auxiliary calls |
 | `turns[]` | per-call token ids, logprobs, text and tool calls |
