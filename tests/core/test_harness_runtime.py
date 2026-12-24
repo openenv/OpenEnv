@@ -407,6 +407,71 @@ class TestMCPHarnessAdapter:
         assert result.tool_trace[0].result.done is True
         assert model_calls[0][2] == {}
 
+    @pytest.mark.parametrize(
+        "limit, batches, executed, truncated",
+        [
+            (0, [["a"]], [], True),
+            (1, [["a", "b", "c"]], ["a"], True),
+            (1, [["a"], ["b"]], ["a"], True),
+            (2, [["a"], ["b", "c"]], ["a", "b"], True),
+            (1, [["a"], []], ["a"], False),
+            (2, [["finish", "b", "c"]], ["finish"], False),
+        ],
+    )
+    def test_total_tool_budget_finalizes_the_episode(
+        self, limit, batches, executed, truncated
+    ):
+        from openenv.core.harness.collect import EpisodeRecord
+
+        env = FakeSyncEnv()
+        session = StepEnvSessionAdapter(
+            client=env,
+            task="task",
+            tool_specs=[
+                Tool(name=name, description=name, input_schema={"type": "object"})
+                for name in ("a", "b", "c", "finish")
+            ],
+            action_builder=lambda name, args: name,
+            initial_messages_builder=lambda *_: [{"role": "user", "content": "go"}],
+        )
+        turns = iter(batches)
+
+        def step(messages, tools, sampling):
+            calls = next(turns)
+            return ModelStepResult(
+                response=LLMResponse(
+                    content="working" if calls else "finished",
+                    tool_calls=[
+                        ToolCall(id=name, name=name, args={}) for name in calls
+                    ],
+                )
+            )
+
+        result = MCPHarnessAdapter().run_white_box(
+            step, session, HarnessRunLimits(max_total_tool_calls=limit)
+        )
+        verify = (
+            session.verify(result.messages)
+            if executed
+            else VerifyResult(env_reward=0.0)
+        )
+        record = EpisodeRecord.from_rollout("test", result, verify)
+        assert env.step_calls == executed
+        assert record.done is (not truncated)
+        assert [
+            call["id"] for msg in record.messages for call in msg.get("tool_calls", [])
+        ] == executed
+        assert [
+            msg["tool_call_id"] for msg in record.messages if msg["role"] == "tool"
+        ] == executed
+        assert record.metrics["turns"] == len(batches)
+        assert record.metrics["tool_calls"] == len(record.tool_trace) == len(executed)
+        assert record.metrics.get("truncated", False) is truncated
+        responses = [e for e in result.events if e.type == "model_response"]
+        assert [
+            [c["id"] for c in e.payload["tool_calls"]] for e in responses
+        ] == batches
+
     def test_run_white_box_does_not_verify_session(self):
         class VerifyingSession:
             def __init__(self):
