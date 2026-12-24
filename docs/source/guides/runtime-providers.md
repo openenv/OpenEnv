@@ -60,6 +60,7 @@ is a one-line change.
 | `ACASandboxProvider` | Azure Container Apps Sandboxes | `pip install openenv[aca]` | ✅ |
 | `ModalProvider` | Modal sandboxes | `pip install openenv[modal]` | ✅ |
 | `NovitaSandboxProvider` | Novita AI sandboxes | `pip install openenv[novita]` | ✅ |
+| `PlatinumProvider` | Platinum sandboxes (Cloud Hypervisor microVMs) | `pip install openenv[platinum]` | ✅ |
 | `HFSandboxProvider` | Hugging Face sandboxes (billed as HF Jobs) | core | ✅ |
 | `KubernetesProvider` | Kubernetes cluster | `pip install openenv[kubernetes]` | ✅ |
 
@@ -91,9 +92,9 @@ async with MyEnv(provider=provider) as env:
     ...
 ```
 
-`ModalProvider`, `DaytonaProvider`, `ACASandboxProvider`, and `HFSandboxProvider`
-support this provider-owned flow. Providers that require an explicit image at
-`start_container()` time, such as `LocalDockerProvider` and
+`ModalProvider`, `DaytonaProvider`, `ACASandboxProvider`, `HFSandboxProvider`,
+and `PlatinumProvider` support this provider-owned flow. Providers that require
+an explicit image at `start_container()` time, such as `LocalDockerProvider` and
 `DockerSwarmProvider`, should still be started manually and passed in with the
 returned `base_url`:
 
@@ -319,6 +320,35 @@ start command is a keepalive rather than the image's `CMD`, which leaves port
 8000 free for the server the provider launches itself. That launch writes a PID
 file, so `wait_for_ready` can report a crashed server immediately instead of
 waiting out the full timeout.
+
+### PlatinumProvider
+
+Runs the server in a [Platinum](https://platinum.dev) sandbox, a Cloud
+Hypervisor microVM. Install with `pip install openenv[platinum]`. Requires a
+Platinum API key in the `PT_TOKEN` environment variable.
+
+```python
+from openenv.core.containers.runtime.platinum_provider import PlatinumProvider
+
+provider = PlatinumProvider(image="ghcr.io/openenv/openenv-echo-env:sha-568032f")
+```
+
+`image` is a registry image pinned to a tag or digest (Platinum refuses
+`latest` and other floating tags), or `"template:<name>"` for a template that
+already exists in your Platinum organization. The first start from an image
+builds a template from it, which can take minutes, and caches it in your
+organization, where it counts toward your template limit; later starts reuse
+it. The sandbox runs the image's own command, as Docker does. Pass `cmd` to
+start a different server command instead.
+
+The returned `base_url` is a public preview URL that names the sandbox. Anyone
+who has it can drive the environment, so treat it as a secret. It stops working
+when the sandbox is deleted: `ttl_seconds` (default 3600) is the sandbox's hard
+lifetime. Other keyword arguments to `start_container`, such as
+`allow_internet_access=False` or `region`, are passed to
+`Platinum.sandboxes.create`.
+
+Full example: [`examples/platinum_echo_env.py`](https://github.com/openenv/OpenEnv/blob/main/examples/platinum_echo_env.py).
 
 ### UVProvider
 
