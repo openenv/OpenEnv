@@ -292,4 +292,6 @@ See [Evaluating with Environments](../tutorials/evaluation-inspect) for a worked
 
 [[autodoc]] openenv.core.containers.runtime.hf_sandbox_provider.HFSandboxProvider
 
+[[autodoc]] openenv.core.containers.runtime.kosa8_provider.Kosa8Provider
+
 [[autodoc]] openenv.core.containers.runtime.kubernetes_provider.KubernetesProvider
