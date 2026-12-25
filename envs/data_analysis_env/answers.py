@@ -20,7 +20,7 @@ from typing import Optional
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
 _TOOL_CALL_BLOCK = re.compile(r"<tool_call>.*?(?:</tool_call>|$)", re.S | re.I)
 _ANSWER_MARKER = re.compile(
-    r"(?:^[ \t>#*_-]*(?:final[ \t]+)?answer|\bfinal[ \t]+answer)[ \t*_]*(?:is)?[ \t*_]*[:\uff1a][ \t]*",
+    r"(?:^[ \t>#*_-]*(?:final[ \t]+)?answer|\b_*final[ \t]+answer)[ \t*_]*(?:is)?[ \t*_]*[:\uff1a][ \t]*",
     re.I | re.M,
 )
 _TEXT_WRAPPER = re.compile(r"\\(?:text|textbf|mathrm|mathbf)\{([^{}]*)\}")
