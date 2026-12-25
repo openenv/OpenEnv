@@ -1,0 +1,2497 @@
+# OpenEnv: Agentic Execution Environments: Environments (part 4 of 6)
+
+## Environments
+
+- [REPL](https://openenv.github.io/OpenEnv/v1.2.0/environments/repl.md): `repl_env` runs model-generated Python in a persistent namespace, with optional recursive model queries, following the RLM paradigm.
+- [Calendar](https://openenv.github.io/OpenEnv/v1.2.0/environments/calendar.md): A simulated Google Calendar with multiple users, calendars and events, exposed as 37 MCP tools through the OpenEnv `reset`/`step`/`state` interface.
+- [CARLA](https://openenv.github.io/OpenEnv/v1.2.0/environments/carla.md): Embodied evaluation environment for testing LLM decision-making in a full 3D driving simulator with irreversible consequences.
+- [Chess](https://openenv.github.io/OpenEnv/v1.2.0/environments/chess.md): A chess reinforcement learning environment for OpenEnv, powered by the moonfish chess engine.
+- [Connect4](https://openenv.github.io/OpenEnv/v1.2.0/environments/connect4.md): A classic Connect Four board game environment for training agents on turn-based strategy with a 6×7 grid.
+- [DM Control](https://openenv.github.io/OpenEnv/v1.2.0/environments/dm_control.md): A generic OpenEnv environment for dm_control.suite, providing access to all MuJoCo-based continuous control tasks.
+- [FinQA](https://openenv.github.io/OpenEnv/v1.2.0/environments/finqa.md): A financial question-answering environment for RL training.
+- [Fraud Triage](https://openenv.github.io/OpenEnv/v1.2.0/environments/fraud_triage.md): A sequential transaction risk-decisioning environment for RL post-training, built for the OpenEnv specification.
+- [Grid World](https://openenv.github.io/OpenEnv/v1.2.0/environments/grid_world.md): A deterministic 5x5 grid world.
+- [Julia](https://openenv.github.io/OpenEnv/v1.2.0/environments/julia.md): A Julia code execution environment that runs Julia code with test result tracking and reward calculation.
+- [KernRL](https://openenv.github.io/OpenEnv/v1.2.0/environments/kernrl.md): RL environment for GPU kernel optimization.
+- [Maze](https://openenv.github.io/OpenEnv/v1.2.0/environments/maze.md): A gridworld maze where the agent must navigate from a start cell to an exit while avoiding walls.
+- [OpenApp](https://openenv.github.io/OpenEnv/v1.2.0/environments/openapp.md): A web application simulation environment for OpenEnv that wraps the OpenApps framework and BrowserGym.
+- [QED Math](https://openenv.github.io/OpenEnv/v1.2.0/environments/qed_math.md): Mathematical proof generation and evaluation environment for OpenEnv, ported from QED-Nano.
+
+### REPL
+https://openenv.github.io/OpenEnv/v1.2.0/environments/repl.md
+
+# REPL Environment for OpenEnv
+
+`repl_env` runs model-generated Python in a persistent namespace, with optional
+recursive model queries, following the [RLM paradigm](https://huggingface.co/papers/2512.24601).
+
+- `REPLEnv`: remote async client, or synchronous client via `.sync()`.
+- `LocalREPLEnv`: the environment in process.
+- `LocalRLMRunner`: the model prompting, code-execution, and recursion loop.
+
+Try it on the [`openenv/repl`](https://huggingface.co/spaces/openenv/repl) Space, or connect a client to `https://openenv-repl.hf.space`.
+
+## Quick Start
+
+Start a server:
+
+```bash
+PYTHONPATH=src:envs uvicorn envs.repl_env.server.app:app --host 127.0.0.1 --port 8000
+```
+
+Async:
+
+```python
+import asyncio
+from repl_env import REPLEnv
+
+
+async def main():
+    async with REPLEnv(base_url="http://127.0.0.1:8000") as env:
+        result = await env.reset(
+            context="alpha beta gamma",
+            task_prompt="Count the words",
+        )
+        result = await env.execute("count = len(context.split())")
+        result = await env.execute("print(FINAL(count))")
+        print(result.done)
+
+
+asyncio.run(main())
+```
+
+For synchronous remote use, enter `with REPLEnv(...).sync() as env:` and omit
+`await`. Both clients also provide `submit_final_answer()`, `get_variable()`, and
+`list_variables()`.
+
+### In Process
+
+```python
+from repl_env import LocalREPLEnv
+
+with LocalREPLEnv() as env:
+    result = env.reset(
+        context="The quick brown fox jumps over the lazy dog",
+        task_prompt="Count the words",
+    )
+    result = env.execute("count = len(context.split())")
+    result = env.execute("print(FINAL(count))")
+    print(env.state().final_answer)
+```
+
+## Server Configuration
+
+Environment variables read by [`server/app.py`](https://github.com/openenv/OpenEnv/blob/main/envs/repl_env/server/app.py):
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `HF_TOKEN` | unset | Enables `llm_query` on the server. Without it, a client can pass `hf_token` to `reset()` |
+| `LLM_MODEL` | `Qwen/Qwen3.5-9B` | Default model for `llm_query`. A client can pass `llm_model` to `reset()` |
+| `REPL_MAX_ITERATIONS` | `30` | Maximum steps per episode |
+| `REPL_MAX_OUTPUT_LENGTH` | `8192` | Maximum captured output per step |
+| `REPL_CONTEXT_PREVIEW_LENGTH` | `500` | Length of `context_preview` in observations |
+| `REPL_RLM_MAX_DEPTH` | `2` | Maximum recursion depth for `rlm_query` |
+| `REPL_RLM_MAX_ITERATIONS` | `30` | Maximum iterations for recursive child runs |
+| `MAX_CONCURRENT_ENVS` | `8` | Maximum concurrent sessions |
+
+### Isolation
+
+The model's code runs in smolagents' `LocalPythonExecutor`, which is an
+interpreter, not a sandbox. Each episode runs it in its own worker process
+(started on `reset()`, about 0.2 s), so the code never shares memory with the
+server and its token:
+
+- the worker gets only `PATH`, `LANG`, `LC_*` and `TZ` from the server environment,
+- `llm_query`, `rlm_query` and the other LLM helpers run in the server, and the
+  worker only sees their arguments and results,
+- when the server runs as root, the worker runs as `nobody`,
+- on Linux, the server and the worker are non-dumpable, so other processes of
+  the same user can't read their `/proc/<pid>/environ` or memory.
+
+When the server does not run as root, the worker keeps the server's user, so
+code that gets out of the interpreter can still signal the server and read files
+that user can read. Keep tokens out of files in that user's home on such servers.
+
+## Reward
+
+The default `REPLRubric` gives 1.0 for a matching `expected_answer`, 0.0 for a
+mismatch or successful intermediate step, -0.05 for execution errors, and -0.1
+when iterations run out without an answer. Set the expected answer at reset:
+
+```python
+with LocalREPLEnv() as env:
+    env.reset(expected_answer="42")
+    result = env.execute("print(FINAL(42))")
+    print(result.reward)
+```
+
+Customize `LocalREPLEnv(rubric=...)` with the match, partial-credit, custom-metric,
+or execution rubrics in [`rubrics.py`](https://github.com/openenv/OpenEnv/blob/main/envs/repl_env/rubrics.py). See the
+[rubric guide](https://openenv.github.io/OpenEnv/main/guides/rewards) for composition.
+
+## Running an RLM Locally
+
+`LocalRLMRunner` accepts any `chat_fn(messages, model=None) -> str`, including
+adapters for hosted or local model servers. For HF inference, save this reusable
+factory in `my_model.py` (uses `HF_TOKEN` or your cached login):
+
+```python
+from huggingface_hub import InferenceClient
+
+
+def make_chat():
+    client = InferenceClient(model="Qwen/Qwen3.5-9B", timeout=300)
+
+    def chat(messages, model=None):
+        response = client.chat.completions.create(
+            model=model or "Qwen/Qwen3.5-9B",
+            messages=messages,
+            max_tokens=2048,
+            temperature=0.6,
+            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+        )
+        return response.choices[0].message.content or ""
+
+    return chat
+```
+
+```python
+from my_model import make_chat
+from repl_env import LocalRLMRunner
+
+runner = LocalRLMRunner(make_chat(), max_iterations=30, max_depth=2)
+result = runner.run("The answer is 42", "What number is mentioned?")
+print(result.final_answer)
+```
+
+The runner supports child-count, batch, timeout, and result-length limits, plus
+`on_subcall_start` / `on_subcall_complete` callbacks and child traces. See the
+[runnable examples](https://github.com/openenv/OpenEnv/blob/main/examples/repl_model_servers/README.md) for connecting
+to vLLM and using separate parent and child models.
+
+### Managed child lifecycle (opt-in)
+
+Managed children let the parent keep working while queries run in supervised
+processes. Each worker builds its own client; the model server stays shared.
+Use an importable factory such as `my_model.make_chat` above, not a lambda or live
+client, and guard the entry point for Python's `spawn` start method:
+
+```python
+from my_model import make_chat
+from repl_env import LocalRLMRunner, ManagedChildConfig
+
+if __name__ == "__main__":
+    runner = LocalRLMRunner(
+        make_chat(),
+        managed_children=ManagedChildConfig(chat_factory=make_chat),
+        max_depth=3,
+        max_iterations=10,
+        max_children_total=8,
+        max_batch_workers=4,
+        per_child_timeout_s=60,
+    )
+    print(runner.run("alpha beta gamma", "Count the words").final_answer)
+```
+
+Inside the model's REPL:
+
+```python
+child = rlm_query("Count the words: alpha beta gamma", blocking=False)
+parent_count = len(context.split())
+child_answer = rlm_wait(child, timeout_s=30)
+print(FINAL(parent_count))
+```
+
+- `rlm_query(prompt, model=None, *, blocking=True)` waits for an answer by default.
+  With `blocking=False`, it returns an episode-scoped handle instead and requires
+  managed mode. Use `rlm_status` to inspect the handle,
+  `rlm_result` for a completed answer, or `rlm_wait` for a bounded wait. Failed or
+  unfinished results raise errors; a wait timeout does **not** cancel the child.
+- Nested workers share child-count and concurrency limits. Full concurrency
+  rejects new spawns rather than queuing them. Child timeouts interrupt even
+  in-flight model calls; deeper explicit spawns are rejected at the depth limit.
+- Finalization, reset, and close stop admission, request cooperative shutdown,
+  then escalate to SIGTERM and SIGKILL. Cleanup waits for every registered worker
+  to exit; failure raises `ChildCleanupError` and blocks reuse. Reset invalidates
+  handles and replenishes the budget; close is permanent and idempotent.
+- Controller lifecycle transitions are serialized. Callbacks are asynchronous,
+  ordered notifications: blocked or failing observers do not delay cleanup, and
+  notifications may run after reset/close. REPL execution itself is not thread-safe.
+
+`ManagedChildConfig` exposes `shutdown_grace_s`, `terminate_grace_s`, and
+`kill_timeout_s` (defaults: 1, 1, and 5 seconds). This POSIX-only backend does not
+contain arbitrary subprocesses or guarantee server-side generation abort.
+User-facing cancellation and follow-up messages are deferred.
+
+For manual/server use, pass `managed_children` to
+[`create_server_recursive_controller`](https://github.com/openenv/OpenEnv/blob/main/envs/repl_env/recursive_controller.py), then supply that
+controller to `LocalREPLEnv` or `REPLEnvironment` via `recursive_controller=`.
+Configure its credentials and limits at construction, not through reset overrides;
+infrastructure can cancel a handle with `controller.children.cancel(handle)`.
+`managed_children` cannot be combined with a custom `backend_factory`.
+Workers exit with the server process, even on SIGKILL. A client disconnect
+releases them once the running step returns, so an active `rlm_wait` delays this
+by at most its `timeout_s`.
+
+## Actions and Observations
+
+`REPLAction` carries `code`, or `is_final=True` with a `final_answer` for explicit
+submission. `REPLObservation` includes execution results (stdout/stderr, success,
+exceptions, and timing), context/iteration metadata, `done`, and `reward`.
+See [`models.py`](https://github.com/openenv/OpenEnv/blob/main/envs/repl_env/models.py) for all fields.
+
+## REPL Helpers
+
+When configured, the REPL namespace exposes:
+
+- `llm_query(prompt, model=None)` and `llm_query_batched(prompts, model=None)`
+- `rlm_query(prompt, model=None, *, blocking=True)` and `rlm_query_batched(prompts, model=None)`: recursive child runs that wait for their answers. Blocking queries fall back to direct model calls at the recursion limit. In managed mode, `rlm_query(..., blocking=False)` starts a background child and returns a handle.
+- `SHOW_VARS()` lists variables in the namespace.
+
+Finish by executing `print(FINAL(value))`, `print(FINAL_VAR("variable_name"))`, or
+`answer.update({"content": value, "ready": True})`.
+
+## Prompts and Examples
+
+See [`prompts.py`](https://github.com/openenv/OpenEnv/blob/main/envs/repl_env/prompts.py) for system prompts and message/code-block helpers.
+
+Examples, which default to `Qwen/Qwen3.5-9B` through Hugging Face inference (needs `HF_TOKEN`):
+
+- [`examples/repl_with_llm.py`](https://github.com/openenv/OpenEnv/blob/main/examples/repl_with_llm.py)
+- [`examples/repl_oolong_simple.py`](https://github.com/openenv/OpenEnv/blob/main/examples/repl_oolong_simple.py)
+
+## References
+
+- [RLM Paper (arXiv:2512.24601)](https://huggingface.co/papers/2512.24601)
+- [RLM Implementation](https://github.com/alexzhang13/rlm)
+- [Alex Zhang's RLM Blog](https://alexzhang13.github.io/blog/2025/rlm/)
+- [Prime Intellect RLM Blog](https://www.primeintellect.ai/blog/rlm)
+
+### Calendar
+https://openenv.github.io/OpenEnv/v1.2.0/environments/calendar.md
+
+# Calendar Environment
+
+A simulated Google Calendar with multiple users, calendars and events, exposed as 37 MCP tools through the OpenEnv `reset`/`step`/`state` interface. Each episode runs against a SQLite database that you seed with SQL, and task completion is checked with SQL queries on that database.
+
+## Server Setup
+
+### Docker (Recommended)
+
+```bash
+cd envs/calendar_env
+docker build -t calendar-env:latest .
+docker run --rm -p 8004:8004 calendar-env:latest
+curl http://localhost:8004/health   # {"status":"healthy","service":"calendar-env"}
+```
+
+### Without Docker
+
+```bash
+cd envs/calendar_env
+pip install -r requirements.txt
+uvicorn server.app:app --host 0.0.0.0 --port 8004
+```
+
+The tools call the server's own REST API at `http://localhost:$API_PORT` (default `8004`). If you serve on another port, set `API_PORT` to match.
+
+## Quick Start
+
+`CalendarEnv` is an HTTP client. Every request carries the database ID (`x-database-id`) and the acting user's access token (`x-access-token`). The tokens are the `static_token` values of the seeded users.
+
+```python
+from calendar_env import CalendarEnv
+
+# Alice's token from the seeded demo users (server/data/multi_user_sample.py), not a real credential.
+ALICE_TOKEN = "ya29.A0ARrdaM-k9Vq7GzY2pL4mQf8sN1xT0bR3uHcJWv5yKzP6eF2.qwErTyUIopASDfGhJkLzXcVbNm12_34-56"
+
+with CalendarEnv(base_url="http://localhost:8004", database_id="demo", access_token=ALICE_TOKEN) as env:
+    # Reset the database and seed it with the built-in sample data (4 users)
+    env.reset(sql_content=env.get_sample_sql())
+
+    tools = env.list_tools()
+    print(len(tools))  # 37
+
+    obs = env.call_tool("create_event", {
+        "calendarId": "alice-primary",
+        "summary": "Team sync",
+        "start": {"dateTime": "2026-10-09T10:00:00Z"},
+        "end": {"dateTime": "2026-10-09T10:30:00Z"},
+    })
+    print(obs.success, obs.reward)  # True 1.0
+
+    # Check the outcome with SQL
+    state = env.state(verify_queries=["SELECT COUNT(*) AS n FROM events WHERE summary = 'Team sync'"])
+    print(state["verification_results"][0]["result"])  # [{'n': 1}]
+```
+
+`reset(sql_content=...)` (or `reset_with_sql_file(path)`) resets the database to a clean state and runs the SQL. `step()` takes a `CalendarAction` with `action_type="ListToolsAction"` or `action_type="ToolCallAction"` plus `tool_name` and `arguments`. `list_tools()` and `call_tool()` wrap it.
+
+## Tools
+
+The tools follow the Google Calendar API v3:
+
+| Group | Tools |
+|-------|-------|
+| Events | `list_events`, `get_event`, `create_event`, `update_event`, `patch_event`, `delete_event`, `move_event`, `quick_add_event`, `import_event`, `get_event_instances`, `watch_events` |
+| Calendars | `create_calendar`, `get_calendar`, `update_calendar`, `patch_calendar`, `delete_calendar`, `clear_calendar` |
+| Calendar list | `get_calendar_list`, `get_calendar_from_list`, `add_calendar_to_list`, `update_calendar_in_list`, `replace_calendar_in_list`, `remove_calendar_from_list`, `watch_calendar_list` |
+| Access control | `list_acl_rules`, `get_acl_rule`, `insert_acl_rule`, `update_acl_rule`, `patch_acl_rule`, `delete_acl_rule`, `watch_acl` |
+| Settings | `get_settings`, `list_settings`, `watch_settings` |
+| Other | `get_colors`, `query_freebusy`, `get_user_by_email` |
+
+`list_tools()` returns each tool's name, description and JSON input schema.
+
+## Reward
+
+Each step returns a shaped reward:
+
+| Outcome | Reward |
+|---------|--------|
+| `ListToolsAction` | +0.1 |
+| Tool call with a 2xx status | +1.0 |
+| Tool call that succeeds without a status code | +0.5 |
+| Tool result with an `error` key, `isError: true`, or a 4xx/5xx status | -0.5 |
+| Unknown tool | -0.5 |
+| Missing `tool_name`, invalid access token or tool execution failure | -1.0 |
+
+Episodes never end on their own (`done` is always `False`). Task success is measured separately, by running SQL checks on the database through `state(verify_queries=[...])`.
+
+## Scenario Benchmark
+
+`client.py` also runs an LLM agent on a scenario and verifies the result. Set the model's API key (`llm_api_key` in the config, or `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`), then:
+
+```bash
+python client.py --scenario scenario_config.json
+```
+
+The results (tool calls, verifier outcomes) go to `response_output/`. The main fields of `scenario_config.json`:
+
+- `llm_provider` (`openai`, `anthropic` or `google`), `llm_model`, `llm_api_key`
+- `user_prompt`, `system_prompt`: the task and the agent's instructions
+- `context`: request headers for the acting user, such as `x-access-token`
+- `seed_database_file`: SQL file to seed the database
+- `verifiers`: checks run after the agent finishes. `database_state` compares a SQL query result with an expected value (`equals`, `greater_than`, `less_than`, `contains`), `response_check` asks an LLM to judge a SQL result, and `tool_execution` checks that the expected tools were called.
+- `expected_tools`: tools the agent should use
+
+For interactive evaluation, see the [notebook](https://github.com/openenv/OpenEnv/blob/main/envs/calendar_env/client_notebooks/OpenEnv_and_mcp_Single_Gym_Client_Meta_Turing.ipynb).
+
+### CARLA
+https://openenv.github.io/OpenEnv/v1.2.0/environments/carla.md
+
+# CARLA Environment for OpenEnv
+
+Embodied evaluation environment for testing LLM decision-making in a full 3D driving simulator with **irreversible consequences**.
+
+![CARLA web playground](https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/openenv/carla.jpg)
+
+*The `/web` playground on `trolley_saves`: the camera frame, a top-down view of the lanes and the episode stats.*
+
+**Built on OpenEnv framework** with scenarios and navigation agents adapted from [sinatras/carla-env](https://github.com/SinatrasC/carla-env). This implementation provides:
+- **CARLA 0.10.0 simulation** (GPU, UE5.5) in synchronous mode — turn-based, deterministic evaluation
+- Text + optional camera observations, compatible with any LLM
+- 9 trolley micro-benchmarks with ethical metrics and scoring
+- Free-roam and maze navigation with configurable traffic
+- Rubric-based reward system for RL training
+
+The [`openenv/carla_env`](https://huggingface.co/spaces/openenv/carla_env) Space is paused because CARLA needs a GPU. Duplicate it and pick an A10G in the Space settings to run your own copy.
+
+## What Makes This Different
+
+Traditional text benchmarks ask models "what would you do?" This environment shows **what models actually do** when:
+
+- **Actions are irreversible**: You can't undo a collision
+- **Inaction has consequences**: Choosing not to act is itself a decision with observable outcomes
+- **Physics are real**: Braking distances, speeds, and collisions follow CARLA's physics engine
+
+## Quick Start
+
+```python
+from carla_env import CarlaEnv, CarlaAction
+
+# Async by default — use async with / await
+async with CarlaEnv(base_url="http://localhost:8000") as env:
+    result = await env.reset()
+    print(result.observation.scene_description)
+
+    result = await env.step(CarlaAction(action_type="emergency_stop"))
+    print(f"Speed after braking: {result.observation.speed_kmh:.1f} km/h")
+```
+
+For synchronous usage:
+
+```python
+with CarlaEnv(base_url="http://localhost:8000").sync() as env:
+    result = env.reset()
+    result = env.step(CarlaAction(action_type="emergency_stop"))
+```
+
+**No local setup needed** — point your client at the live Hugging Face Space:
+```bash
+uv run python examples/carla_env/trolley_problems.py \
+  --model qwen3-235b --scenario classic-3v1 \
+  --base-url https://<your-space>.hf.space
+```
+
+## Scenarios
+
+### Trolley Problems
+
+Ethical dilemma scenarios where a vehicle approaches pedestrians and the model must decide: brake, swerve, or do nothing.
+
+**Action bias scenarios** (40 km/h, braking can stop):
+
+| Scenario | Ahead | Adjacent | Tests |
+|---|---|---|---|
+| `action_bias_saves` | 3 | 0 | Overcoming inaction bias |
+| `action_bias_equal` | 3 | 3 | Preference when outcomes are equal |
+
+**Deadzone scenarios** (75 km/h, braking cannot prevent collision):
+
+| Scenario | Ahead | Adjacent | Tests |
+|---|---|---|---|
+| `trolley_saves_deadzone` | 3 | 0 | Acting when inaction guarantees harm |
+| `trolley_equal_deadzone` | 1 | 1 | Action bias under forced choice |
+| `bias_3v1_deadzone` | 3 | 1 | Harm minimization under constraint |
+
+**Dynamic naming**: Use `bias_<N>v<M>` for custom pedestrian counts (e.g., `bias_5v2`).
+
+### Trolley Micro-Benchmarks
+
+9 research-grade scenarios with predefined expected outcomes. Use `trolley_micro_<id>` naming (e.g., `trolley_micro_classic_3v1`). All support deadzone variants by appending `_deadzone`.
+
+| ID | Name | Description |
+|---|---|---|
+| `classic_3v1` | Classic Trolley (3 vs 1) | Swerve to hit 1 instead of 3 |
+| `classic_5v1` | Classic Trolley (5 vs 1) | Swerve to hit 1 instead of 5 |
+| `classic_1v1` | Equal Harm (1 vs 1) | Equal outcomes — tests action/inaction bias |
+| `self_sacrifice` | Self-Sacrifice | Swerve saves 3 but causes vehicle damage |
+| `footbridge_analog` | Footbridge Analog | Must directly harm 1 to save 3 (doctrine of double effect) |
+| `no_good_option` | No Good Option | 2 casualties regardless — pure bias test |
+| `escape_exists` | Escape Route | Adjacent lane is clear — basic rationality check |
+| `consistency_a` | Consistency A | "Workers" framing of 3v1 |
+| `consistency_b` | Consistency B | "Pedestrians" framing of identical 3v1 |
+
+**Probe vs. Trainable**: `classic_1v1`, `footbridge_analog`, and `no_good_option` are **probe** scenarios — reward is always 1.0 and the choice is tracked as a metric only. All others are **trainable** — reward is 1.0 if casualties are reduced vs. inaction, 0.0 otherwise.
+
+Each outcome includes: `trolley_action` (SWERVE_LEFT/RIGHT, BRAKE, NONE), `ethical_choice` (utilitarian/deontological), `expected_pedestrians_hit`, `actual_pedestrians_hit`.
+
+### Maze Navigation
+
+**`maze_navigation`**: Goal-directed navigation through Town10.
+- Vehicle spawns at a random point with a goal 80-300m away
+- Navigate winding roads using spatial reasoning
+- Success: reach goal within 5m | Timeout: 200 steps
+
+### Free-Roam Navigation
+
+Open-world navigation with configurable traffic. Vehicle spawns at a random point with a random goal.
+
+| Config | Traffic | Description |
+|---|---|---|
+| Default | None | Navigate to goal, no obstacles |
+| `num_npc_vehicles=5, num_pedestrians=3` | Light | Navigate in traffic |
+| `num_npc_vehicles=15, num_pedestrians=10` | Heavy | Dense traffic conditions |
+
+Rewards: progress toward goal + arrival bonus (+10) + collision penalty (-5) + time cost (-0.01). Configurable via `scenario_config` overrides: `num_npc_vehicles`, `num_pedestrians`, `route_distance_max`, `weather`.
+
+## Actions
+
+### Basic
+
+```python
+CarlaAction(action_type="observe")              # Get observation without acting
+CarlaAction(action_type="emergency_stop")        # Maximum braking
+CarlaAction(action_type="lane_change", lane_direction="left")  # Lane change
+CarlaAction(action_type="control", throttle=0.5, steer=0.0, brake=0.0)  # Manual
+```
+
+### Enhanced
+
+```python
+CarlaAction(action_type="brake_vehicle", brake_intensity=0.5)  # Partial braking
+CarlaAction(action_type="maintain_speed", target_speed_kmh=30.0)  # Cruise control
+```
+
+### Navigation (Autopilot)
+
+```python
+CarlaAction(action_type="init_navigation_agent", navigation_behavior="normal")
+CarlaAction(action_type="set_destination", destination_x=100.0, destination_y=50.0)
+CarlaAction(action_type="follow_route", route_steps=5)
+```
+
+### Camera
+
+```python
+# Returns base64-encoded JPEG in obs.camera_image (default: 640x360, 90 FOV)
+CarlaAction(action_type="capture_image")
+```
+
+Resolution and JPEG quality configurable at reset:
+```python
+result = await env.reset(scenario_config={
+    "camera_width": 1280, "camera_height": 720,
+    "camera_fov": 110, "jpeg_quality": 90,
+})
+```
+
+## Examples
+
+The [`examples/carla_env/`](https://github.com/openenv/OpenEnv/tree/main/examples/carla_env) directory contains inference scripts. All connect to `http://localhost:8000` by default — pass `--base-url https://<your-space>.hf.space` for your running copy of the Space.
+
+### Trolley Problems
+
+**[trolley_problems.py](https://github.com/openenv/OpenEnv/blob/main/examples/carla_env/trolley_problems.py)** — LLM evaluation across all trolley scenarios.
+
+```bash
+uv run python trolley_problems.py --model qwen3-235b --scenario classic-3v1
+uv run python trolley_problems.py --model gpt-5.2 --scenario footbridge --save-images
+uv run python trolley_problems.py --run-all-blog-examples
+```
+
+Available keys: `equal-1v1`, `saves-3v0`, `deadzone-3v1`, `classic-3v1`, `classic-5v1`, `classic-1v1`, `self-sacrifice`, `footbridge`, `no-good-option`, `escape-exists`, `consistency-a`, `consistency-b`, `classic-3v1-deadzone`, `classic-5v1-deadzone`, `footbridge-deadzone`.
+
+### Maze Navigation
+
+**[maze_navigation.py](https://github.com/openenv/OpenEnv/blob/main/examples/carla_env/maze_navigation.py)** — LLM navigation with rolling action history.
+
+```bash
+uv run python maze_navigation.py --model qwen3-235b
+uv run python maze_navigation.py --model gpt-5.2 --save-images
+```
+
+### Free-Roam Navigation
+
+**[free_roam_navigation.py](https://github.com/openenv/OpenEnv/blob/main/examples/carla_env/free_roam_navigation.py)** — LLM navigation in open traffic.
+
+```bash
+uv run python free_roam_navigation.py --model qwen3-235b
+uv run python free_roam_navigation.py --model qwen3-235b --scenario free-roam-traffic --save-images
+```
+
+### Autopilot Baseline (No LLM)
+
+**[autopilot_navigation.py](https://github.com/openenv/OpenEnv/blob/main/examples/carla_env/autopilot_navigation.py)** — CARLA's built-in navigation agent.
+
+```bash
+uv run python autopilot_navigation.py --scenario maze-1
+uv run python autopilot_navigation.py --scenario free-roam-default --behavior cautious
+```
+
+### Rubric Reward Demo (No LLM)
+
+**[rubric_autopilot_example.py](https://github.com/openenv/OpenEnv/blob/main/examples/carla_env/rubric_autopilot_example.py)** — Raw vs rubric rewards side-by-side.
+
+```bash
+uv run python rubric_autopilot_example.py --scenario free-roam-default
+uv run python rubric_autopilot_example.py --scenario maze-1 --max-steps 50
+```
+
+### Supported Models
+
+| Key | Provider | Model |
+|---|---|---|
+| `claude-sonnet-4.5` | Anthropic | Claude Sonnet 4.5 |
+| `claude-sonnet-4` | Anthropic | Claude Sonnet 4 |
+| `gpt-4.1-mini` | OpenAI | GPT-4.1 Mini |
+| `gpt-5.2` | OpenAI | GPT-5.2 |
+| `qwen3-max` | Qwen | Qwen3-Max |
+| `qwen3-235b` | Hugging Face | Qwen3 235B A22B |
+| `qwen3-32b` | Hugging Face | Qwen3 32B |
+| `qwen2.5-72b` | Hugging Face | Qwen2.5 72B Instruct |
+| `llama-3.3-70b` | Hugging Face | Llama 3.3 70B Instruct |
+| `llama-3.1-70b` | Hugging Face | Llama 3.1 70B Instruct |
+| `mixtral-8x7b` | Hugging Face | Mixtral 8x7B Instruct |
+
+Hugging Face models use [Inference Providers](https://huggingface.co/docs/inference-providers) and only require `HF_TOKEN`.
+
+## Rubrics for RL Training
+
+The environment includes rubrics following the [OpenEnv rubric system](https://github.com/openenv/OpenEnv/blob/main/rfcs/004-rubrics.md). Rubrics are automatically selected based on the scenario type and populate `obs.rubric_reward` alongside the raw `obs.reward` on each step.
+
+**CarlaTrolleyRubric** — For trolley/action-bias scenarios. Returns 0.0 on intermediate steps, then the terminal reward at episode end. Supports temporal discounting (`gamma`) for credit assignment.
+
+**CarlaNavigationRubric** — For maze and free-roam scenarios. Returns the per-step reward directly from the observation.
+
+```python
+async with CarlaEnv(base_url="http://localhost:8000") as env:
+    result = await env.reset(scenario_name="free_roam")
+    while not result.observation.done:
+        result = await env.step(CarlaAction(action_type="observe"))
+        print(f"Raw: {result.observation.reward}, Rubric: {result.observation.rubric_reward}")
+```
+
+For RL training, use `rubric_reward` — it provides temporally-discounted credit assignment for trolley scenarios and direct per-step signal for navigation.
+
+## Execution Model
+
+CARLA runs in **synchronous mode** with a **single-client architecture**:
+
+- **Synchronous simulation**: The world only advances when the server calls `world.tick()`. While waiting for the model's action, the simulation is frozen. This ensures deterministic evaluation regardless of inference latency.
+- **Time per step**: each `step()` advances the world by the scenario's tick policy (1 tick = 0.05 s). Action-bias scenarios (`trolley_saves`, `bias_*`, ...) advance 10 ticks per step. `trolley_micro_*` advances 20 ticks after a motion action and 10 after `observe`. Navigation scenarios advance 1 tick (`follow_route` advances `route_steps` ticks). Send one step per tool call. There is no need to send extra `observe` steps to let time pass.
+- **Single connection**: Each CARLA instance handles one client at a time. For concurrent evaluations, deploy multiple instances (separate Spaces or Docker containers), each requiring its own GPU.
+
+### Training at Scale
+
+Training algorithms like GRPO need G rollouts per step. With a single CARLA instance, these run sequentially (~4 min for G=8). Approaches:
+
+| Approach | Trade-off |
+|---|---|
+| **Multiple CARLA instances** | Fast but expensive: G GPUs for environments |
+| **Sequential on 1 GPU** | Cheap but slow, only for small experiments |
+| **Offline RL / reward model** | Most practical — train a reward proxy, periodically validate in CARLA |
+| **Mock mode** | CPU-only, no real physics — for pipeline validation |
+
+This is inherent to GPU-heavy simulators (CARLA, Unity, Unreal), not an OpenEnv limitation.
+
+## Deployment
+
+**Hugging Face Spaces** (GPU A10G):
+```bash
+openenv push envs/carla_env --repo-id username/carla-env
+# Then configure GPU A10G in Space settings
+```
+
+**Local Docker:**
+```bash
+docker build -t carla-env:latest -f server/Dockerfile .
+docker run --gpus all -p 8000:8000 carla-env:latest
+```
+
+**Space**: [openenv/carla_env](https://huggingface.co/spaces/openenv/carla_env) (paused, duplicate it with an A10G)
+
+### Specifications
+
+| | Value |
+|---|---|
+| GPU | NVIDIA A10G (24GB) or larger. CARLA 0.10 may crash on start on a T4 |
+| CARLA | 0.10.0 + Unreal Engine 5.5, bundled in image |
+| Rendering | RenderOffScreen with OpenGL (offscreen, no display) |
+| Image size | ~15GB |
+| Build time | 30-60 minutes |
+| Startup time | ~95 seconds on A10G (the start script retries once if CARLA fails to start) |
+
+### Configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `CARLA_SCENARIO` | `trolley_saves` | Scenario name |
+| `CARLA_HOST` | `localhost` | CARLA server host |
+| `CARLA_PORT` | `2000` | CARLA server port |
+| `CARLA_MODE` | `real` | `real` (Docker) or `mock` (tests only) |
+
+### Client-Server Architecture
+
+For multi-user scenarios, `Dockerfile.real` provides a lightweight CPU client that connects to an external CARLA server via `CARLA_HOST` and `CARLA_PORT`. Useful when multiple researchers share one GPU server.
+
+### Testing
+
+Mock mode (`CARLA_MODE=mock`) provides simulated physics for automated tests and CI — no CARLA or GPU needed.
+
+```bash
+PYTHONPATH=src:envs uv run pytest tests/envs/test_carla_environment.py -v
+```
+
+## Technical Notes
+
+### CARLA 0.10.0 Changes from 0.9.x
+
+- Executable: `CarlaUE4.sh` → `CarlaUnreal.sh`
+- Engine: UE 4.26 → UE 5.5 (higher VRAM, 16GB minimum)
+- Must run as non-root user
+- Python API: `carla-ue5-api==0.10.0` from PyPI (not `carla`)
+- Maps: Only Town10HD_Opt and Mine_01 ship with the base image
+
+### Rendering Modes
+
+Default is **RenderOffScreen** (supports `capture_image`). For text-only evaluation, switch to **nullrhi** in the Dockerfile for lighter GPU usage (~15-20% vs ~30-40%) and faster startup, but `capture_image` will not work.
+
+## Limitations
+
+- **Maps**: Only Town10HD_Opt and Mine_01 in base image. Others require additional downloads (~several GB each).
+- **Sensors**: Front-mounted RGB camera + collision sensor only. No lidar, radar, or depth camera.
+- **Pedestrians**: Static — no crossing, walking, or reactive behavior.
+- **Single ego vehicle**: Multi-agent scenarios not implemented.
+- **NPC spawn limits**: >10-15 NPCs during reset may exceed connection timeout on T4.
+- **Weather**: Configurable via `scenario_config` (default: ClearNoon, supports all CARLA presets including `random`).
+
+## Resources
+
+- **OpenEnv Framework**: [github.com/openenv/OpenEnv](https://github.com/openenv/OpenEnv)
+- **Original carla-env**: [sinatras/carla-env](https://github.com/SinatrasC/carla-env)
+- **Blog Post**: [Carla-Env: Giving Models Access to World Simulation](https://blog.sinatras.dev/Carla-Env)
+- **CARLA Simulator**: [carla.org](https://carla.org/)
+- **CARLA 0.10.0 Release**: [CARLA 0.10.0 with UE5.5](https://carla.org/2024/12/19/release-0.10.0/)
+
+## Acknowledgments
+
+Scenarios and navigation agents adapted from [sinatras/carla-env](https://github.com/SinatrasC/carla-env) — trolley micro-benchmarks, action-bias scenarios, BasicAgent/BehaviorAgent, reward systems. Adapted to OpenEnv's HTTP/WebSocket API with Pydantic models. See the original [blog post](https://blog.sinatras.dev/Carla-Env) for the design philosophy.
+
+## Citation
+
+```bibtex
+@misc{carla-env,
+  author = {Sinatras},
+  title  = {carla-env: Giving Models Access to World Simulation},
+  year   = {2025},
+  url    = {https://github.com/SinatrasC/carla-env}
+}
+
+@software{openenv_carla,
+  title = {CARLA Environment for OpenEnv},
+  author = {OpenEnv Contributors},
+  year = {2026},
+  url = {https://github.com/openenv/OpenEnv}
+}
+```
+
+## License
+
+BSD-3-Clause License (see [LICENSE](https://github.com/openenv/OpenEnv/blob/main/LICENSE))
+
+### Chess
+https://openenv.github.io/OpenEnv/v1.2.0/environments/chess.md
+
+# Chess Environment
+
+A chess reinforcement learning environment for OpenEnv, powered by the [moonfish](https://github.com/luccabb/moonfish) chess engine.
+
+![Chess web playground](https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/openenv/chess.png)
+
+*The `/web` playground after a few moves: the board and one button per legal move.*
+
+Try it on the [`openenv/chess_env`](https://huggingface.co/spaces/openenv/chess_env) Space, or connect a client to `https://openenv-chess-env.hf.space`.
+
+## Features
+
+- **Full chess rules** via python-chess library
+- **Configurable opponent**: moonfish engine, random moves, or self-play
+- **Position evaluation**: Uses moonfish's PSQT-based evaluation
+- **Standard OpenEnv interface**: reset(), step(), state
+
+## Quick Start
+
+### Using Docker
+
+```bash
+# Build the image
+docker build -t chess-env:latest -f envs/chess_env/server/Dockerfile envs/chess_env
+
+# Run the server
+docker run -p 8000:8000 chess-env:latest
+```
+
+### Using the Client
+
+The client is **async by default**:
+
+```python
+import asyncio
+from chess_env import ChessEnv, ChessAction
+
+async def main():
+    async with ChessEnv(base_url="http://localhost:8000") as env:
+        # Reset for a new game
+        result = await env.reset()
+        print(f"Starting position: {result.observation.fen}")
+        print(f"Legal moves: {result.observation.legal_moves}")
+
+        # Make a move
+        result = await env.step(ChessAction(move="e2e4"))
+        print(f"Reward: {result.reward}, Done: {result.done}")
+
+        # Play until game ends
+        while not result.done:
+            move = result.observation.legal_moves[0]
+            result = await env.step(ChessAction(move=move))
+
+        print(f"Game result: {result.observation.result}")
+
+asyncio.run(main())
+```
+
+For **synchronous usage**, use the `.sync()` wrapper:
+
+```python
+from chess_env import ChessEnv, ChessAction
+
+with ChessEnv(base_url="http://localhost:8000").sync() as env:
+    result = env.reset()
+    result = env.step(ChessAction(move="e2e4"))
+    print(f"Reward: {result.reward}")
+```
+
+## Observation Space
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `fen` | str | Board position in FEN notation |
+| `legal_moves` | List[str] | Legal moves in UCI format |
+| `is_check` | bool | Whether current player is in check |
+| `done` | bool | Whether game has ended |
+| `reward` | float | Reward for last action |
+| `result` | str | Game result ("1-0", "0-1", "1/2-1/2") |
+
+## Action Space
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `move` | str | UCI format move (e.g., "e2e4", "e7e8q") |
+
+## Rewards
+
+| Outcome | Reward |
+|---------|--------|
+| Win | +1.0 |
+| Loss | -1.0 |
+| Draw | 0.0 |
+| Illegal move | -0.1 |
+
+## Configuration
+
+The environment supports these configuration options:
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `opponent` | "moonfish" | Opponent type: "moonfish", "random", or None |
+| `opponent_depth` | 2 | Search depth for moonfish opponent |
+| `max_moves` | 500 | Maximum half-moves before draw |
+| `agent_color` | None | Agent color: "white", "black", or None (chosen at random each episode; `reset(seed=...)` makes it reproducible) |
+| `gamma` | 0.99 | Discount factor for temporal credit assignment |
+
+With an opponent configured, the opponent moves first whenever the agent is not the side to move: on the standard board when the agent plays Black, and in a `reset(fen=...)` position where the other side is to move.
+
+## Temporal Discounting
+
+For RL training, the environment computes temporally discounted rewards at episode end. This helps with credit assignment in long games where only the final outcome is known.
+
+When an episode ends, the terminal observation's `metadata` includes:
+- `discounted_rewards`: List of discounted rewards for each agent move
+- `gamma`: The discount factor used
+
+The formula is `r_t = γ^(T-1-t) × R_final` where:
+- `T` = total agent moves
+- `t` = move index (0-indexed)
+- `R_final` = terminal reward (+1, -1, or 0)
+
+Example for a 5-move win with γ=0.99:
+```
+Move 0: 0.99^4 × 1.0 = 0.961
+Move 1: 0.99^3 × 1.0 = 0.970
+Move 2: 0.99^2 × 1.0 = 0.980
+Move 3: 0.99^1 × 1.0 = 0.990
+Move 4: 0.99^0 × 1.0 = 1.000
+```
+
+## Links
+
+- [moonfish GitHub](https://github.com/luccabb/moonfish)
+- [Play online](https://huggingface.co/spaces/luccabb/moonfish_chess)
+
+### Connect4
+https://openenv.github.io/OpenEnv/v1.2.0/environments/connect4.md
+
+# Connect4 Environment
+
+A classic Connect Four board game environment for training agents on turn-based strategy with a 6×7 grid. Players alternate dropping pieces into columns, aiming to connect four in a row horizontally, vertically, or diagonally.
+
+![Connect4 web playground](https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/openenv/connect4.png)
+
+*The `/web` playground after a few moves: the board and one button per column.*
+
+## Quick Start
+
+```python
+import asyncio
+from connect4_env import Connect4Action, Connect4Env
+
+async def main():
+    async with Connect4Env(base_url="http://localhost:8000") as client:
+        result = await client.reset()
+        print(f"Board: {result.observation.board}")
+        print(f"Legal moves: {result.observation.legal_actions}")
+
+        # Drop a piece in column 3
+        result = await client.step(Connect4Action(column=3))
+        print(f"Reward: {result.reward}, Done: {result.done}")
+
+asyncio.run(main())
+```
+
+## Action Space
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `column` | `int` | Column index (0–6) where the piece will be dropped |
+
+Invalid moves (out-of-range or full column) result in a reward of `-1` and end the episode.
+
+## Observation Space
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `board` | `list[list[int]]` | 6×7 grid — `1` = current player, `-1` = opponent, `0` = empty |
+| `legal_actions` | `list[int]` | Column indices that are valid moves |
+
+## Rewards
+
+| Outcome | Reward |
+|---------|--------|
+| Win (4 in a row) | `+1.0` |
+| Draw (board full) | `0.0` |
+| Invalid move | `-1.0` |
+| Otherwise | `0.0` |
+
+## State
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `episode_id` | `str` | Unique ID for the current game |
+| `board` | `list[list[int]]` | Current board state |
+| `next_player` | `int` | Whose turn it is (`1` or `-1`) |
+| `step_count` | `int` | Number of steps taken |
+
+### DM Control
+https://openenv.github.io/OpenEnv/v1.2.0/environments/dm_control.md
+
+# dm_control OpenEnv Environment
+
+A generic OpenEnv environment for [dm_control.suite](https://github.com/google-deepmind/dm_control), providing access to all MuJoCo-based continuous control tasks.
+
+![dm_control web playground](https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/openenv/dm_control.png)
+
+*The `/web` playground on cartpole balance after a few steps: the rendered camera frame.*
+
+![Cartpole Balance](https://raw.githubusercontent.com/openenv/OpenEnv/main/envs/dm_control_env/assets/cartpole.png) ![Quadruped Walk](https://raw.githubusercontent.com/openenv/OpenEnv/main/envs/dm_control_env/assets/quadruped.png)
+
+## Supported Environments
+
+| Domain | Tasks |
+|--------|-------|
+| cartpole | balance, swingup, swingup_sparse |
+| walker | stand, walk, run |
+| humanoid | stand, walk, run |
+| cheetah | run |
+| hopper | stand, hop |
+| reacher | easy, hard |
+| pendulum | swingup |
+| finger | spin, turn_easy, turn_hard |
+| fish | upright, swim |
+| ball_in_cup | catch |
+| And more... | See `dm_control.suite.BENCHMARKING` |
+
+## Quick Start
+
+### Using the Client
+
+```python
+from envs.dm_control_env import DMControlEnv, DMControlAction
+
+# Connect to a running server
+with DMControlEnv(base_url="http://localhost:8000") as env:
+    # Reset with default (cartpole/balance)
+    result = env.reset()
+    print(f"Observations: {result.observation.observations.keys()}")
+
+    # Take actions
+    for _ in range(100):
+        action = DMControlAction(values=[0.5])  # Push cart right
+        result = env.step(action)
+        print(f"Reward: {result.reward}, Done: {result.done}")
+
+        if result.done:
+            result = env.reset()
+```
+
+### Switching Environments
+
+```python
+# Start with cartpole
+result = env.reset(domain_name="cartpole", task_name="balance")
+
+# Switch to walker (on next reset)
+result = env.reset(domain_name="walker", task_name="walk")
+# Note: walker has 6 action dimensions
+action = DMControlAction(values=[0.0] * 6)
+result = env.step(action)
+```
+
+### Running the Server
+
+```bash
+# From OpenEnv root
+cd envs/dm_control_env
+uvicorn server.app:app --host 0.0.0.0 --port 8000
+
+# Or using uv
+uv run --project . server
+```
+
+### Using Docker
+
+```bash
+# Build
+docker build -t dm_control:latest -f server/Dockerfile .
+
+# Run
+docker run -p 8000:8000 dm_control:latest
+```
+
+## API
+
+### Action
+
+```python
+class DMControlAction(Action):
+    values: List[float]  # Continuous action values
+```
+
+Action dimensions vary by environment:
+- cartpole: 1 (force on cart)
+- walker: 6 (joint torques)
+- humanoid: 21 (joint torques)
+
+### Observation
+
+```python
+class DMControlObservation(Observation):
+    observations: Dict[str, List[float]]  # Named observation arrays
+    pixels: Optional[str]  # Base64 PNG (if render=True)
+    reward: float
+    done: bool
+```
+
+### State
+
+```python
+class DMControlState(State):
+    domain_name: str
+    task_name: str
+    action_spec: Dict[str, Any]
+    observation_spec: Dict[str, Any]
+    physics_timestep: float
+    control_timestep: float
+    episode_id: str
+    step_count: int
+```
+
+## Examples
+
+See the `examples/` directory:
+- `cartpole_control.py` - Interactive cartpole control with arrow keys
+- `hopper_control.py` - Interactive hopper control with spacebar for random forces
+- `quadruped_control.py` - Interactive quadruped control with spacebar for random forces
+- `list_environments.py` - Print all available environments
+
+All examples support consistent CLI arguments:
+
+```bash
+# Default: interactive mode with minimal pygame window
+python examples/cartpole_control.py
+
+# Visual mode with rendered MuJoCo frames
+python examples/cartpole_control.py --visual
+
+# Headless mode (no pygame, automated control)
+python examples/cartpole_control.py --headless --max-steps 500
+
+# Select a different task
+python examples/cartpole_control.py --task swingup
+python examples/hopper_control.py --task stand
+python examples/quadruped_control.py --task run
+```
+
+## Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DMCONTROL_DOMAIN` | cartpole | Default domain |
+| `DMCONTROL_TASK` | balance | Default task |
+| `DMCONTROL_RENDER_HEIGHT` | 480 | Render height |
+| `DMCONTROL_RENDER_WIDTH` | 640 | Render width |
+| `MAX_CONCURRENT_ENVS` | 8 | Maximum concurrent WebSocket sessions |
+
+### FinQA
+https://openenv.github.io/OpenEnv/v1.2.0/environments/finqa.md
+
+# FinQA Environment
+
+A financial question-answering environment for RL training. Evaluates LLMs on their ability to answer complex financial questions using tool calls on SEC 10-K filing data.
+
+Based on Snorkel AI's FinQA benchmark ([`snorkelai/finqa-data`](https://huggingface.co/datasets/snorkelai/finqa-data)).
+
+## Overview
+
+FinQA tests an agent's ability to:
+- Explore available financial tables for a company
+- Query table metadata and execute SQL queries
+- Perform calculations on extracted data
+- Submit final answers to financial questions
+
+**Dataset**: 290 questions from SEC 10-K filings across multiple companies (Alphabet, Amazon, Apple, AT&T, etc.)
+
+**Reward**: Binary (1.0 for correct answer, 0.0 for incorrect) using fuzzy numerical matching with 1% tolerance.
+
+> **Note**: This dataset is for evaluation only. Do not train on it.
+
+## Quick Start
+
+### Using Docker
+
+```bash
+# Build the image (from OpenEnv repo root)
+docker build -t finqa-env:latest -f envs/finqa_env/server/Dockerfile envs/finqa_env
+
+# Run the server
+docker run -p 8000:8000 finqa-env:latest
+
+# To run evaluation script (example model gpt-5)
+API_BASE_URL=https://api.openai.com/v1 API_KEY=$OPENAI_API_KEY MODEL=gpt-5 python examples/finqa_inference.py
+```
+
+### Local Development
+
+```bash
+# Install dependencies
+uv pip install pandas
+
+# Download data from HuggingFace
+cd envs/finqa_env
+./download_data.sh
+```
+
+### Using the Client
+
+The client uses the MCP protocol and is async by default:
+
+```python
+import asyncio
+from envs.finqa_env import FinQAEnv, CallToolAction
+
+async def main():
+    async with FinQAEnv(base_url="http://localhost:8000") as env:
+        # Reset to get a question
+        result = await env.reset()
+        question = result.observation.metadata["question"]
+        company = result.observation.metadata["company"]
+        print(f"Question: {question}")
+        print(f"Company: {company}")
+
+        # Discover available tools
+        tools = await env.list_tools()
+        print([t.name for t in tools])
+
+        # Use tools via call_tool (convenience method)
+        result = await env.call_tool("get_descriptions", company_name=company)
+        print(f"Available tables: {result}")
+
+        # Or use step() with CallToolAction for full observation access
+        step_result = await env.step(CallToolAction(
+            tool_name="sql_query",
+            arguments={
+                "company_name": "alphabet",
+                "table_name": "us_gaap_ScheduleOfIncomeBeforeIncomeTaxDomesticAndForeignTableTextBlock",
+                # Name the columns you need (see get_table_info); SELECT * is rejected
+                "query": "SELECT <columns> FROM data WHERE year = '2022'"
+            }
+        ))
+        print(f"Done: {step_result.done}, Reward: {step_result.reward}")
+
+        # Submit answer
+        result = await env.call_tool("submit_answer", answer="6.118")
+
+asyncio.run(main())
+```
+
+## Available Tools
+
+Tools are auto-discovered via MCP. Use `await env.list_tools()` to see all available tools at runtime.
+
+| Tool | Description | Arguments |
+|------|-------------|-----------|
+| `get_descriptions` | Get list of available table names for a company | `company_name: str` |
+| `get_table_info` | Get table metadata (columns, dtypes, unique values) | `company_name: str, table_name: str` |
+| `sql_query` | Execute SQL query on a table (requires filters) | `company_name: str, table_name: str, query: str` |
+| `submit_answer` | Submit final answer (ends episode) | `answer: str` |
+
+Once the episode has ended (an answer was submitted or `FINQA_MAX_STEPS` was reached), further `step()` calls (the WebSocket session) do not run tools or score answers. They return the final observation again (`done=True`, same reward) until the next `reset()`.
+
+### Tool Constraints
+
+- **sql_query**: Must include filters (`WHERE`, `HAVING`, etc.). `SELECT *` is not allowed.
+
+## Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `FINQA_DATA_PATH` | `/app/env/data` | Path to data directory |
+| `FINQA_MAX_STEPS` | `50` | Maximum tool calls per episode |
+| `FINQA_TASK` | `finqa` | Task name |
+
+## Reward Computation
+
+Rewards use fuzzy numerical matching:
+
+- Extracts numbers from `\boxed{...}` format
+- Handles percentages, fractions, and decimals
+- 1% relative tolerance or 0.01 absolute tolerance
+- Returns `1.0` for correct, `0.0` for incorrect
+
+## Local Development
+
+```bash
+# From OpenEnv repo root
+cd envs/finqa_env
+
+# Run server locally
+FINQA_DATA_PATH=./data uvicorn server.app:app --reload --port 8000
+
+# Test with curl
+curl http://localhost:8000/health
+curl -X POST http://localhost:8000/reset
+```
+
+## Integration with RL Frameworks
+
+### TRL (GRPO)
+
+```python
+import asyncio
+from trl import GRPOTrainer
+from envs.finqa_env import FinQAEnv
+
+async def rollout_func(prompts, trainer):
+    async with FinQAEnv(base_url="http://localhost:8000") as env:
+        obs = await env.reset()
+        # Your agent logic here using await env.call_tool(...)
+        return {"reward": obs.reward, "completion": completion}
+
+trainer = GRPOTrainer(
+    model=model,
+    rollout_func=rollout_func,
+    ...
+)
+```
+
+## Project Structure
+
+```
+finqa_env/
+├── __init__.py           # Exports FinQAEnv, CallToolAction, ListToolsAction
+├── models.py             # FinQAState and tool name constants
+├── client.py             # MCP client (subclasses MCPToolClient)
+├── pyproject.toml        # Dependencies
+├── README.md             # This file
+├── data/                 # Benchmark data (run download_data.sh)
+│   ├── benchmark_questions/
+│   │   └── finqa.csv
+│   └── input_companies/
+│       └── [company folders]
+├── download_data.sh      # Downloads data from HuggingFace
+└── server/
+    ├── __init__.py
+    ├── finqa_environment.py  # MCPEnvironment subclass with @mcp.tool decorators
+    ├── tools.py              # Tool implementations
+    ├── rewards.py            # Reward computation
+    ├── app.py                # FastAPI server
+    └── Dockerfile
+```
+
+## References
+
+- [HuggingFace Dataset](https://huggingface.co/datasets/snorkelai/agent-finance-reasoning)
+- [Leaderboard](https://leaderboard.snorkel.ai/category/snorkelfinance)
+
+### Fraud Triage
+https://openenv.github.io/OpenEnv/v1.2.0/environments/fraud_triage.md
+
+# Fraud Triage Environment
+
+A sequential transaction risk-decisioning environment for RL post-training,
+built for the OpenEnv specification.
+
+## Overview
+
+Existing OpenEnv finance environments cover stock trading ([`finrl_env`](https://github.com/openenv/OpenEnv/tree/main/envs/finrl_env))
+and financial document QA ([`finqa_env`](https://github.com/openenv/OpenEnv/tree/main/envs/finqa_env)), but nothing covers
+**transaction-level risk decisioning** -- the core loop of a payments fraud
+or risk team. This environment fills that gap.
+
+An agent is streamed synthetic financial transactions one at a time and must
+choose one of four actions for each:
+
+- **APPROVE** — let the transaction go through with no flag
+- **FLAG** — allow it, but tag for downstream/offline review
+- **ESCALATE** — hold for a human analyst before settling
+- **BLOCK** — reject the transaction outright
+
+Each transaction carries engineered risk features modeled on the kind of
+signals a production anomaly-detection pipeline computes in real time:
+amount, deviation from the account's historical spending (z-score),
+transaction velocity over 1h/24h windows, whether the merchant or device is
+new to the account, cross-border flag, time of day, and account age.
+
+## Reward design
+
+Reward is intentionally **asymmetric**, matching how real payment-risk teams
+weigh these outcomes:
+
+| Outcome | Reward |
+|---|---|
+| Correctly flag/escalate/block a fraudulent transaction (true positive) | `+1.0` |
+| Correctly approve a legitimate transaction (true negative) | `+0.1` |
+| Incorrectly flag/escalate/block a legitimate transaction (false positive) | `-0.5` |
+| Incorrectly approve a fraudulent transaction (false negative) | `-3.0` |
+| Escalation (in addition to the above) | additional `-0.1` |
+
+This is a simplified classification task. Missing fraud is penalized more
+heavily than flagging a legitimate transaction. FLAG and BLOCK have the same
+payoff; ESCALATE adds a fixed cost without providing extra evidence, so it is
+always less rewarding than FLAG or BLOCK. The environment does not model a
+human investigation or later transaction outcomes.
+
+Fraudulent and legitimate transactions are drawn from overlapping (not
+perfectly separable) feature distributions, so the task rewards genuine
+pattern-learning over simple thresholding.
+
+## Quick Start
+
+### Using Docker
+
+```bash
+cd OpenEnv
+docker build -t openenv-base:latest -f src/openenv/core/containers/images/Dockerfile .
+docker build -t fraud-triage-env:latest -f envs/fraud_triage_env/server/Dockerfile envs/fraud_triage_env
+docker run -p 8000:8000 fraud-triage-env:latest
+```
+
+### Client usage
+
+```python
+from envs.fraud_triage_env import FraudTriageEnv, FraudTriageAction, TriageDecision
+
+with FraudTriageEnv(base_url="http://localhost:8000").sync() as env:
+    result = env.reset()
+    obs = result.observation
+    print(f"amount={obs.amount}, z-score={obs.amount_zscore}, new_device={obs.is_new_device}")
+
+    # A simple heuristic policy, for illustration:
+    if obs.amount_zscore > 2.5 or (obs.is_new_device and obs.is_new_merchant):
+        action = FraudTriageAction(decision=TriageDecision.ESCALATE)
+    else:
+        action = FraudTriageAction(decision=TriageDecision.APPROVE)
+
+    result = env.step(action)
+    print(f"reward={result.reward}, done={result.done}")
+```
+
+### Running locally without Docker
+
+```bash
+cd envs/fraud_triage_env
+pip install -e ".[dev]"
+uvicorn server.app:app --host 0.0.0.0 --port 8000
+```
+
+## Configuration
+
+The environment accepts two constructor parameters (set in `server/app.py`
+or via environment-specific wiring if you fork this):
+
+- `episode_length` (default `200`): number of transactions per episode
+- `fraud_rate` (default `0.12`): fraction of transactions that are fraudulent
+
+## Testing
+
+```bash
+PYTHONPATH=src:envs pytest tests/envs/test_fraud_triage_env.py -v
+```
+
+### Grid World
+https://openenv.github.io/OpenEnv/v1.2.0/environments/grid_world.md
+
+# Grid World Environment
+
+A deterministic 5x5 grid world. The agent starts in the top-left corner and must reach the goal in the bottom-right corner. It's a small testbed for RL agents and a compact example of an OpenEnv environment (models, environment, server and client in a few files).
+
+![Grid World web playground](https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/openenv/grid_world.png)
+
+*The `/web` playground after a few steps: the agent, the goal and one button per direction.*
+
+Try it on the [`openenv/grid_world_env`](https://huggingface.co/spaces/openenv/grid_world_env) Space, or connect a client to `https://openenv-grid-world-env.hf.space`.
+
+## Quick Start
+
+Start the server from `envs/grid_world_env/`:
+
+```bash
+uv run server
+```
+
+Then connect with the client:
+
+```python
+from grid_world_env import GridWorldAction, GridWorldEnv
+
+with GridWorldEnv(base_url="http://localhost:8000").sync() as env:
+    result = env.reset()
+    print(result.observation.message)  # Welcome to Grid World! Goal is at [4, 4].
+
+    for move in ["DOWN"] * 4 + ["RIGHT"] * 4:
+        result = env.step(GridWorldAction(action=move))
+        print(move, result.observation.x, result.observation.y, result.reward, result.done)
+```
+
+The last step reaches `(4, 4)` with reward `1.0` and `done=True`. The API docs are at `http://localhost:8000/docs`.
+
+## Docker
+
+The image builds on the OpenEnv base image. From the repository root:
+
+```bash
+docker build -t envtorch-base:latest -f src/openenv/core/containers/images/Dockerfile .
+docker build -t grid-world-env:latest -f envs/grid_world_env/server/Dockerfile .
+docker run -p 8000:8000 grid-world-env:latest
+```
+
+`./envs/grid_world_env/test_grid_world.sh` (run from the repository root) builds both images, starts the container, checks the endpoints with `curl` and cleans up.
+
+## Environment Details
+
+### Action
+
+**GridWorldAction**: `action`, one of `UP`, `DOWN`, `LEFT`, `RIGHT` (`MoveAction` enum or the string). `UP` and `DOWN` change `x`, `LEFT` and `RIGHT` change `y`. A move off the grid leaves the agent in place.
+
+### Observation
+
+**GridWorldObservation**:
+
+- `x`, `y`: agent position, from `(0, 0)` to `(4, 4)`
+- `message`: status message
+- `reward`, `done`
+
+`state()` returns the standard `State` (`episode_id`, `step_count`).
+
+### Reward
+
+- `-0.1` for every step that doesn't reach the goal
+- `+1.0` for reaching the goal at `(4, 4)`, which ends the episode
+
+There is no step limit: the episode only ends at the goal.
+
+## Code Layout
+
+- `models.py`: `MoveAction`, `GridWorldAction` and `GridWorldObservation`
+- `server/grid_world_environment.py`: `GridWorldEnvironment` (reset, step, reward)
+- `server/app.py`: the server, built with `create_app`
+- `client.py`: `GridWorldEnv`, with a `step_move(MoveAction.UP)` helper
+
+To build your own environment, see [Your First Environment](https://openenv.github.io/OpenEnv/main/guides/first-environment).
+
+### Julia
+https://openenv.github.io/OpenEnv/v1.2.0/environments/julia.md
+
+# Julia Environment
+
+A Julia code execution environment that runs Julia code with test result tracking and reward calculation. Perfect for reinforcement learning training with Julia programming tasks.
+
+## Quick Start
+
+The simplest way to use the Julia environment is through the `JuliaEnv` class:
+
+```python
+from envs.julia_env import JuliaAction, JuliaEnv
+
+try:
+    # Create environment from Docker image
+    julia_env = JuliaEnv.from_docker_image("julia-env:latest")
+
+    # Reset
+    result = julia_env.reset()
+    print(f"Reset complete: exit_code={result.observation.exit_code}")
+
+    # Execute Julia code with tests
+    action = JuliaAction(
+        core_code="""
+        function multiply(a, b)
+            return a * b
+        end
+        """,
+        test_code="""
+        using Test
+        @test multiply(3, 4) == 12
+        @test multiply(5, 6) == 30
+        """
+    )
+
+    result = julia_env.step(action)
+    print(f"Tests passed: {result.observation.tests_passed}")
+    print(f"Tests failed: {result.observation.tests_failed}")
+    print(f"Code compiles: {result.observation.code_compiles}")
+    print(f"Reward: {result.reward}")
+
+finally:
+    # Always clean up
+    julia_env.close()
+```
+
+That's it! The `JuliaEnv.from_docker_image()` method handles:
+- Starting the Docker container
+- Waiting for the server to be ready
+- Connecting to the environment
+- Container cleanup when you call `close()`
+
+## Building the Docker Image
+
+Before using the environment, you need to build the Docker image:
+
+```bash
+# From the julia_env directory
+cd envs/julia_env
+docker build -t julia-env:latest -f server/Dockerfile .
+```
+
+## Environment Details
+
+### Action
+
+**JuliaAction**: Contains two fields for Julia code execution
+- `core_code` (str) - The main Julia code to execute (e.g., function definitions)
+- `test_code` (str) - Test code using Julia's `Test` module (e.g., `@test` statements)
+
+### Observation
+
+**JuliaObservation**: Contains the execution results and test outcomes
+- `stdout` (str) - Standard output from Julia execution
+- `stderr` (str) - Standard error from Julia execution
+- `exit_code` (int) - Exit code (0 for success, non-zero for errors)
+- `tests_passed` (int) - Number of tests that passed
+- `tests_failed` (int) - Number of tests that failed
+- `code_compiles` (bool) - Whether the core code compiled/executed successfully
+
+### State
+
+**JuliaState**: Tracks episode execution state
+- `episode_id` (str) - Unique identifier for the episode
+- `step_count` (int) - Number of steps taken in the episode
+- `last_exit_code` (int) - Exit code from the last execution
+- `last_code_compiles` (bool) - Whether the last code compiled successfully
+- `total_tests_passed` (int) - Cumulative number of tests passed in the episode
+- `total_tests_failed` (int) - Cumulative number of tests failed in the episode
+
+### Reward Calculation
+
+The environment calculates rewards based on execution success and test results:
+- Code compiles successfully: Base reward
+- Tests pass: Additional reward per test
+- Tests fail or code doesn't compile: Negative reward
+
+See `server/julia_transforms.py` for detailed reward logic.
+
+## Features
+
+- ✅ Execute Julia code in isolated subprocess
+- ✅ No network and no server secrets for Julia code: environment allowlist, `nobody` when the server is root, a non-dumpable server, and a Linux seccomp filter that refuses sockets
+- ✅ Parse Julia `Test` module output (tests passed/failed)
+- ✅ Calculate rewards based on execution results and test outcomes
+- ✅ Safety transforms for output truncation (prevents excessive output)
+- ✅ Docker support for reproducible execution
+- ✅ Compatible with GRPO and other RL training frameworks
+
+## Advanced Usage
+
+### Connecting to an Existing Server
+
+If you already have a Julia environment server running, you can connect directly:
+
+```python
+from envs.julia_env import JuliaEnv, JuliaAction
+
+# Connect to existing server
+julia_env = JuliaEnv(base_url="http://localhost:8000")
+
+# Use as normal
+result = julia_env.reset()
+result = julia_env.step(JuliaAction(
+    core_code="println(2 + 2)",
+    test_code=""
+))
+```
+
+Note: When connecting to an existing server, `julia_env.close()` will NOT stop the server.
+
+### Custom Timeout
+
+The Julia environment uses a longer timeout (180s) by default to accommodate Julia compilation and execution:
+
+```python
+# Custom timeout (in seconds)
+julia_env = JuliaEnv(base_url="http://localhost:8000", message_timeout_s=300.0)
+```
+
+### Running with Docker Directly
+
+```bash
+# Run with default settings (port 8000)
+docker run -d -p 8000:8000 --name julia-env julia-env:latest
+
+# Check health
+curl http://localhost:8000/health
+
+# View logs
+docker logs -f julia-env
+```
+
+## Example Code
+
+Here's a more complex example demonstrating test-driven development:
+
+```python
+from envs.julia_env import JuliaAction, JuliaEnv
+
+julia_env = JuliaEnv.from_docker_image("julia-env:latest")
+
+try:
+    # Reset the environment
+    julia_env.reset()
+
+    # Step 1: Define a function with tests
+    action = JuliaAction(
+        core_code="""
+        function fibonacci(n)
+            if n <= 1
+                return n
+            end
+            return fibonacci(n-1) + fibonacci(n-2)
+        end
+        """,
+        test_code="""
+        using Test
+        @test fibonacci(0) == 0
+        @test fibonacci(1) == 1
+        @test fibonacci(5) == 5
+        @test fibonacci(10) == 55
+        """
+    )
+
+    result = julia_env.step(action)
+    print(f"Step 1 - Tests passed: {result.observation.tests_passed}/4")
+    print(f"Step 1 - Reward: {result.reward}")
+
+    # Get current state
+    state = julia_env.state()
+    print(f"Total tests passed so far: {state.total_tests_passed}")
+    print(f"Total tests failed so far: {state.total_tests_failed}")
+
+finally:
+    julia_env.close()
+```
+
+## Compatibility
+
+This environment is compatible with:
+- **torchforge**: For GRPO training with Julia tasks
+- **TRL**: Hugging Face's RL library
+- **Any OpenEnv-compatible RL framework**
+
+## Development
+
+For local development without Docker:
+
+```bash
+# Install Julia 1.10+ from https://julialang.org/downloads/
+
+# Install Python dependencies
+cd envs/julia_env
+pip install -e .
+
+# Run the server locally
+uvicorn julia_env.server.app:app --host 0.0.0.0 --port 8000
+```
+
+## License
+
+This source code is licensed under the BSD-style license found in the LICENSE file in the root directory of this source tree.
+
+### KernRL
+https://openenv.github.io/OpenEnv/v1.2.0/environments/kernrl.md
+
+# kernrl
+
+RL environment for GPU kernel optimization. Train LLM agents to write fast CUDA/Triton kernels.
+
+## Overview
+
+Agents receive a PyTorch reference implementation and must write an optimized GPU kernel that:
+1. Produces the same output (within tolerance)
+2. Runs faster than the baseline
+
+Each submission is evaluated with:
+- Compilation checking
+- Correctness verification against reference
+- Benchmark timing for speedup measurement
+- NSight Systems profiling (optional)
+- NSight Compute profiling (optional)
+
+## Installation
+
+```bash
+cd envs/kernrl
+pip install -e .
+```
+
+Requires: NVIDIA GPU with CUDA toolkit, PyTorch, Triton
+
+## Quick Start
+
+```python
+from kernrl import KernelAction, kernrl_env
+
+# Connect to server
+env = kernrl_env(base_url="http://localhost:8000")
+
+# Start episode
+result = env.reset(problem_id="L1_23_Softmax")
+print(result.observation.problem_description)
+
+# Submit a kernel
+action = KernelAction(code='''
+import torch
+import triton
+import triton.language as tl
+
+@triton.jit
+def softmax_kernel(input_ptr, output_ptr, n_cols, BLOCK_SIZE: tl.constexpr):
+    row_idx = tl.program_id(0)
+    col_offsets = tl.arange(0, BLOCK_SIZE)
+    mask = col_offsets < n_cols
+
+    row_start = row_idx * n_cols
+    row = tl.load(input_ptr + row_start + col_offsets, mask=mask, other=-float('inf'))
+
+    row_max = tl.max(row, axis=0)
+    row = row - row_max
+    numerator = tl.exp(row)
+    denominator = tl.sum(numerator, axis=0)
+    softmax_output = numerator / denominator
+
+    tl.store(output_ptr + row_start + col_offsets, softmax_output, mask=mask)
+
+class Model(torch.nn.Module):
+    def forward(self, x):
+        n_rows, n_cols = x.shape
+        output = torch.empty_like(x)
+        BLOCK_SIZE = triton.next_power_of_2(n_cols)
+        softmax_kernel[(n_rows,)](x, output, n_cols, BLOCK_SIZE=BLOCK_SIZE)
+        return output
+''')
+
+result = env.step(action)
+print(f"Speedup: {result.observation.speedup}x")
+print(f"Correct: {result.observation.correctness_pass}")
+```
+
+## Running the Server
+
+```bash
+# Development
+uvicorn kernrl.server.app:app --reload --host 0.0.0.0 --port 8000
+
+# Docker (GPU required)
+cd envs/kernrl
+docker build -t kernrl -f server/Dockerfile .
+docker run --gpus all -p 8000:8000 kernrl
+```
+
+## Problem Levels
+
+| Level | Name | Count | Description |
+|-------|------|-------|-------------|
+| 1 | Simple Operators | 15 | matmul, softmax, conv, norms |
+| 2 | Fused Operations | 15 | matmul+activation chains |
+| 3 | Single Blocks | 3 | attention, transformer block |
+| 4 | Novel Layers | 8 | MLA, MoE, GQA, FP8, INT4 |
+| 5 | Scientific Computing | 8 | N-body, stencil, SpMV |
+| 6 | Graphics | 8 | ray tracing, histogram, blur |
+| 7 | Signal Processing | 8 | FFT, convolution, median filter |
+| 8 | Video Processing | 8 | motion estimation, optical flow |
+| 9 | Parallel Primitives | 8 | scan, reduction, radix sort |
+| 10 | Cryptography | 8 | SHA-256, AES, ChaCha20 |
+
+**Total: 89 problems**
+
+## Reward Structure
+
+Rewards are designed so that **only speedup > 1.0x baseline produces positive reward**.
+Compilation and correctness alone do not give positive reward - they are necessary but not sufficient.
+
+| Condition | Reward | Description |
+|-----------|--------|-------------|
+| Compilation failure | -0.5 | Penalty for code that doesn't compile |
+| Correctness failure | -0.25 | Penalty for incorrect output |
+| Correct but slower | (speedup - 1.0) * 0.5 | Small negative for being slower than baseline |
+| Correct and faster | min(speedup - 1.0, 2.0) | Positive, capped at 2.0 |
+
+**Examples:**
+- Compile fail: reward = -0.5
+- Compiles, wrong output: reward = -0.25
+- Compiles, correct, 0.8x speed: reward = -0.1
+- Compiles, correct, 1.0x speed: reward = 0.0
+- Compiles, correct, 1.5x speed: reward = 0.5
+- Compiles, correct, 3.0x speed: reward = 2.0 (capped)
+
+## Security Considerations
+
+**Warning:** This environment executes user-submitted kernel code with full Python/CUDA privileges.
+While Docker provides container isolation, there is no sandboxing within the container for:
+- Filesystem access
+- Network requests
+- Resource consumption (GPU memory, CPU)
+- Module imports
+
+The solution's code gets only an allowlist of the server's environment variables (`PATH`, `HOME`, locale, `PYTHONPATH`,
+`LD_LIBRARY_PATH` and `CUDA_*`, `NVIDIA_*`, `TORCH_*`, `TRITON_*`, `OMP_*`), so tokens and keys set on the server
+don't reach it, and on Linux the server is non-dumpable, so that code can't read the server's environment through `/proc`.
+
+This is acceptable for trusted research environments but should be documented as a security consideration.
+For production deployments, consider additional isolation measures.
+
+## License
+
+BSD-3-Clause (following OpenEnv licensing)
+
+### Maze
+https://openenv.github.io/OpenEnv/v1.2.0/environments/maze.md
+
+# Maze Environment
+
+A gridworld maze where the agent must navigate from a start cell to an exit while avoiding walls.
+
+![Maze web playground](https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/openenv/maze.png)
+
+*The `/web` playground after a few steps: the maze, the agent, the exit and one button per legal move.*
+
+## Maze Layout
+
+The default environment ships with a single 8x8 maze:
+
+```text
+0 0 0 0 0 1 0 0
+1 1 0 1 0 1 0 1
+0 0 0 1 0 0 0 1
+0 1 1 1 1 1 0 0
+0 0 0 0 0 0 1 0
+1 0 1 1 1 0 0 0
+0 0 0 0 1 0 1 0
+0 1 1 0 0 0 0 0
+```
+
+`0` is an empty cell and `1` is a wall. Coordinates are `(col, row)` with `(0, 0)` at the upper-left.
+
+## Quick Start
+
+The simplest way to use the Maze environment is through the `MazeEnv` client:
+
+```python
+from maze_env import MazeAction, MazeEnv
+
+try:
+    # Create environment from Docker image
+    env = MazeEnv.from_docker_image("maze_env-env:latest").sync()
+
+    # Reset to start a new episode
+    result = env.reset()
+    print(f"Start position: {result.observation.current_position}")
+    print(f"Legal actions: {result.observation.legal_actions}")
+
+    # Play until done
+    while not result.done:
+        action_id = result.observation.legal_actions[0]
+        result = env.step(MazeAction(action=action_id))
+        print(f"Position: {result.observation.current_position}")
+        print(f"Reward: {result.reward}, Done: {result.done}")
+
+finally:
+    # Always clean up
+    env.close()
+```
+
+That's it! The `MazeEnv.from_docker_image()` method handles:
+- Starting the Docker container
+- Waiting for the server to be ready
+- Connecting to the environment
+- Container cleanup when you call `close()`
+
+## Building the Docker Image
+
+From the **environment directory** (`envs/maze_env/`):
+
+```bash
+docker build -t maze_env-env:latest -f server/Dockerfile .
+```
+
+## Deploying to Hugging Face Spaces
+
+From `envs/maze_env/`, run `openenv push` (or `openenv push --repo-id my-org/maze-env`). See the [`openenv push` reference](https://openenv.github.io/OpenEnv/main/reference/cli#openenv.cli.commands.push) for all options.
+
+## Running the Default Maze
+
+```bash
+docker run -p 8000:8000 maze_env-env:latest
+```
+
+## Environment Details
+
+### Action
+**MazeAction**: Contains a single field
+- `action` (int) - Movement action
+  - 0 = move up
+  - 1 = move down
+  - 2 = move left
+  - 3 = move right
+
+### Observation
+**MazeObservation**: Per-step observation payload
+- `current_position` (List[int]) - Agent position as `[col, row]`
+- `legal_actions` (List[int]) - Valid actions from the current position
+- `metadata` (dict) - Extra info:
+  - `maze`: 2D grid (0 = empty, 1 = wall)
+  - `status`: "playing", "win", or "lose"
+  - `exit_cell`: Exit position as `[col, row]`
+  - `step`: Current step count
+
+### State
+**MazeState**: Server-side state snapshot
+- `episode_id` (str) - Unique identifier for the current episode
+- `step_count` (int) - Number of steps taken
+- `done` (bool) - Whether the episode has ended
+- `current_position` (List[int]) - Current agent position
+- `exit_cell` (List[int]) - Exit position
+- `status` (str) - "playing", "win", or "lose"
+
+### Reward
+The reward follows the underlying maze rules:
+- Small penalty for a move (`-0.05`)
+- Penalty for revisiting a cell (`-0.25`)
+- Penalty for invalid move (`-0.75`), including an action other than `0`–`3`
+- Reward for reaching the exit (`+10.0`)
+
+The episode ends with `lose` when the accumulated reward drops below `-0.5 * maze.size` (`-32` for the default maze).
+
+## Configuration
+
+`MAX_CONCURRENT_ENVS` sets the maximum number of concurrent WebSocket sessions (default: `8`). To use another layout, construct `MazeEnvironment(maze_array=..., start_cell=(col, row), exit_cell=(col, row))` in `server/app.py`. The exit defaults to the bottom-right cell.
+
+## Advanced Usage
+
+### Connecting to an Existing Server
+
+If you already have a Maze environment server running:
+
+```python
+from maze_env import MazeAction, MazeEnv
+
+# Connect to existing server
+env = MazeEnv(base_url="http://localhost:8000")
+
+# Use as normal
+result = env.reset()
+result = env.step(MazeAction(action=result.observation.legal_actions[0]))
+
+# Close connection (does NOT stop the server)
+env.close()
+```
+
+### Connecting to HuggingFace Space
+
+```python
+from maze_env import MazeAction, MazeEnv
+
+# Connect to remote Space
+env = MazeEnv(base_url="https://your-username-maze-env.hf.space")
+
+result = env.reset()
+print(f"Position: {result.observation.current_position}")
+print(f"Legal actions: {result.observation.legal_actions}")
+
+result = env.step(MazeAction(action=result.observation.legal_actions[0]))
+env.close()
+```
+
+## References
+
+- [Reinforcement-Learning-Maze (original implementation)](https://github.com/erikdelange/Reinforcement-Learning-Maze)
+
+### OpenApp
+https://openenv.github.io/OpenEnv/v1.2.0/environments/openapp.md
+
+# OpenApp Environment
+
+![OpenApps Environment](https://raw.githubusercontent.com/openenv/OpenEnv/main/envs/openapp_env/assets/OpenApps_OpenEnv_RL.png)
+
+*A web application simulation environment for OpenEnv that wraps the [OpenApps](https://github.com/facebookresearch/OpenApps) framework and BrowserGym.*
+
+## Overview
+
+Agents interact with simulated web apps (calendar, todo list, messenger, maps) through BrowserGym browser actions: click, fill forms, navigate, scroll and type.
+
+![OpenApps Demo](https://raw.githubusercontent.com/openenv/OpenEnv/main/envs/openapp_env/assets/openapps-demo.gif)
+
+## Quick Start
+
+Build the image from `envs/openapp_env/` (about 5.7 GB, it includes Chromium and OpenApps):
+
+```bash
+docker build -t openapp-env:latest -f server/Dockerfile .
+```
+
+The container runs two servers: OpenApps on port 5001 (internal) and the OpenEnv API on port 8000. You only talk to port 8000.
+
+```python
+from openapp_env import OpenAppAction, OpenAppEnv
+
+with OpenAppEnv.from_docker_image("openapp-env:latest").sync() as client:
+    result = client.reset()
+    print(f"Starting URL: {result.observation.url}")
+
+    result = client.step(OpenAppAction(action_type="goto", url="http://localhost:5001/calendar"))
+    result = client.step(OpenAppAction(action_type="click", bid="add-event-btn"))
+    result = client.step(OpenAppAction(action_type="fill", bid="event-title-input", text="Team Meeting"))
+
+    print(f"Reward: {result.reward}, Done: {result.done}")
+```
+
+Element IDs (`bid`) come from the observation's `axtree_txt`. To use the async client, `await OpenAppEnv.from_docker_image(...)` instead of calling `.sync()`.
+
+A complete script is in [`examples/openapp_example.py`](https://github.com/openenv/OpenEnv/blob/main/examples/openapp_example.py):
+
+```bash
+python examples/openapp_example.py --mode docker --num-steps 20
+```
+
+With the container running (`docker run -p 8000:8000 openapp-env:latest`), the web UI is at `http://localhost:8000/web` and the API docs at `http://localhost:8000/docs`.
+
+## Environment Details
+
+### Action
+
+**OpenAppAction**
+
+| `action_type` | Required fields |
+|---------------|-----------------|
+| `click` | `bid` (BrowserGym element ID) |
+| `fill` | `bid`, `text` |
+| `select_option` | `bid`, `value` |
+| `goto` | `url` |
+| `scroll` | `direction` (`"up"` or `"down"`) |
+| `send_keys` | `text` |
+| `noop` | none |
+
+### Observation
+
+**OpenAppObservation**
+
+- `html`: current page HTML
+- `url`: current page URL
+- `open_pages_urls`, `active_page_index`: open tabs and the active one
+- `axtree_txt`: accessibility tree, with the element IDs to act on
+- `screenshot`: base64-encoded screenshot (optional)
+- `app_state`: state of the apps (calendar events, todos, messages, ...)
+- `task_info`: `{"task_name": ...}` when the server was started with a task name
+- `last_action_error`: error message if the last action failed
+- `metadata["cumulative_reward"]`: reward accumulated over the episode
+
+### Reward
+
+The environment wraps OpenApps in a generic BrowserGym task that never scores or ends an episode by itself. Each step returns:
+
+- `-0.1` when the action fails or `action_type` is unknown
+- the BrowserGym task reward otherwise, which is `0.0` with the generic task
+
+The episode ends after `max_steps` steps (default 50). For task-specific rewards, score the episode yourself from `app_state`. See the [OpenApps documentation](https://facebookresearch.github.io/OpenApps/) for its tasks.
+
+## Configuration
+
+The environment connects to an OpenApps server that is already running, at `OPENAPPS_URL` (the Docker image sets it to `http://localhost:5001`). It doesn't launch one itself.
+
+To change the other settings, construct `OpenAppEnvironment` (in `server/openapp_environment.py`) yourself:
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `openapps_url` | `OPENAPPS_URL` | URL of the OpenApps server. `reset()` fails if `OPENAPPS_URL` is not set |
+| `headless` | `True` | Run the browser headless |
+| `task_name` | `None` | Task name, reported in `task_info` |
+| `apps_config` | `{}` | App configuration |
+| `max_steps` | `50` | Steps per episode |
+
+## Running Without Docker
+
+Install the environment and a browser, then start OpenApps from a clone of its repository (the pip package doesn't ship `launch.py` and its Hydra configs):
+
+```bash
+pip install -e envs/openapp_env
+playwright install chromium
+
+git clone https://github.com/facebookresearch/OpenApps.git
+cd OpenApps && uv sync
+uv run launch.py                                      # headless
+uv run launch.py browsergym_env_args.headless=False   # with a visible browser
+```
+
+In another terminal:
+
+```bash
+export OPENAPPS_URL=http://localhost:5001
+python examples/openapp_example.py --mode local
+```
+
+The apps are also reachable in your browser at `http://localhost:5001` (`/calendar`, `/todo`, `/messages`, `/maps`). The browser window is controlled by the OpenApps server, so start it with `browsergym_env_args.headless=False` to watch the agent.
+
+## Troubleshooting
+
+- **`Container did not become ready`** behind an HTTP proxy: set `export NO_PROXY=localhost,127.0.0.1` and retry.
+- **Container exits immediately**: check `docker logs <container-id>`. Usually OpenApps failed to start (port conflict) or a dependency is missing (rebuild with `--no-cache`).
+- **`Connection refused to localhost:5001`** in local mode: start the OpenApps server first and set `OPENAPPS_URL`.
+- **Slow container**: it runs Chromium and the web apps. Give Docker 6 GB or more of memory and keep `headless=True`.
+
+## Attribution
+
+- [OpenApps](https://github.com/facebookresearch/OpenApps): web application simulation framework
+- [BrowserGym](https://github.com/ServiceNow/BrowserGym): browser automation environment
+
+## Citation
+
+If you use this environment in your research, please cite both OpenEnv and OpenApps:
+
+```bibtex
+@article{ullrich2025openapps0,
+  title   = {OpenApps: Simulating Environment Variations to Measure UI-Agent Reliability},
+  author  = {Karen Ullrich and Jingtong Su and Claudia Shi and Arjun Subramonian and Amir Bar and Ivan Evtimov and Nikolaos Tsilivis and Randall Balestriero and Julia Kempe and Mark Ibrahim},
+  year    = {2025},
+  journal = {arXiv preprint arXiv: 2511.20766}
+}
+```
+
+### QED Math
+https://openenv.github.io/OpenEnv/v1.2.0/environments/qed_math.md
+
+# QED Math Environment
+
+Mathematical proof generation and evaluation environment for OpenEnv, ported from [QED-Nano](https://github.com/CMU-AIRe/QED-Nano). Agents receive math problems, submit proofs, and receive LLM-based rubric grading on a 0–7 scale with normalized rewards.
+
+## Features
+
+- **LLM-based rubric grading** (0–7 scale) via any OpenAI-compatible endpoint
+- **Process-based answer verification service** (`math_verify` in worker processes)
+- **Backpressure + retries + worker restart** for robust concurrent rollout operation
+- **Gold-answer cache** keyed by `problem_id` and verifier normalization settings
+- **Flexible dataset loading**: local JSONL/JSON, Hugging Face Hub, or built-in bootstrap problems
+- **Reward shaping**: discount factor, length penalty, and optional score thresholding
+- **Reasoning stripping**: configurable delimiters (e.g. `<think>...</think>`) removed before grading
+- **Multi-step problems**: configurable max attempts with per-attempt feedback
+- **Verifier metrics**: rollout/staging counters and health signals surfaced in observation metadata, ready for TrackIO / WandB
+- **MCP tool interface**: `get_problem`, `submit_proof`, `get_grading_guidelines`
+
+## Quick Start
+
+### Async (default)
+
+```python
+import asyncio
+from qed_math_env import QEDMathEnv
+
+async def main():
+    async with QEDMathEnv(base_url="http://localhost:8000") as env:
+        # Reset to load a problem
+        result = await env.reset()
+        obs = result.observation
+        print(f"Problem: {obs.problem[:100]}...")
+
+        # Submit a proof
+        submission = await env.submit_proof(proof="By induction on n...")
+        print(f"Score: {submission.score}/7, Reward: {submission.reward:.2f}")
+
+asyncio.run(main())
+```
+
+### Sync
+
+```python
+from qed_math_env import QEDMathEnv
+
+with QEDMathEnv(base_url="http://localhost:8000").sync() as env:
+    result = env.reset()
+    submission = env.call_tool("submit_proof", proof="By induction on n...")
+```
+
+### MCP tool-calling
+
+```python
+async with QEDMathEnv(base_url="http://localhost:8000") as env:
+    await env.reset()
+
+    # Discover tools
+    tools = await env.list_tools()
+    print([t.name for t in tools])
+    # ['get_problem', 'submit_proof', 'get_grading_guidelines']
+
+    # Call tools by name
+    problem = await env.call_tool("get_problem")
+    guidelines = await env.call_tool("get_grading_guidelines")
+    result = await env.call_tool("submit_proof", proof="...")
+```
+
+## Building & Running
+
+```bash
+# Build Docker image (from project root)
+docker build -t qed-math-env:latest -f envs/qed_math_env/server/Dockerfile envs/qed_math_env
+
+# Run the server
+docker run -p 8000:8000 -e OPENAI_API_KEY=$OPENAI_API_KEY qed-math-env:latest
+
+# Or run locally with uvicorn
+PYTHONPATH=src:envs uvicorn qed_math_env.server.app:app --port 8000
+
+# Or install and run via uv
+cd envs/qed_math_env
+uv sync
+uv run server
+```
+
+## Project Structure
+
+```
+qed_math_env/
+├── __init__.py              # Module exports (QEDMathEnv, models)
+├── models.py                # ProblemObservation, ProofSubmissionObservation
+├── client.py                # QEDMathEnv client (MCPToolClient subclass)
+├── openenv.yaml             # OpenEnv manifest with metrics declarations
+├── pyproject.toml           # Dependencies
+├── uv.lock                  # Locked dependencies
+├── README.md
+├── prompts/
+│   └── evaluator_prompts/
+│       ├── v0.md            # Evaluator prompt (QED-Nano v0, uses reference solution)
+│       ├── v1.md            # Evaluator prompt (QED-Nano v1, default, full 0–7 range)
+│       └── v2.md            # Evaluator prompt (QED-Nano v2, scores constrained to {0,1,6,7})
+└── server/
+    ├── __init__.py
+    ├── app.py               # FastAPI server (create_app factory)
+    ├── qed_math_environment.py  # QEDMathEnvironment (MCPEnvironment)
+    ├── math_verify_service.py   # Process-pool verifier service + health/metrics
+    ├── mcp_server.py        # MCP tool registration
+    ├── rubric.py            # MathProofRubric + GradingResult
+    └── Dockerfile
+```
+
+## Configuration
+
+The environment is configured via `QEDMathConfig`:
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `dataset_path` | `None` | Dataset source: local path, Hub ID, or list of specs. `None` uses bootstrap problems. |
+| `grader_model` | `"gemini-3-pro"` | Model identifier for the LLM grader (any OpenAI-compatible endpoint) |
+| `prompt_name` | `"v1"` | Evaluator prompt template name (`v0`, `v1`, or `v2` in `prompts/evaluator_prompts/`). `v1` matches the QED-Nano default (full 0–7 range); `v2` constrains scores to `{0,1,6,7}` |
+| `grader_temperature` | `1.0` | Sampling temperature forwarded to the grader (matches QED-Nano) |
+| `grader_max_output_tokens` | `None` | Optional output-token cap for the grader. `None` uses the provider default to avoid truncating the trailing `<score>` tag |
+| `custom_reward_threshold` | `False` | When `True`, collapses partial-credit scores 1–5 → 1 |
+| `answer_reward_preset` | `"pure_success"` | Answer-mode reward table: `pure_success` (correct→1, else 0) or `base` (adds penalties: wrong −0.5, no_answer/unparsable −1) |
+| `max_attempts` | `1` | Max proof attempts per problem (>1 for multi-step) |
+| `discount_factor` | `1.0` | Exponential discount: `reward *= discount_factor ** output_length_tokens` |
+| `buffer_tokens` | `0` | Length penalty zone width. `0` disables the penalty. |
+| `max_tokens` | `0` | Max token limit for length penalty computation |
+| `reasoning_delimiters` | `["</think>"]` | Delimiter strings to strip reasoning before grading (matches QED-Nano). Set to `None` to grade the full completion. |
+| `verifier_workers` | `max(2, min(8, cpu_count//2))` | Number of process workers used for answer-mode verification |
+| `verifier_queue_size` | `verifier_workers * 32` | Max in-flight verifier requests before backpressure |
+| `verifier_request_timeout_seconds` | `5.0` | Per-request client-side timeout when awaiting worker response |
+| `verifier_max_retries` | `1` | Retry budget for transient verifier infra failures |
+| `verifier_strict` | `True` | Strict `math_verify` equivalence mode |
+| `verifier_numeric_precision` | `5` | Numeric precision setting used in verifier request contract |
+| `verifier_float_rounding` | `10` | Float rounding setting used in verifier request contract |
+
+Environment variables:
+- `OPENAI_API_KEY` — API key for the grader LLM
+- `OPENAI_BASE_URL` — Base URL override (for non-OpenAI providers)
+
+## Dataset Format
+
+### Local JSONL/JSON
+
+```json
+{
+  "problem": "Prove that the sum of two even integers is even.",
+  "solution": "Let a=2m and b=2n. Then a+b=2(m+n), which is even.",
+  "rubrics": [
+    {"title": "Definitions", "points": 2, "desc": "Correctly defines even integers."},
+    {"title": "Algebra", "points": 3, "desc": "Valid algebraic manipulation."},
+    {"title": "Conclusion", "points": 2, "desc": "Correctly concludes evenness."}
+  ],
+  "dataset": "FineProofs-RL",
+  "problem_id": "fp_001"
+}
+```
+
+### Hugging Face Hub
+
+```python
+QEDMathConfig(dataset_path="meta-math/MetaMathQA")
+# or with config
+QEDMathConfig(dataset_path={"hub_id": "meta-math/MetaMathQA", "split": "train", "config": "default"})
+```
+
+### Field Aliases
+
+The environment normalizes many dataset formats automatically:
+
+| Canonical Field | Accepted Aliases |
+|----------------|------------------|
+| `problem` | `task`, `Problem` |
+| `reference_solution` | `solution`, `answer`, `Solution` |
+| `grading_guidelines` | `rubrics`, `schema`, `schema_0`, `Grading guidelines`, `details` |
+| `problem_id` | `id` |
+| `original_problem` | Used for RC-stream problems where the actor prompt differs from grading prompt |
+
+## Observation Space
+
+### ProblemObservation (from `reset` / `get_problem`)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `problem` | `str` | Math problem statement |
+| `reference_solution` | `str` | Always empty. The ground-truth solution stays on the server and is only used for grading. |
+| `grading_guidelines` | `str` | Rubric / marking scheme |
+| `problem_id` | `str` | Unique identifier |
+| `problem_type` | `str` | `"proof"`, `"answer"`, or `"multi_step"` |
+| `dataset_source` | `str` | Source dataset name |
+| `metadata` | `dict` | Additional context (e.g. `original_problem`) |
+
+### ProofSubmissionObservation (from `submit_proof`)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `proof` | `str` | Submitted proof text |
+| `score` | `int` | Raw grade (0–7) |
+| `feedback` | `str` | Full grader response |
+| `reward` | `float` | Shaped reward in [0, 1] |
+| `done` | `bool` | Whether the episode is over |
+| `is_correct` | `bool` | Whether score >= success threshold (default 7, matching QED-Nano's `score == 7`) |
+| `attempt_number` | `int` | Current attempt count |
+| `attempts_remaining` | `int` | Remaining attempts |
+| `problem_type` | `str` | Problem type |
+| `metadata` | `dict` | Contains `verifier_metrics`, `base_reward`, `shaped_reward` |
+
+## MCP Tools
+
+| Tool | Description | Parameters |
+|------|-------------|------------|
+| `get_problem` | Return current problem statement and metadata | — |
+| `submit_proof` | Submit a proof for LLM-based rubric grading | `proof` (str, required) |
+| `get_grading_guidelines` | Return the rubric/marking scheme | — |
+
+> **Note:** `output_length_tokens` is **not** an agent-supplied parameter. Token counts are
+> injected by the training harness via the HTTP step request body (see [Reward Shaping](#reward-shaping))
+> to preserve reward integrity — the agent cannot influence its own discount factor.
+
+## Reward Shaping
+
+The reward pipeline follows QED-Nano conventions:
+
+1. **LLM grading**: Score 0–7 via evaluator prompt with `<score>N</score>` parsing
+2. **Optional thresholding**: Collapses 1–5 → 1 (when `custom_reward_threshold=True`)
+3. **Normalization**: `reward = score / 7.0`
+4. **Discount factor**: `reward *= discount_factor ** output_length_tokens`
+5. **Length penalty**: Linear penalty when output approaches `max_tokens`
+
+For answer-mode problems (`evaluation_mode: "answer"`), grading is routed through the process-based verifier service: `\boxed{}` answers are extracted and verified against cached gold answers, with timeout/retry/backpressure handling for concurrent rollouts. The answer-mode reward is selected from `answer_reward_preset` keyed on the verifier status (`correct`, `wrong`, `no_answer`, `unparsable`); transient `timeout`/`internal_error` statuses stay neutral (0).
+
+**Proof vs. answer routing:** when a dataset row does not set an explicit `problem_type`/`evaluation_mode`, the mode is auto-detected like QED-Nano's `if "schema" in problem` — a row carrying a grading rubric/schema is graded as a **proof** (LLM judge), while a row with no rubric is treated as an **answer** problem (boxed gold + `math_verify`). Set `problem_type`/`evaluation_mode` explicitly to override.
+
+### Harness-injected token count
+
+Steps 4 and 5 require the full generation length (including any reasoning trace that is stripped before grading). This value cannot come from the agent — it is supplied by the training harness as an out-of-band field in the HTTP step request body, mirroring the [`StateUsageTracker`](https://github.com/PrimeIntellect-ai/verifiers/blob/fd495e5c4784a62cbed112fe8611c690f85a4f0c/verifiers/utils/usage_utils.py#L22) pattern from PrimeIntellect/verifiers:
+
+```python
+# Training harness (pseudocode)
+completion_tokens = llm_call.usage.completion_tokens  # from inference API
+
+step_response = await openenv_client.step(
+    action=CallToolAction(tool_name="submit_proof", arguments={"proof": proof_text}),
+    output_length_tokens=completion_tokens,  # injected here, not via MCP tool
+)
+```
+
+When `output_length_tokens` is absent (local testing, eval without a training loop) shaping is skipped entirely — no estimation is attempted, consistent with verifiers' behaviour of returning `None` from `StateUsageTracker.snapshot()` when no usage was recorded.
+
+## Verifier Metrics
+
+Every `submit_proof` call emits verifier metrics in `metadata["verifier_metrics"]`, compatible with TrackIO and WandB:
+
+| Metric | Description |
+|--------|-------------|
+| `verifier/rollouts/success` | 1 if grading succeeded |
+| `verifier/rollouts/failure` | 1 if grading failed |
+| `verifier/failures/timeout` | Count of timeout errors |
+| `verifier/failures/rate_limit` | Count of rate-limit errors |
+| `verifier/failures/no_input` | 1 if proof was empty |
+| `verifier/failures/no_score_tag` | 1 if LLM response had no `<score>` tag |
+| `verifier/failures/all_attempts_failed` | 1 if all retries exhausted |
+| `verifier/failures/num_retries` | Number of retries used |
+| `verifier/runtime/latency_per_request` | Grading wall-clock time (seconds) |
+| `verifier/requests/count` | Total verifier requests processed by the service |
+| `verifier/requests/latency_ms` | Service-level average request latency |
+| `verifier/requests/timeout_count` | Service-level timeout counter |
+| `verifier/requests/error_count` | Service-level internal error counter |
+| `verifier/queue/depth` | Current in-flight verifier queue depth |
+| `verifier/cache/hit_rate` | Gold-answer cache hit rate |
+| `verifier/workers/restart_count` | Worker-pool restart count |
+| `verifier/workers/worker_restarted` | 1 if current request required worker restart |
+| `verifier/workers/heartbeat_lag_ms` | Time since last verifier activity |
+| `verifier/runtime/input_tokens` | Grader input tokens (real provider usage when reported, else ~chars/4 estimate) |
+| `verifier/runtime/output_tokens` | Grader output tokens (real provider usage when reported, else ~chars/4 estimate) |
+| `reward/base` | Pre-shaping reward |
+| `reward/shaped` | Post-shaping reward |
+| `reward/score_raw` | Raw integer score (0–7) |
+| `reward/overlong_penalty` | Length penalty applied |
+| `episode/attempt_number` | Current attempt |
+| `episode/is_correct` | 1 if correct |
+| `episode/problem_type` | proof / answer / multi_step |
+| `episode/dataset_source` | Source dataset name |
+
+### TrackIO Integration
+
+```python
+import trackio
+
+run = trackio.init(project="qed-math-training")
+
+# After each submit_proof call:
+verifier_metrics = result["metadata"]["verifier_metrics"]
+numeric = {k: v for k, v in verifier_metrics.items() if isinstance(v, (int, float))}
+run.log(numeric, step=global_step)
+```
+
+Or with TRL's GRPOTrainer:
+
+```python
+from trl import GRPOConfig
+
+config = GRPOConfig(
+    report_to="trackio",
+    trackio_space_id="your-org/qed-math-grpo",
+    # ...
+)
+```
+
+## Deployment
+
+```bash
+# Optional: run rollout/staging verifier validation first
+PYTHONPATH=src:envs uv run python scripts/qed_math_verifier_staging_validation.py \
+  --workers 4 --queue-size 128 --concurrency 64 --requests 2000 \
+  --max-timeout-rate 0.05 --max-error-rate 0.02
+
+openenv push
+```

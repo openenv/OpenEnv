@@ -1,0 +1,6 @@
+# OpenEnv: Agentic Execution Environments: Concepts
+
+> The text of this section, split into files of at most 100,000 characters so each fits in one fetch. Each file lists the pages it holds: find your page below and fetch that file. [llms-full.txt](https://openenv.github.io/OpenEnv/main/llms-full.txt) lists the files of every section.
+
+- [Concepts, part 1 of 2](https://openenv.github.io/OpenEnv/main/llms-full/concepts-1.txt): 9 pages, 85 KB: Core Concepts, MCP Environments, Rewards, Rubrics, Auto-Discovery, Catalog Discovery, Simulation vs Production, Async vs Sync, Runtime Providers
+- [Concepts, part 2 of 2](https://openenv.github.io/OpenEnv/main/llms-full/concepts-2.txt): 3 pages, 32 KB: The Task API, Customizing the Web UI, Request Security

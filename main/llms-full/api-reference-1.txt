@@ -1,0 +1,20 @@
+# OpenEnv: Agentic Execution Environments: API Reference (part 1 of 3)
+
+## API Reference
+
+- [Overview](https://openenv.github.io/OpenEnv/main/reference/index.md): Complete reference documentation for OpenEnv APIs, CLI, and configuration.
+
+### Overview
+https://openenv.github.io/OpenEnv/main/reference/index.md
+
+# API Reference
+
+Complete reference documentation for OpenEnv APIs, CLI, and configuration.
+
+## Python API
+
+- [**Core API**](core) - Core client and environment classes
+
+## Command Line Interface
+
+- [**CLI Reference**](cli) - Complete `openenv` CLI command reference

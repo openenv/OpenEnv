@@ -1,0 +1,556 @@
+# OpenEnv: Agentic Execution Environments: Concepts (part 2 of 2)
+
+## Concepts
+
+### Advanced Concepts
+
+- [The Task API](https://openenv.github.io/OpenEnv/main/guides/task-api.md): This guide explains the Task API: the optional discovery layer that lets a dataset-backed environment publish the set of tasks it can run, so a trainer or evaluator can enumerate them and choose…
+- [Customizing the Web UI](https://openenv.github.io/OpenEnv/main/guides/customizing-web-ui.md): The web UI is off by default.
+- [Request Security](https://openenv.github.io/OpenEnv/main/guides/request-security.md): An environment server is a plain HTTP and WebSocket service.
+
+### The Task API
+https://openenv.github.io/OpenEnv/main/guides/task-api.md
+
+# The Task API
+
+This guide explains the Task API: the optional discovery layer that lets a dataset-backed environment publish the *set of tasks* it can run, so a trainer or evaluator can enumerate them and choose which one each episode uses.
+
+It exists to answer a common question: OpenEnv's step loop gives you one episode at a time, so how does a training script find out that an environment holds 7,595 test problems, and how does it ask for problem number 12?
+
+## The Short Answer
+
+The Task API has two halves:
+
+- **Server side**: your environment optionally implements five methods — `list_splits()`, `list_tasks()`, `num_tasks()`, `get_task()`, `get_task_range()`. These are described by the `TaskProvider` protocol.
+- **HTTP side**: when those methods exist, the environment server automatically exposes them as routes under `/{env_name}/…`. You do not register anything.
+
+Task discovery is **metadata only**. It never starts an episode. Selecting a task happens the usual way, through `reset()`:
+
+```python
+env.list_splits()            # ["train", "test"]
+env.num_tasks("test")        # 7595
+env.get_task("test", 12)     # {"id": "test-12", "index": 12, "split": "test"}
+env.reset(split="test", index=12)   # <- this is what starts the episode
+```
+
+The API is shaped to be compatible with ORS/OpenReward task and split conventions, which is why environments imported with `openenv import` get it for free.
+
+## When You Need It
+
+Implement the Task API when your environment is **dataset-backed** — when an episode means "run one row of a dataset" and a trainer needs to iterate, shard, or shuffle over those rows.
+
+You do **not** need it for environments where every episode is generated or self-contained: Echo, Snake, a game, a REPL. Those environments simply omit the methods, and the routes report `501 Not Implemented`.
+
+## The Protocol
+
+`TaskProvider` is a `typing.Protocol`, not a base class. You do not inherit from it — you just define the methods on your `Environment` subclass and the server discovers them by name.
+
+```python
+from typing import Any, Optional
+
+class TaskProvider(Protocol):
+    def list_splits(self) -> list[Any]: ...
+    def list_tasks(self, split: str) -> list[Any]: ...
+    def num_tasks(self, split: str) -> int: ...
+    def get_task(self, split: str, index: int) -> Any: ...
+    def get_task_range(
+        self,
+        split: str,
+        start: Optional[int] = None,
+        stop: Optional[int] = None,
+    ) -> list[Any]: ...
+```
+
+Each method may be sync or `async`; the server awaits the result when it is awaitable, so you can back task discovery with async dataset clients.
+
+A "task spec" is deliberately untyped (`Any`). Return whatever your environment needs — a dict, a Pydantic model, a dataclass. The server converts it to JSON, handling Pydantic models, dataclasses, and plain objects. In practice a positional stub such as `{"id": "test-12", "index": 12, "split": "test"}` is enough, because `reset()` is what actually loads the row.
+
+### Two rules that are easy to miss
+
+1. **Task methods must be side-effect-free.** They are discovery, not control. They must not mutate episode state, consume a stream, or advance a cursor.
+2. **They must work on a freshly constructed environment.** Each task route builds a short-lived environment instance, calls the one method, and closes it again. Nothing you set up in `reset()` is available, so read configuration in `__init__` (or lazily inside the method) rather than relying on episode state.
+
+## HTTP Routes
+
+The routes are registered by `HTTPEnvServer` and appear in the server's OpenAPI schema under the `Task API` tag. All of them are namespaced by environment name except `/list_environments`.
+
+| Method | Route | Body | Response |
+|--------|-------|------|----------|
+| `GET`  | `/list_environments` | — | `["latex_ocr_env"]` |
+| `GET`  | `/{env_name}/splits` | — | `[{"name": "train", "type": "train"}, …]` |
+| `POST` | `/{env_name}/tasks` | `{"split": "test"}` | `{"tasks": [...], "env_name": "latex_ocr_env"}` |
+| `POST` | `/{env_name}/num_tasks` | `{"split": "test"}` | `{"num_tasks": 7595}` |
+| `POST` | `/{env_name}/task` | `{"split": "test", "index": 12}` | `{"task": {...}}` |
+| `POST` | `/{env_name}/task_range` | `{"split": "test", "start": 0, "stop": 32}` | `{"tasks": [...]}` |
+
+The request bodies are `ListTasksRequest`, `NumTasksRequest`, `GetTaskRequest`, and `GetTaskRangeRequest`. `start` and `stop` follow Python slice semantics: `start` is inclusive, `stop` is exclusive, and both may be omitted.
+
+These are HTTP-only. There are no WebSocket message types for task discovery — the `/ws` session protocol stays focused on `reset`, `step`, `state`, and `close`.
+
+### `env_name`
+
+`{env_name}` is the name passed to `create_app(..., env_name="latex_ocr_env")`. If you do not pass one, it defaults to the environment factory's class name (for example `LatexOCREnvironment`). Matching is case-insensitive, and any other name returns `404`. Pass `env_name` explicitly for any environment that implements the Task API — the generated URL is part of your public surface, and a class rename should not break a trainer.
+
+```python
+from openenv.core.env_server import create_app
+
+app = create_app(
+    LatexOCREnvironment,
+    LatexOCRAction,
+    LatexOCRObservation,
+    env_name="latex_ocr_env",
+)
+```
+
+### Split normalization
+
+`list_splits()` may return plain strings, dicts, or Pydantic models. The server normalizes each entry to `{"name": ..., "type": ...}`:
+
+- a dict or model is passed through as-is (after JSON conversion)
+- a string becomes `{"name": s, "type": s}` when `s` is `train`, `validation`, or `test`
+- any other string becomes `{"name": s, "type": "validation"}`
+
+So returning `["train", "holdout"]` yields `[{"name": "train", "type": "train"}, {"name": "holdout", "type": "validation"}]`. Return dicts yourself if you need to control the `type` for a custom split name.
+
+### Error semantics
+
+| Condition | Status |
+|-----------|--------|
+| `{env_name}` does not match the server's environment | `404 Not Found` |
+| Environment does not define the method, or it raises `NotImplementedError` | `501 Not Implemented` |
+| Method raises `IndexError` (index out of range) | `400 Bad Request` |
+
+Raise `IndexError` from `get_task()` for an out-of-range index so callers get a `400` rather than a `500`. Reserve `NotImplementedError` for capabilities the environment genuinely does not support — for example, random access on a streaming split.
+
+## Implementing It
+
+A dataset-backed environment reads its dataset in `__init__`, answers discovery from metadata, and loads the actual row in `reset()`:
+
+```python
+from typing import Any, Optional
+from uuid import uuid4
+
+from openenv.core.env_server import Environment
+from openenv.core.env_server.types import State
+
+
+class LatexOCREnvironment(Environment):
+    SPLITS = ["train", "test"]
+
+    def __init__(self, dataset_name: str = "unsloth/LaTeX_OCR") -> None:
+        super().__init__()
+        self.dataset_name = dataset_name
+
+    # --- Task API: discovery only, no side effects ---
+
+    def list_splits(self) -> list[str]:
+        return self.SPLITS
+
+    def num_tasks(self, split: str) -> int:
+        return len(self._load_split(split))
+
+    def list_tasks(self, split: str) -> list[dict[str, Any]]:
+        return [
+            {"id": f"{split}-{i}", "index": i}
+            for i in range(self.num_tasks(split))
+        ]
+
+    def get_task(self, split: str, index: int) -> dict[str, Any]:
+        n = self.num_tasks(split)
+        if index < 0 or index >= n:
+            raise IndexError(f"index {index} out of range for split {split} (n={n})")
+        return {"id": f"{split}-{index}", "index": index, "split": split}
+
+    def get_task_range(
+        self, split: str, start: Optional[int] = None, stop: Optional[int] = None
+    ) -> list[dict[str, Any]]:
+        n = self.num_tasks(split)
+        start = 0 if start is None else start
+        stop = n if stop is None else min(stop, n)
+        return [
+            {"id": f"{split}-{i}", "index": i, "split": split}
+            for i in range(start, stop)
+        ]
+
+    # --- Episode: this is where a task is actually loaded ---
+
+    def reset(
+        self,
+        split: str = "test",
+        index: Optional[int] = None,
+        seed: Optional[int] = None,
+        episode_id: Optional[str] = None,
+        **kwargs: Any,
+    ) -> LatexOCRObservation:
+        if split not in self.list_splits():
+            raise ValueError(f"unknown split {split!r}; expected {self.list_splits()}")
+        self._state = State(episode_id=episode_id or str(uuid4()), step_count=0)
+        row = self._load_row(split, index, seed)
+        return LatexOCRObservation(image_base64=row["image"], done=False)
+```
+
+### Selecting a task in `reset()`
+
+`ResetRequest` allows extra fields, and both the HTTP `/reset` route and the WebSocket `reset` message forward unknown keys to your `reset()` — after filtering them against its signature. So naming the parameters `split` and `index` in `reset()` is all it takes for this to work:
+
+```python
+result = env.reset(split="test", index=12)
+```
+
+The corresponding wire calls are `POST /reset` with `{"split": "test", "index": 12}`, or a WebSocket `{"type": "reset", "data": {"split": "test", "index": 12}}`. The server filters incoming keys against your `reset()` signature, so a key it does not declare is dropped silently unless the signature also has `**kwargs`. A misspelled parameter therefore shows up as "the environment ignored my selection" rather than an error — worth checking first when a task selection appears not to take effect.
+
+To let clients discover these parameters, declare them on a `ResetRequest` subclass and pass it as `reset_cls`. `/schema` publishes it under `reset`. It is a hint only: requests are not validated against it.
+
+```python
+from openenv.core.env_server.types import ResetRequest
+
+class LatexOCRResetRequest(ResetRequest):
+    split: str = "test"
+    index: Optional[int] = None
+
+app = create_app(
+    LatexOCREnvironment,
+    LatexOCRAction,
+    LatexOCRObservation,
+    env_name="latex_ocr_env",
+    reset_cls=LatexOCRResetRequest,
+)
+```
+
+When `index` is omitted, pick a row from `seed` so episodes stay reproducible.
+
+### Streaming and very large splits
+
+`list_tasks()` and `get_task_range()` can be asked for more rows than you want to materialize. Two defenses are worth building in:
+
+- return positional stubs rather than real rows, and cap how many you generate (`list_tasks()` returning a bounded preview is fine — `num_tasks()` still reports the honest total)
+- if a split is streamed sequentially and cannot be randomly accessed, raise `ValueError` or `NotImplementedError` from `reset(index=...)` and say which mode does support indexing
+
+Report the true count from `num_tasks()` even when `list_tasks()` is truncated. A trainer that shards work by `num_tasks()` needs the real denominator.
+
+## Consuming the Task API
+
+The core clients (`EnvClient`, `SyncEnvClient`) do not ship Task API methods, because task specs are environment-specific. Environment clients add thin HTTP helpers alongside the inherited Gym-style `reset()`/`step()`:
+
+```python
+import requests
+
+ENV_NAME = "latex_ocr_env"
+
+
+class LatexOCREnv(EnvClient[LatexOCRAction, LatexOCRObservation, State]):
+    def _task_url(self, path: str) -> str:
+        # `base_url` may be ws(s)://, and the Task API is plain HTTP.
+        base = self.base_url.replace("ws://", "http://", 1).replace("wss://", "https://", 1)
+        return f"{base}/{ENV_NAME}/{path}"
+
+    def list_splits(self) -> list[str]:
+        resp = requests.get(self._task_url("splits"), timeout=30)
+        resp.raise_for_status()
+        return [s["name"] for s in resp.json()]
+
+    def num_tasks(self, split: str) -> int:
+        resp = requests.post(
+            self._task_url("num_tasks"),
+            json={"split": split},
+            timeout=60,
+        )
+        resp.raise_for_status()
+        return int(resp.json()["num_tasks"])
+```
+
+Note that the Task API is served over HTTP while episodes typically run over the WebSocket `/ws` session. A client that was constructed from a `ws://` URL has to derive the HTTP base URL before calling these routes.
+
+From a training or evaluation loop, discovery and episode control then compose naturally:
+
+```python
+with LatexOCREnv.from_docker_image("latex-ocr-env:latest").sync() as env:
+    total = env.num_tasks("test")
+    for index in range(total):
+        result = env.reset(split="test", index=index)
+        prediction = model(result.observation.image_base64)
+        result = env.step(LatexOCRAction(latex=prediction))
+        print(index, result.reward)
+```
+
+Or with `curl`, against a locally running server:
+
+```bash
+curl http://localhost:8000/list_environments
+curl http://localhost:8000/latex_ocr_env/splits
+curl -X POST http://localhost:8000/latex_ocr_env/num_tasks \
+  -H 'Content-Type: application/json' -d '{"split": "test"}'
+curl -X POST http://localhost:8000/latex_ocr_env/task_range \
+  -H 'Content-Type: application/json' -d '{"split": "test", "start": 0, "stop": 4}'
+```
+
+## Imported Environments
+
+`openenv import` generates wrappers that already implement the Task API by delegating to the source environment's own task and split methods, and whose `reset()` accepts `split` / `index` / `task_spec`. If you are bringing in an ORS/OpenReward or Prime Intellect Verifiers environment, you get task discovery without writing any of the above — see the [CLI reference](../reference/cli) for `openenv import`.
+
+## Checklist
+
+Before shipping a dataset-backed environment:
+
+1. All five methods defined, or a deliberate `NotImplementedError` for the ones you cannot support.
+2. Every method works on a fresh instance, with no reliance on `reset()` having run.
+3. No side effects — no cursor advanced, no stream consumed, no episode state mutated.
+4. `env_name` passed explicitly to `create_app()`.
+5. `get_task()` raises `IndexError` for out-of-range indices.
+6. `num_tasks()` reports the honest total, even if `list_tasks()` truncates.
+7. `reset()` accepts `split` and `index` with the same names the trainer will use, and falls back to `seed`-driven selection when `index` is omitted.
+
+## Related Reading
+
+- [Concepts](concepts)
+- [Training with OpenEnv](training)
+- [Core API](../reference/core)
+- [CLI reference](../reference/cli)
+
+### Customizing the Web UI
+https://openenv.github.io/OpenEnv/main/guides/customizing-web-ui.md
+
+# Customizing the Web UI
+
+The web UI is off by default. When `ENABLE_WEB_INTERFACE=true` (which `openenv push` sets for Spaces), the server serves a default Gradio app at `/web` that follows the loop an agent runs: reset, take an action (for MCP environments, pick a tool and fill its arguments), read the result, the episode so far, and the same call in Python. Environment authors can draw the environment's state and offer one-click actions with two optional methods, or **add** a whole custom tab with a Gradio builder.
+
+## Draw the state and offer one-click actions
+
+Override these `Environment` methods to make the default playground visual. Both receive the serialized observation, as `reset()` and `step()` return it, and both are optional:
+
+- `render_web(observation)` returns HTML that draws it (a board, a page, a plot), shown next to the action controls. The default returns `None` and the playground lists the observation's fields.
+- `web_actions(observation)` returns `(label, action)` pairs shown as buttons, where each action is the dict `step()` receives. Clicking one runs that step. The default returns `[]`.
+
+For example, `openspiel_env` draws the Catch board and offers the legal moves:
+
+```python
+class OpenSpielEnvironment(Environment):
+    def web_actions(self, observation):
+        names = {0: "left", 1: "stay", 2: "right"}
+        return [(f"{a} · {names[a]}", {"action_id": a}) for a in observation["legal_actions"]]
+
+    def render_web(self, observation):
+        ...  # a 10 x 5 grid built from observation["info_state"]
+```
+
+## Extension point: `gradio_builder`
+
+`create_app()` accepts an optional **`gradio_builder`** callable. When set, the UI at `/web` is built with [Gradio’s TabbedInterface](https://www.gradio.app/docs/gradio/tabbedinterface): by default the **first tab (“Playground”)** is the default OpenEnv UI, and the **second tab (“Custom”)** is the `gr.Blocks` returned by your builder (see [Naming and ordering the tabs](#naming-and-ordering-the-tabs) to change this). Users can switch between the default Playground and your custom interface without losing either. The same `/web/reset`, `/web/step`, `/web/state`, and `/web/metadata` API routes remain available; your custom tab can use the provided `web_manager` in-process or call those endpoints.
+
+### Builder signature
+
+```python
+def my_gradio_builder(
+    web_manager,      # WebInterfaceManager: .reset_environment(), .step_environment(), .get_state()
+    action_fields,    # list[dict]: from action schema for form generation
+    metadata,        # EnvironmentMetadata | None: name, readme_content, etc.
+    is_chat_env,     # bool: True if single message input
+    title,           # str: app title (e.g. metadata.name)
+    quick_start_md,  # str: Quick Start markdown (class names already replaced)
+) -> gr.Blocks:
+    ...
+```
+
+Return a `gr.Blocks` instance. By default it is shown in the **“Custom”** tab, next to the **“Playground”** tab with the default OpenEnv UI. Core applies the same theme/css when mounting.
+
+### Naming and ordering the tabs
+
+`create_app()` takes a few options for the custom UI:
+
+| Option | Default | Effect |
+|---|---|---|
+| `custom_tab_name` | `"Custom"` | Label of your tab |
+| `custom_tab_primary` | `False` | Show your tab first, before Playground |
+| `show_default_tab` | `True` | When `False`, mount only your builder's UI, with no Playground and no tabs |
+| `title_override` | `None` | App and browser-tab title, instead of `"OpenEnv Agentic Environment: {name}"` |
+
+---
+
+## Option 1: Add a custom tab
+
+Provide a builder that returns your own `gr.Blocks`; it appears as the second tab (“Custom”) next to the default “Playground” tab:
+
+```python
+# server/app.py
+from openenv.core.env_server.http_server import create_app
+from .my_environment import MyEnvironment
+from ..models import MyAction, MyObservation
+from .gradio_ui import build_my_gradio_app  # your module
+
+app = create_app(
+    MyEnvironment,
+    MyAction,
+    MyObservation,
+    env_name="my_env",
+    gradio_builder=build_my_gradio_app,
+)
+```
+
+In `server/gradio_ui.py` implement `build_my_gradio_app(web_manager, action_fields, metadata, is_chat_env, title, quick_start_md)` returning a `gr.Blocks` (e.g. env-specific visualizations, extra controls). Use `web_manager.reset_environment()`, `web_manager.step_environment(action_data)`, and `web_manager.get_state()` in your Gradio event handlers. The default Playground tab remains available in the first tab.
+
+---
+
+## Option 2: Custom tab that wraps or reuses the default
+
+Your builder can call the core `build_gradio_app` to get a Blocks instance and embed it inside your custom tab (e.g. in a `gr.Tabs` or as one section). That way your “Custom” tab can show both the default layout and additional content in one place.
+
+---
+
+## Option 3: Custom Quick Start or README only
+
+You don’t need a custom builder only to change text. The default UI uses:
+
+- **Quick Start**: generated from `get_quick_start_markdown(metadata, action_cls, observation_cls)` (init-style class names).
+- **README**: `metadata.readme_content` (loaded from the env’s README).
+
+So you can influence the default UI by ensuring `metadata` and README are correct. To change the Quick Start template itself (e.g. different wording or placeholders), you would use a custom `gradio_builder` that calls `build_gradio_app` with a custom `quick_start_md` string you build yourself (or by copying and adapting the default template from the core).
+
+---
+
+## Migration from custom HTML override (e.g. wildfire)
+
+Environments that currently override `/web` with custom HTML (e.g. by removing the default route and adding a GET `/web` that returns HTML) should migrate to a **gradio_builder** that returns a `gr.Blocks` app. The custom UI then appears in the **“Custom”** tab alongside the default **“Playground”** tab. Benefits:
+
+- Single, supported extension point using [TabbedInterface](https://www.gradio.app/docs/gradio/tabbedinterface).
+- No need to remove or override routes; the default UI stays in the first tab.
+- Same `/web` path; both tabs can use `web_manager` or `/web/reset`, `/web/step`, `/web/state`.
+
+If you need a non-Gradio custom UI (e.g. static HTML/JS), you can still register your own route after `create_app` (e.g. at `/web/custom` or another path), but the main `/web` slot is the Gradio tabbed app when `ENABLE_WEB_INTERFACE=true`.
+
+---
+
+## Sign in with Hugging Face on a Space
+
+A custom tab can sign visitors in with their Hugging Face account, for example so each visitor's runs use their own [Inference Providers](https://huggingface.co/docs/inference-providers) credits instead of a token stored on the Space. [`tau2_env`](../environments/tau2) does this. A Docker Space needs four things:
+
+1. **The Space README** turns OAuth on, with the scopes you need:
+
+   ```yaml
+   hf_oauth: true
+   hf_oauth_scopes:
+     - inference-api
+   ```
+
+2. **The image** installs Gradio's OAuth dependencies, `authlib` and `itsdangerous` (the `gradio[oauth]` extra).
+3. **`SYSTEM=spaces`** is set before the app is created. Gradio only uses the Space's real OAuth when it is set, and Docker Spaces don't set it, so it mocks the login instead:
+
+   ```python
+   if os.environ.get("SPACE_ID"):
+       os.environ.setdefault("SYSTEM", "spaces")
+   ```
+
+4. **The OAuth routes are forwarded to `/web`.** The UI, and so Gradio's `/login/huggingface`, `/login/callback` and `/logout`, are mounted under `/web`, while the sign-in button and Hugging Face's callback use them at the root:
+
+   ```python
+   @app.get("/login/huggingface", include_in_schema=False)
+   @app.get("/login/callback", include_in_schema=False)
+   @app.get("/logout", include_in_schema=False)
+   def oauth_under_web(request: Request) -> RedirectResponse:
+       query = f"?{request.url.query}" if request.url.query else ""
+       return RedirectResponse(f"/web{request.url.path}{query}")
+   ```
+
+In the builder, add a `gr.LoginButton()` and take a `gr.OAuthToken | None` argument in the event handlers that need the visitor's token. Off a Space the login is mocked with your local Hugging Face login, so show the button only when `SPACE_ID` is set.
+
+---
+
+## Summary
+
+| Goal                         | Approach                                                                 |
+|-----------------------------|---------------------------------------------------------------------------|
+| Use default UI only         | Do not pass `gradio_builder`.                                            |
+| Draw the state in the playground | Override `render_web(observation)` to return HTML.                    |
+| One-click actions           | Override `web_actions(observation)` to return `(label, action)` pairs.   |
+| Add a custom tab            | Pass `gradio_builder=my_builder`; return your own `gr.Blocks` (shown in “Custom” tab). |
+| Custom tab + default inside | In your builder, call `build_gradio_app(...)` and embed or wrap it in your Blocks. |
+| Change Quick Start / README | Rely on metadata/README, or custom builder that builds custom markdown.  |
+| Sign visitors in on a Space | `hf_oauth` in the README, `SYSTEM=spaces`, OAuth routes forwarded to `/web` ([details](#sign-in-with-hugging-face-on-a-space)). |
+
+The default Playground tab is built with `openenv.core.env_server.gradio_ui.build_gradio_app`; you can import and call it with the same arguments if your custom tab needs to embed or extend it.
+
+### Request Security
+https://openenv.github.io/OpenEnv/main/guides/request-security.md
+
+# Request Security
+
+An environment server is a plain HTTP and WebSocket service. On a public Space, or in a container behind public ingress, anyone who finds the URL can call `reset`, `step` and the MCP tools. OpenEnv can put [fastapi-guard](https://github.com/Guard-Core/fastapi-guard) in front of the server, adding per-IP rate limits, IP and user-agent blocking, and temporary bans for clients that probe for vulnerabilities. It is off by default: with `OPENENV_GUARD_ENABLED` unset, the server runs exactly as before.
+
+## What It Covers
+
+The guard is for an environment server on a public URL that unauthenticated clients can reach. It handles:
+
+- **Floods from one IP.** Each client IP gets `OPENENV_GUARD_RATE_LIMIT` requests per window. Over the limit, HTTP requests get 429 until the window passes. WebSocket handshakes are counted in a separate bucket.
+- **Scanners.** Penetration detection checks the path, query string and headers of each request against known attack patterns and refuses matches with 400. An IP that trips it `OPENENV_GUARD_AUTO_BAN_THRESHOLD` times is banned for `OPENENV_GUARD_AUTO_BAN_DURATION` seconds and gets 403 on every path.
+- **Sources you want out.** IPs and CIDR ranges on a block or allow list, and user agents that match a pattern.
+
+WebSocket connections (`/ws`, `/mcp`, `/harness`, `/ws/ui`) get the same checks on the handshake. A refused handshake is closed before it is accepted, so the client gets HTTP 403 on the upgrade and no socket. The web UI at `/web` is covered too.
+
+`/health`, `/schema`, `/metadata`, `/docs`, `/redoc` and `/openapi.json` skip penetration detection and user-agent blocking, so orchestrators can keep probing them. IP lists, bans and rate limits still apply there.
+
+It does not cover:
+
+- **Authentication.** Anyone who gets past the guard can still reset and step. Use a private Space or a token to control who can connect.
+- **WebSocket messages.** Only the handshake is checked. There is no per-message rate limit (the concurrent session limit still applies), and a ban issued during a session takes effect at the next handshake.
+- **Request bodies.** They carry actions, which are model output such as text, code or tool arguments. Attack patterns would flag ordinary content, so bodies are not scanned.
+- **Floods spread across many IPs**, beyond what per-IP limits catch.
+
+## Enabling the Guard
+
+1. Add the `security` extra to the environment's OpenEnv dependency in `pyproject.toml` (`"openenv[security]"` instead of `"openenv"`) and regenerate `uv.lock` with `uv lock`. An image that installs with pip needs `pip install "openenv[security]"`.
+2. Set `OPENENV_GUARD_ENABLED=1` where the server runs. For a Space, declare it in `openenv.yaml` so `openenv push` sets it as a Space variable, or pass `-e OPENENV_GUARD_ENABLED=1` to `openenv push`:
+
+   ```yaml
+   variables:
+     OPENENV_GUARD_ENABLED: "1"
+   ```
+
+   Elsewhere, set it in the container's environment, for example with `docker run -e OPENENV_GUARD_ENABLED=1`.
+
+Servers created with `create_app` or `create_fastapi_app` attach the guard when the app is created. If it is enabled and fastapi-guard is not installed, the server fails at startup with an `ImportError` that names the install command. A value other than `1`, `true`, `yes`, `on`, `0`, `false`, `no` or `off` fails with a `ValueError`.
+
+## Settings
+
+All settings are environment variables, read when the app is created.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `OPENENV_GUARD_ENABLED` | off | `1`, `true`, `yes` or `on` turns the guard on |
+| `OPENENV_GUARD_RATE_LIMIT` | `100` | Requests per client IP per window. HTTP requests and WebSocket handshakes are counted separately |
+| `OPENENV_GUARD_RATE_LIMIT_WINDOW` | `60` | Window length, in seconds |
+| `OPENENV_GUARD_AUTO_BAN_THRESHOLD` | `10` | Requests refused by penetration detection before the IP is banned. Rate-limited requests don't count |
+| `OPENENV_GUARD_AUTO_BAN_DURATION` | `300` | Ban length, in seconds |
+| `OPENENV_GUARD_BLOCKED_IPS` | none | Comma-separated IPs and CIDR ranges to refuse |
+| `OPENENV_GUARD_ALLOWED_IPS` | none | Comma-separated IPs and CIDR ranges. When set, only these get in and `OPENENV_GUARD_BLOCKED_IPS` is ignored |
+| `OPENENV_GUARD_BLOCKED_USER_AGENTS` | none | Comma-separated regular expressions, matched case-insensitively anywhere in the `User-Agent` header |
+| `OPENENV_GUARD_TRUSTED_PROXIES` | none | Comma-separated IPs and CIDR ranges of the reverse proxies in front of the server, see [Trusted Proxies](#trusted-proxies) |
+| `OPENENV_GUARD_TRUSTED_PROXY_DEPTH` | `1` | Number of proxies that append to `X-Forwarded-For` |
+| `OPENENV_GUARD_REDIS_URL` | none | Redis URL for sharing rate limits and bans across workers and replicas. Without it, each process keeps its own state in memory |
+
+With `OPENENV_GUARD_REDIS_URL` set, the guard connects to Redis at startup. While Redis is unreachable, HTTP requests are refused and WebSocket handshakes are closed with code 1013 (try again later). A Redis URL that contains a password belongs in a Space secret (`openenv push --secret`), not in `openenv.yaml`.
+
+## Trusted Proxies
+
+By default no proxy is trusted: the guard ignores `X-Forwarded-For` and treats the TCP peer as the client, so a client cannot choose its own address to get past a ban, a block list or a rate limit.
+
+Behind a reverse proxy, every request comes from a proxy's address. A Space runs behind several proxies: the TCP peer (`request.client.host`) is one of a few private `10.x` addresses, and `X-Forwarded-For` holds the client's address. With no trusted proxies listed, IP lists, bans and rate limits apply to the proxy addresses. Blocking a client's IP has no effect, and all clients share one rate-limit bucket per proxy address: once those buckets fill, every client gets 429 until the window passes, `/health` included. A single client that trips penetration detection enough times gets the proxies banned, and with them everyone.
+
+List the proxies in `OPENENV_GUARD_TRUSTED_PROXIES` to give each client its own bucket. The guard then takes the client address from the `X-Forwarded-For` entry the proxy appended. With more than one proxy in the chain, set `OPENENV_GUARD_TRUSTED_PROXY_DEPTH` to the number of proxies that append to the header. A Space appends one entry, so keep the default of `1`.
+
+Find the proxy addresses instead of guessing a range:
+
+1. Send a few requests through the public URL and read the server log (on a Space, `hf spaces logs <user>/<space>`). uvicorn's access log shows the address each request came from, as in `INFO: 10.16.0.5:43218 - "GET /health HTTP/1.1" 200 OK`. Requests through the proxy show the proxy's address.
+2. Keep watching for a while, since a platform can run several proxy instances, and list every address you see. When this was checked, a Space used four, all seen within the first ten requests.
+3. Don't list a whole private range such as `10.0.0.0/8` to cover addresses you haven't seen. Any peer in a trusted range can put any address in `X-Forwarded-For`, and so pick its own bucket or get past a block list.
+
+A request through a proxy you haven't listed is treated as coming from that proxy, so check the log again if a block stops working or clients start sharing a limit.
+
+Run uvicorn without `--forwarded-allow-ips '*'` when the guard is on. With that flag, uvicorn replaces the peer address with the left-most `X-Forwarded-For` entry before the guard sees the request, and the client chooses that entry: a Space appends to the header the client sends instead of replacing it.
+
+> [!NOTE]
+> Checked on a Hugging Face Space on 2026-11-12.
+
+## Related Reading
+
+- [Deploying an Environment](../getting_started/environment-builder), for Space variables and secrets
+- [Simulation vs Production](simulation-vs-production), for keeping agents away from `/ws`
+- [fastapi-guard documentation](https://github.com/Guard-Core/fastapi-guard)

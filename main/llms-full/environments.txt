@@ -1,0 +1,10 @@
+# OpenEnv: Agentic Execution Environments: Environments
+
+> The text of this section, split into files of at most 100,000 characters so each fits in one fetch. Each file lists the pages it holds: find your page below and fetch that file. [llms-full.txt](https://openenv.github.io/OpenEnv/main/llms-full.txt) lists the files of every section.
+
+- [Environments, part 1 of 6](https://openenv.github.io/OpenEnv/main/llms-full/environments-1.txt): 7 pages, 56 KB: Environments, Echo, Coding, Jupyter, Terminus, Coding Tools, Data Analysis
+- [Environments, part 2 of 6](https://openenv.github.io/OpenEnv/main/llms-full/environments-2.txt): 5 pages, 88 KB: Harbor, Harbor Qualification, Chat, Atari, OpenSpiel
+- [Environments, part 3 of 6](https://openenv.github.io/OpenEnv/main/llms-full/environments-3.txt): 10 pages, 100 KB: SUMO-RL, FinRL, LLM Capacity Reservation, TextArena, Git, DIPG Safety, Snake, Web Search, BrowserGym, Helium Browser
+- [Environments, part 4 of 6](https://openenv.github.io/OpenEnv/main/llms-full/environments-4.txt): 14 pages, 94 KB: REPL, Calendar, CARLA, Chess, Connect4, DM Control, FinQA, Fraud Triage, Grid World, Julia, KernRL, Maze, OpenApp, QED Math
+- [Environments, part 5 of 6](https://openenv.github.io/OpenEnv/main/llms-full/environments-5.txt): 10 pages, 95 KB: Reasoning Gym, Spatial-Gym, τ²-bench, TBench2, ThinkingBox, Unity, Wildfire, Agent World Model, Pelican SVG, Post-training
+- [Environments, part 6 of 6](https://openenv.github.io/OpenEnv/main/llms-full/environments-6.txt): 5 pages, 34 KB: Sophistry Bench Sprint, OR-Tools, Stripe World, Harvest Rush, SQL Query Optimization

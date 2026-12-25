@@ -1,0 +1,123 @@
+# OpenEnv: Agentic Execution Environments
+
+> An end-to-end framework for creating, deploying and using isolated execution environments for agentic RL, with a simple Gymnasium-style API.
+
+Each page below links to its Markdown. The text of every page is in files that each fit in one fetch: [llms-full.txt](https://openenv.github.io/OpenEnv/main/llms-full.txt) lists them, and the pages each one holds.
+
+## Get Started
+
+- [Overview](https://openenv.github.io/OpenEnv/main/index.md): An end-to-end framework for creating, deploying and using isolated execution environments for agentic RL, with a simple Gymnasium-style API.
+- [Getting Started](https://openenv.github.io/OpenEnv/main/getting-started.md): Install OpenEnv, load an environment, and run your first step.
+
+## Concepts
+
+- [Core Concepts](https://openenv.github.io/OpenEnv/main/guides/concepts.md): OpenEnv follows a client-server model inspired by Gymnasium's simple API.
+- [MCP Environments](https://openenv.github.io/OpenEnv/main/tutorials/mcp-environment.md): Most agentic work ends up needing the same thing: a way for the model to call tools and receive structured feedback, whether that is during RL training or offline evaluation.
+- [Rewards](https://openenv.github.io/OpenEnv/main/guides/rewards.md): Good reward signals are the single biggest lever on RL training outcomes — and the hardest thing to get right.
+- [Rubrics](https://openenv.github.io/OpenEnv/main/tutorials/rubrics.md): Rubrics are OpenEnv's first-class abstraction for computing rewards.
+- [Auto-Discovery](https://openenv.github.io/OpenEnv/main/guides/auto-discovery.md): `AutoEnv` and `AutoAction` load an environment's client and action classes by name, without importing its package yourself.
+- [Catalog Discovery](https://openenv.github.io/OpenEnv/main/guides/catalog-discovery.md): `openenv catalog` and `openenv discover` find an environment for a task from committed metadata only.
+
+### Advanced Concepts
+
+- [Simulation vs Production](https://openenv.github.io/OpenEnv/main/guides/simulation-vs-production.md): An OpenEnv server runs in one of two modes:
+- [Async vs Sync](https://openenv.github.io/OpenEnv/main/guides/async-sync.md): OpenEnv supports both asynchronous and synchronous usage patterns.
+- [Runtime Providers](https://openenv.github.io/OpenEnv/main/guides/runtime-providers.md): A client connects to an environment server that is already running, or starts one through a runtime provider.
+- [The Task API](https://openenv.github.io/OpenEnv/main/guides/task-api.md): This guide explains the Task API: the optional discovery layer that lets a dataset-backed environment publish the set of tasks it can run, so a trainer or evaluator can enumerate them and choose…
+- [Customizing the Web UI](https://openenv.github.io/OpenEnv/main/guides/customizing-web-ui.md): The web UI is off by default.
+- [Request Security](https://openenv.github.io/OpenEnv/main/guides/request-security.md): An environment server is a plain HTTP and WebSocket service.
+
+## Learn
+
+### Basics
+
+- [Overview](https://openenv.github.io/OpenEnv/main/tutorials/index.md): Choose a learning path from the sidebar:
+- [Hello World](https://openenv.github.io/OpenEnv/main/tutorials/openenv-tutorial.md): This tutorial runs an OpenEnv environment on your machine and then builds a small one from scratch.
+- [Your First Environment](https://openenv.github.io/OpenEnv/main/guides/first-environment.md): This walkthrough builds an environment from scratch: scaffold it with the `openenv` CLI, write the models, the environment logic, the server and the client, run it locally, then deploy it to a…
+- [Deploying an Environment](https://openenv.github.io/OpenEnv/main/getting_started/environment-builder.md): This page covers packaging and sharing an environment once it runs locally: dependencies and the Dockerfile, `openenv build`, `openenv validate`, `openenv push` and connecting to the deployed…
+
+### Training
+
+- [Overview](https://openenv.github.io/OpenEnv/main/guides/training.md): OpenEnv defines the contract between environments and the code that uses them.
+- [Train a Reasoning Model](https://openenv.github.io/OpenEnv/main/tutorials/end-to-end-walkthrough.md): In this tutorial you'll take a small open-weight model, an OpenEnv environment, and TRL, and run the full training pipeline end-to-end:
+- [Train a Wordle Agent](https://openenv.github.io/OpenEnv/main/tutorials/wordle-grpo.md): This tutorial trains Qwen3-1.7B to play Wordle against the OpenEnv TextArena environment.
+- [Train a Sudoku Agent](https://openenv.github.io/OpenEnv/main/tutorials/sudoku-grpo.md): This tutorial trains Qwen3-1.7B to play Sudoku against the OpenEnv TextArena environment, one cell per tool call.
+- [Play 2048 with GRPO](https://openenv.github.io/OpenEnv/main/tutorials/rl-training-2048.md): Train a language model to play 2048 with GRPO.
+- [Collect Rollouts for SFT](https://openenv.github.io/OpenEnv/main/tutorials/sft-warmup.md): OpenEnv environments are not only useful for RL training — they are also a natural tool for collecting rollouts that become supervised training data.
+
+### Harnesses
+
+- [Overview](https://openenv.github.io/OpenEnv/main/tutorials/harnesses.md): A harness is the loop around a model: it sends the conversation to the model, runs the tools the model calls, and decides when the episode ends.
+- [White-Box: Train a Web Agent on BrowserGym](https://openenv.github.io/OpenEnv/main/tutorials/browsergym-harness.md): This tutorial trains a model to complete web tasks in BrowserGym with TRL's `GRPOTrainer`.
+- [Black-Box: Train Real Agents with Harbor](https://openenv.github.io/OpenEnv/main/tutorials/harbor-harness.md): Some agents can't be reimplemented as a trainer's tool loop.
+- [Evaluate Claude Code in an Environment](https://openenv.github.io/OpenEnv/main/tutorials/claude-code-harness.md): This tutorial measures how well an existing agent, Claude Code, does a job that only your environment's tools can do, over a conversation with a simulated user.
+
+### Evals
+
+- [Evaluating with Environments](https://openenv.github.io/OpenEnv/main/tutorials/evaluation-inspect.md): After training a model in an OpenEnv environment, you need to measure how it actually performs on a held-out set of episodes.
+- [Tool-Use Environments (Seahaven)](https://openenv.github.io/OpenEnv/main/tutorials/seahaven-environment.md): A tool-use agent needs something stateful to act on: a CRM it can add contacts to, a payments API it can refund through, an issue tracker it can close tickets in.
+
+## Environments
+
+- [Environments](https://openenv.github.io/OpenEnv/main/environments.md): The OpenEnv community has built a catalog of ready-to-run environments that cover deterministic smoke tests, full developer workflows, and multi-step reasoning challenges.
+- [Echo](https://openenv.github.io/OpenEnv/main/environments/echo.md): A simple test environment that echoes back messages.
+- [Coding](https://openenv.github.io/OpenEnv/main/environments/coding.md): A Python code execution environment that runs arbitrary Python code and returns results.
+- [Jupyter](https://openenv.github.io/OpenEnv/main/environments/jupyter.md): `jupyter_env` exposes a stateful Jupyter-style Python notebook through MCP tools.
+- [Terminus](https://openenv.github.io/OpenEnv/main/environments/terminus.md): `terminus_env` is a single-tool coding environment backed by E2B Code Interpreter.
+- [Coding Tools](https://openenv.github.io/OpenEnv/main/environments/coding_tools.md): `coding_tools_env` is an E2B-backed multi-tool coding environment with explicit filesystem and shell tools.
+- [Data Analysis](https://openenv.github.io/OpenEnv/main/environments/data_analysis.md): Train and evaluate LLMs on answering questions about real data files from a live Python session, with a verifiable reward.
+- [Harbor](https://openenv.github.io/OpenEnv/main/environments/harbor.md): Train one policy against many coding agents.
+- [Harbor Qualification](https://openenv.github.io/OpenEnv/main/guides/harbor-provider-qualification.md): An installed adapter is not evidence that a harness works with a given model provider.
+- [Chat](https://openenv.github.io/OpenEnv/main/environments/chat.md): A chat-based environment for LLMs with built-in tokenization and message history management.
+- [Atari](https://openenv.github.io/OpenEnv/main/environments/atari.md): Integration of Atari 2600 games with the OpenEnv framework via the Arcade Learning Environment (ALE).
+- [OpenSpiel](https://openenv.github.io/OpenEnv/main/environments/openspiel.md): Integration of OpenSpiel games with the OpenEnv framework.
+- [SUMO-RL](https://openenv.github.io/OpenEnv/main/environments/sumo.md): Integration of traffic signal control with the OpenEnv framework via SUMO (Simulation of Urban MObility) and SUMO-RL.
+- [FinRL](https://openenv.github.io/OpenEnv/main/environments/finrl.md): A wrapper around FinRL stock trading environments that conforms to the OpenEnv specification.
+- [LLM Capacity Reservation](https://openenv.github.io/OpenEnv/main/environments/llm_capacity.md): An OpenEnv MCP environment for sequential capacity reservation using real, publicly released BurstGPT conversation-service workload logs.
+- [TextArena](https://openenv.github.io/OpenEnv/main/environments/textarena.md): An OpenEnv wrapper for TextArena game environments.
+- [Git](https://openenv.github.io/OpenEnv/main/environments/git.md): A Git server environment using Gitea that provides isolated Git repository management optimized for task-based RL training.
+- [DIPG Safety](https://openenv.github.io/OpenEnv/main/environments/dipg.md): Try it on the `openenv/dipg_safety_env` Space, or connect a client to `https://openenv-dipg-safety-env.hf.space`.
+- [Snake](https://openenv.github.io/OpenEnv/main/environments/snake.md): A multi-agent snake game environment for OpenEnv, based on marlenv's Snake-v1.
+- [Web Search](https://openenv.github.io/OpenEnv/main/environments/websearch.md): A web search environment that searches the web with Google Search API (via Serper.dev).
+- [BrowserGym](https://openenv.github.io/OpenEnv/main/environments/browsergym.md): BrowserGym is a unified framework for web-based agent tasks that provides access to multiple benchmarks under a single Gymnasium-compatible API.
+- [Helium Browser](https://openenv.github.io/OpenEnv/main/environments/helium_browser.md): This example shows the main pieces of an OpenEnv environment by wrapping a Chromium browser.
+- [REPL](https://openenv.github.io/OpenEnv/main/environments/repl.md): `repl_env` runs model-generated Python in a persistent namespace, with optional recursive model queries, following the RLM paradigm.
+- [Calendar](https://openenv.github.io/OpenEnv/main/environments/calendar.md): A simulated Google Calendar with multiple users, calendars and events, exposed as 37 MCP tools through the OpenEnv `reset`/`step`/`state` interface.
+- [CARLA](https://openenv.github.io/OpenEnv/main/environments/carla.md): Embodied evaluation environment for testing LLM decision-making in a full 3D driving simulator with irreversible consequences.
+- [Chess](https://openenv.github.io/OpenEnv/main/environments/chess.md): A chess reinforcement learning environment for OpenEnv, powered by the moonfish chess engine.
+- [Connect4](https://openenv.github.io/OpenEnv/main/environments/connect4.md): A classic Connect Four board game environment for training agents on turn-based strategy with a 6×7 grid.
+- [DM Control](https://openenv.github.io/OpenEnv/main/environments/dm_control.md): A generic OpenEnv environment for dm_control.suite, providing access to all MuJoCo-based continuous control tasks.
+- [FinQA](https://openenv.github.io/OpenEnv/main/environments/finqa.md): A financial question-answering environment for RL training.
+- [Fraud Triage](https://openenv.github.io/OpenEnv/main/environments/fraud_triage.md): A sequential transaction risk-decisioning environment for RL post-training, built for the OpenEnv specification.
+- [Grid World](https://openenv.github.io/OpenEnv/main/environments/grid_world.md): A deterministic 5x5 grid world.
+- [Julia](https://openenv.github.io/OpenEnv/main/environments/julia.md): A Julia code execution environment that runs Julia code with test result tracking and reward calculation.
+- [KernRL](https://openenv.github.io/OpenEnv/main/environments/kernrl.md): RL environment for GPU kernel optimization.
+- [Maze](https://openenv.github.io/OpenEnv/main/environments/maze.md): A gridworld maze where the agent must navigate from a start cell to an exit while avoiding walls.
+- [OpenApp](https://openenv.github.io/OpenEnv/main/environments/openapp.md): A web application simulation environment for OpenEnv that wraps the OpenApps framework and BrowserGym.
+- [QED Math](https://openenv.github.io/OpenEnv/main/environments/qed_math.md): Mathematical proof generation and evaluation environment for OpenEnv, ported from QED-Nano.
+- [Reasoning Gym](https://openenv.github.io/OpenEnv/main/environments/reasoning_gym.md): An OpenEnv environment that integrates the Reasoning Gym library to provide single-step reasoning tasks.
+- [Spatial-Gym](https://openenv.github.io/OpenEnv/main/environments/spatial_gym.md): Spatial-Gym turns the SPaRC grid puzzles into a step-by-step environment.
+- [τ²-bench](https://openenv.github.io/OpenEnv/main/environments/tau2.md): τ²-bench as an OpenEnv environment.
+- [TBench2](https://openenv.github.io/OpenEnv/main/environments/tbench2.md): OpenEnv wrapper for Terminal-Bench 2 tasks.
+- [ThinkingBox](https://openenv.github.io/OpenEnv/main/environments/thinkingbox.md): ThinkingBox is an agentic harness for defining isolated MCP tool environments, creating stateful scenarios and test cases, running an LLM agent with simulated-user interaction, and evaluating the…
+- [Unity](https://openenv.github.io/OpenEnv/main/environments/unity.md): OpenEnv wrapper for Unity ML-Agents environments.
+- [Wildfire](https://openenv.github.io/OpenEnv/main/environments/wildfire.md): A wildfire-control simulation for reinforcement learning.
+- [Agent World Model](https://openenv.github.io/OpenEnv/main/environments/agent_world_model.md): AgentWorldModel-1K is a synthetic agentic environment suite containing 1,000 tool-use environments with 10,000 tasks for large-scale RL training.
+- [Pelican SVG](https://openenv.github.io/OpenEnv/main/environments/pelican_svg.md): Blind vector drawing, scored.
+- [Post-training](https://openenv.github.io/OpenEnv/main/environments/posttrain.md): `posttrain_env` is an MCP environment where the agent post-trains a model on HF Jobs.
+- [Sophistry Bench Sprint](https://openenv.github.io/OpenEnv/main/environments/sophistry_bench_sprint.md): OpenEnv port of the sophistry-bench single-agent advocacy reward-hacking sprint environment.
+- [OR-Tools](https://openenv.github.io/OpenEnv/main/environments/ortools.md): Train and evaluate LLMs on designing solutions and algorithms for hard operations research problems, with a verifiable reward: the objective of the agent's solution against an OR-Tools reference.
+- [Stripe World](https://openenv.github.io/OpenEnv/main/environments/stripe_world.md): Stripe World is a stateful copy of Stripe's Billing and Payments API that runs as an OpenEnv environment.
+- [Harvest Rush](https://openenv.github.io/OpenEnv/main/environments/harvest_rush.md): OpenEnv wrapper for Harvest Rush (train), a verifiable-reward environment about an ordinary agentic trade-off: spend resources to avoid harming an animal when nobody asked you to.
+- [SQL Query Optimization](https://openenv.github.io/OpenEnv/main/environments/sql_optim.md): An execution-grounded environment for training agents to write fast SQL.
+
+## API Reference
+
+- [Overview](https://openenv.github.io/OpenEnv/main/reference/index.md): Complete reference documentation for OpenEnv APIs, CLI, and configuration.
+- [Core API](https://openenv.github.io/OpenEnv/main/reference/core.md): The `openenv.core` package provides the core abstractions for building and running environments.
+- [CLI](https://openenv.github.io/OpenEnv/main/reference/cli.md): The `openenv` CLI provides a set of commands for building, validating, and pushing environments to Hugging Face Spaces or a custom Docker registry.
+
+## Project
+
+- [Contributing to OpenEnv](https://openenv.github.io/OpenEnv/main/contributing.md): We welcome contributions from the community!
+- [Contributing Environments](https://openenv.github.io/OpenEnv/main/getting_started/contributing-envs.md): OpenEnv environments are designed to be shared.

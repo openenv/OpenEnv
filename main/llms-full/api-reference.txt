@@ -1,0 +1,7 @@
+# OpenEnv: Agentic Execution Environments: API Reference
+
+> The text of this section, split into files of at most 100,000 characters so each fits in one fetch. Each file lists the pages it holds: find your page below and fetch that file. [llms-full.txt](https://openenv.github.io/OpenEnv/main/llms-full.txt) lists the files of every section.
+
+- [API Reference, part 1 of 3](https://openenv.github.io/OpenEnv/main/llms-full/api-reference-1.txt): 1 page, 1 KB: Overview
+- [API Reference, part 2 of 3](https://openenv.github.io/OpenEnv/main/llms-full/api-reference-2.txt): 1 page, 178 KB (longer than one fetch): Core API
+- [API Reference, part 3 of 3](https://openenv.github.io/OpenEnv/main/llms-full/api-reference-3.txt): 1 page, 47 KB: CLI

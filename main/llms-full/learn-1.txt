@@ -1,0 +1,1690 @@
+# OpenEnv: Agentic Execution Environments: Learn (part 1 of 2)
+
+## Learn
+
+### Basics
+
+- [Overview](https://openenv.github.io/OpenEnv/main/tutorials/index.md): Choose a learning path from the sidebar:
+- [Hello World](https://openenv.github.io/OpenEnv/main/tutorials/openenv-tutorial.md): This tutorial runs an OpenEnv environment on your machine and then builds a small one from scratch.
+- [Your First Environment](https://openenv.github.io/OpenEnv/main/guides/first-environment.md): This walkthrough builds an environment from scratch: scaffold it with the `openenv` CLI, write the models, the environment logic, the server and the client, run it locally, then deploy it to a…
+- [Deploying an Environment](https://openenv.github.io/OpenEnv/main/getting_started/environment-builder.md): This page covers packaging and sharing an environment once it runs locally: dependencies and the Dockerfile, `openenv build`, `openenv validate`, `openenv push` and connecting to the deployed…
+
+### Training
+
+- [Overview](https://openenv.github.io/OpenEnv/main/guides/training.md): OpenEnv defines the contract between environments and the code that uses them.
+- [Train a Reasoning Model](https://openenv.github.io/OpenEnv/main/tutorials/end-to-end-walkthrough.md): In this tutorial you'll take a small open-weight model, an OpenEnv environment, and TRL, and run the full training pipeline end-to-end:
+- [Train a Wordle Agent](https://openenv.github.io/OpenEnv/main/tutorials/wordle-grpo.md): This tutorial trains Qwen3-1.7B to play Wordle against the OpenEnv TextArena environment.
+- [Train a Sudoku Agent](https://openenv.github.io/OpenEnv/main/tutorials/sudoku-grpo.md): This tutorial trains Qwen3-1.7B to play Sudoku against the OpenEnv TextArena environment, one cell per tool call.
+- [Play 2048 with GRPO](https://openenv.github.io/OpenEnv/main/tutorials/rl-training-2048.md): Train a language model to play 2048 with GRPO.
+
+### Overview
+https://openenv.github.io/OpenEnv/main/tutorials/index.md
+
+# Learn
+
+Choose a learning path from the sidebar:
+
+- **Basics:** start with [Hello World](openenv-tutorial), build [Your First Environment](../guides/first-environment) and [deploy it](../getting_started/environment-builder).
+- **Training:** [the ways to train and the supported frameworks](../guides/training), then train a [reasoning model](end-to-end-walkthrough), a [Wordle agent](wordle-grpo) or a [Sudoku agent](sudoku-grpo) with SFT and GRPO, play [2048](rl-training-2048) with GRPO, or [collect rollouts for SFT](sft-warmup). Each framework's own examples (ART, Miles, Oumi, SkyRL, torchforge, TRL, Unsloth, …) are listed in [Integrations](../guides/training#integrations).
+- **Harnesses:** [pick a path](harnesses): train with the trainer's own loop on [BrowserGym](browsergym-harness) (white-box), train real agents through [Harbor](harbor-harness) (black-box), or [evaluate Claude Code inside an environment](claude-code-harness).
+- **Evals:** follow [Evaluating with Environments](evaluation-inspect).
+
+For [MCP environments](mcp-environment) and [rubrics](rubrics), see Concepts in the sidebar.
+
+For end-to-end projects built on OpenEnv environments, from designing an environment to training against it at scale, see [FineEnvs](https://github.com/adithya-s-k/FineEnvs) and its environments, datasets and models on [the Hub](https://huggingface.co/FineEnvs).
+
+## New to OpenEnv? Start Here
+
+The Getting Started Series walks you from zero to deploying your own environment in five short parts. No GPU required.
+
+| Part | What it covers | Notebook |
+|------|---------------|----------|
+| 1 — Introduction & Quick Start | What OpenEnv is, why it exists, and your first environment in under 10 minutes | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/openenv/OpenEnv/blob/main/examples/openenv_introduction_quickstart.ipynb) |
+| 2 — Using Environments | Connect to environments, create policies, run evaluations | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/openenv/OpenEnv/blob/main/examples/openenv_using_environments.ipynb) |
+| 3 — Building Environments | Create a custom environment from scratch | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/openenv/OpenEnv/blob/main/examples/openenv_building_environments.ipynb) |
+| [4 — Deploying an Environment](../getting_started/environment-builder) | Package with Docker and deploy to Hugging Face | — |
+| [5 — Contributing Environments](../getting_started/contributing-envs) | Publish, fork, and share environments on the Hub | — |
+
+## Topic Tutorials
+
+Already familiar with the basics? These tutorials cover specific workflows in depth.
+
+| Tutorial | What it covers | GPU | Notebook |
+|----------|---------------|-----|----------|
+| [Hello World](openenv-tutorial) | Install OpenEnv, run an environment on a local server, and build one from scratch: models, environment, server app and client. | No | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/openenv/OpenEnv/blob/main/examples/OpenEnv_Tutorial.ipynb) |
+| [Train a Reasoning Model](end-to-end-walkthrough) | The full pipeline: connect to `reasoning_gym`, wire it into TRL via `environment_factory`, fine-tune with GRPO, and push the checkpoint to the Hub. | Yes | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/openenv/OpenEnv/blob/main/examples/end_to_end_walkthrough.ipynb) |
+| [MCP Environments](mcp-environment) | Consume and build MCP-backed environments: list and call tools through `step()`, register Python functions as tools with FastMCP. | No | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/openenv/OpenEnv/blob/main/examples/mcp_environment.ipynb) |
+| [Rubrics](rubrics) | Compose reward functions from reusable pieces using `Gate`, `WeightedSum`, `LLMJudge`, and `TrajectoryRubric`. | No | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/openenv/OpenEnv/blob/main/examples/rubrics.ipynb) |
+| [Train a Wordle Agent](wordle-grpo) | Take Qwen3-1.7B from 0 to 19 wins out of 30: generate SFT data with a solver, run a short SFT warmup, then GRPO with TRL's `environment_factory`. Every step with its hardware, time and cost. | Yes | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/openenv/OpenEnv/blob/main/examples/wordle/wordle.ipynb) |
+| [Train a Sudoku Agent](sudoku-grpo) | Take Qwen3-1.7B from 0 to 22 solved puzzles out of 30: pick a level that gives GRPO signal, SFT on solver games, then GRPO with two rewards over 15 hours, and what broke along the way. Every step with its hardware, time and cost. | Yes | |
+| [Play 2048 with GRPO](rl-training-2048) | Train a language model to play 2048 on the OpenSpiel environment with TRL's `GRPOTrainer` and `environment_factory`. Unsloth's own [2048 notebook](https://colab.research.google.com/github/unslothai/notebooks/blob/main/nb/OpenEnv_gpt_oss_(20B)_Reinforcement_Learning_2048_Game.ipynb) trains `gpt-oss-20b` to write a 2048 strategy. | Yes | — |
+| [Evaluating with Environments](evaluation-inspect) | Wrap an OpenEnv environment in an Inspect AI `Task`, run it via `InspectAIHarness`, and get a structured `EvalResult`. | No | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/openenv/OpenEnv/blob/main/examples/evaluation_inspect.ipynb) |
+| [White-Box: Train a Web Agent on BrowserGym](browsergym-harness) | Train a vision-language model on BrowserGym web tasks with TRL's `GRPOTrainer` and `environment_factory`, so TRL runs the multi-turn tool loop. | Yes | — |
+| [Black-Box: Train Real Agents with Harbor](harbor-harness) | Run real agents (OpenCode, Claude Code, Codex, …) on Harbor tasks with their token ids and logprobs captured, and train the model behind them with TRL's `AsyncGRPOTrainer`. | Yes | — |
+| [Evaluate Claude Code in an Environment](claude-code-harness) | Run Claude Code inside an OpenEnv environment with `HarnessEnvironment` (RFC 005), inject the environment's tools over MCP, and evaluate it on τ²-bench against a simulated customer. Also serves it in production mode. | No | — |
+| [Collect Rollouts for SFT](sft-warmup) | Run a teacher model to collect reward-labeled rollouts, filter them, and fine-tune a student with TRL's `SFTTrainer` as a warm-start for GRPO. | Yes | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/openenv/OpenEnv/blob/main/examples/sft_warmup.ipynb) |
+
+### Hello World
+https://openenv.github.io/OpenEnv/main/tutorials/openenv-tutorial.md
+
+# Hello World
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/openenv/OpenEnv/blob/main/examples/OpenEnv_Tutorial.ipynb)
+
+This tutorial runs an OpenEnv environment on your machine and then builds a small one from scratch. You will install OpenEnv, start an environment server, connect to it with a client, and write the four files every environment is made of: the models, the environment, the server app and the client.
+
+Everything runs on a CPU. You do not need a GPU or Docker. The page and the [notebook](https://github.com/openenv/OpenEnv/blob/main/examples/OpenEnv_Tutorial.ipynb) have the same code, so you can follow either one top to bottom.
+
+This page is based on the original OpenEnv tutorial by Sanyam Bhutani.
+
+## How OpenEnv works
+
+An OpenEnv environment runs as a server. Your code talks to it through a typed client over a WebSocket connection, so the environment can run in the same machine, in a Docker container or in a Hugging Face Space without changing the client code.
+
+```
+your code                                   environment server
+---------                                   ------------------
+client.reset()        ---- WebSocket ---->  Environment.reset()
+client.step(action)   ---- /ws -------->    Environment.step(action)
+client.state()        <--- JSON ---------   Environment.state
+```
+
+The API is the same for every environment:
+
+- `reset()` starts an episode and returns the first observation.
+- `step(action)` applies an action and returns the next observation, with its `reward` and a `done` flag.
+- `state()` returns episode metadata, such as the episode id and the step count.
+
+Actions, observations and state are Pydantic models, so both sides agree on their fields. [Core Concepts](../guides/concepts) covers the design in more detail.
+
+## Setup
+
+Install OpenEnv and the Echo environment, a minimal environment that ships in the OpenEnv repository:
+
+```bash
+pip install openenv "openenv-echo-env @ git+https://github.com/openenv/OpenEnv.git#subdirectory=envs/echo_env"
+```
+
+The next cells start servers in the background. This helper launches a server with `uvicorn` and waits until its `/health` endpoint answers:
+
+```python
+import subprocess
+import sys
+import time
+
+import requests
+
+
+def start_server(app, port):
+    process = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", app, "--host", "127.0.0.1", "--port", str(port)]
+    )
+    for _ in range(300):
+        if process.poll() is not None:
+            raise RuntimeError(f"{app} exited, is port {port} already in use?")
+        try:
+            if requests.get(f"http://127.0.0.1:{port}/health", timeout=1).ok:
+                return process
+        except requests.ConnectionError:
+            pass
+        time.sleep(0.2)
+    process.terminate()
+    raise RuntimeError(f"{app} did not start on port {port}")
+```
+
+In a terminal you can start the same server with `uvicorn echo_env.server.app:app --port 8000` instead.
+
+## Run an environment locally
+
+Start the Echo server on port 8000:
+
+```python
+echo_server = start_server("echo_env.server.app:app", port=8000)
+```
+
+Echo exposes its actions as MCP tools. Connect with its client, reset the episode and call a tool. Clients are async by default and `.sync()` gives you a synchronous client for scripts and notebooks:
+
+```python
+from echo_env import EchoEnv
+
+with EchoEnv(base_url="http://127.0.0.1:8000").sync() as client:
+    result = client.reset()
+    print(result.observation.metadata["message"])
+
+    print([tool.name for tool in client.list_tools()])
+    print(client.call_tool("echo_message", message="Hello, World!"))
+```
+
+```
+Echo environment ready!
+['echo_message', 'echo_with_length']
+Hello, World!
+```
+
+Stop the server when you are done:
+
+```python
+echo_server.terminate()
+echo_server.wait()
+```
+
+The same client connects to the hosted Echo Space with `base_url="https://openenv-echo-env.hf.space"`, and `AutoEnv.from_env()` loads any environment by name. [Getting Started](../getting-started) shows both, and [Environments](../environments) lists the environments you can use.
+
+## The environment skeleton
+
+Now build an environment of your own. It is a number guessing game: the environment picks a number between 1 and 10, the agent guesses, and the environment answers `higher`, `lower` or `correct`. A correct guess ends the episode with a reward of `1.0`. Running out of guesses ends it with `0.0`.
+
+An environment is a Python package with four parts:
+
+```
+hello_env/
+├── __init__.py
+├── models.py              # Action and Observation types
+├── client.py              # EnvClient used by your code
+└── server/
+    ├── __init__.py
+    ├── environment.py     # Environment with reset(), step() and state
+    └── app.py             # FastAPI app built with create_app()
+```
+
+Create the package folders:
+
+```bash
+mkdir -p hello_env/server
+touch hello_env/__init__.py hello_env/server/__init__.py
+```
+
+Each of the next four code blocks is a file. Save it to the path in its first line.
+
+### Models
+
+The action is what the agent sends and the observation is what it gets back. `Observation` already defines `reward`, `done` and `metadata`, so you only add the fields of your environment:
+
+```python
+# hello_env/models.py
+from openenv.core.env_server.types import Action, Observation
+
+
+class GuessAction(Action):
+    guess: int
+
+
+class GuessObservation(Observation):
+    hint: str = ""
+    guesses_left: int = 0
+```
+
+### Environment
+
+The environment holds the game logic. `reset()` starts an episode and `step()` returns an observation with the reward and the `done` flag. `state` returns the episode id and step count, using the core `State` model:
+
+```python
+# hello_env/server/environment.py
+import random
+from uuid import uuid4
+
+from openenv.core.env_server.interfaces import Environment
+from openenv.core.env_server.types import State
+
+from hello_env.models import GuessAction, GuessObservation
+
+MAX_GUESSES = 4
+
+
+class GuessEnvironment(Environment[GuessAction, GuessObservation, State]):
+    SUPPORTS_CONCURRENT_SESSIONS = True
+
+    def __init__(self):
+        super().__init__()
+        self._state = State(episode_id=str(uuid4()), step_count=0)
+        self._target = 0
+        self._done = False
+
+    def reset(self, seed=None, episode_id=None, **kwargs) -> GuessObservation:
+        self._state = State(episode_id=episode_id or str(uuid4()), step_count=0)
+        self._target = random.Random(seed).randint(1, 10)
+        self._done = False
+        return GuessObservation(hint="Guess a number between 1 and 10", guesses_left=MAX_GUESSES)
+
+    def step(self, action: GuessAction, timeout_s=None, **kwargs) -> GuessObservation:
+        if self._done:
+            return GuessObservation(hint="the episode is over, call reset()", guesses_left=0, done=True)
+        self._state.step_count += 1
+        guesses_left = MAX_GUESSES - self._state.step_count
+        if action.guess == self._target:
+            self._done = True
+            return GuessObservation(hint="correct", guesses_left=guesses_left, reward=1.0, done=True)
+        self._done = guesses_left == 0
+        hint = "higher" if action.guess < self._target else "lower"
+        return GuessObservation(hint=hint, guesses_left=guesses_left, reward=0.0, done=self._done)
+
+    @property
+    def state(self) -> State:
+        return self._state
+```
+
+`SUPPORTS_CONCURRENT_SESSIONS = True` tells the server that each WebSocket session can get its own instance of the environment.
+
+### Server app
+
+`create_app()` wraps the environment in a FastAPI app with the WebSocket endpoint, `/health`, `/schema` and the other endpoints a client needs. Pass the class, not an instance, so the server can create one environment per session:
+
+```python
+# hello_env/server/app.py
+from openenv.core.env_server import create_app
+
+from hello_env.models import GuessAction, GuessObservation
+from hello_env.server.environment import GuessEnvironment
+
+app = create_app(GuessEnvironment, GuessAction, GuessObservation, env_name="hello_env")
+```
+
+### Client
+
+The client subclasses `EnvClient` and converts between your models and the JSON messages sent over the WebSocket. It implements three methods:
+
+- `_step_payload()` turns an action into JSON.
+- `_parse_result()` turns a step or reset response into a `StepResult`.
+- `_parse_state()` turns a state response into a `State`.
+
+```python
+# hello_env/client.py
+from openenv.core import EnvClient
+from openenv.core.client_types import StepResult
+from openenv.core.env_server.types import State
+
+from hello_env.models import GuessAction, GuessObservation
+
+
+class GuessEnv(EnvClient[GuessAction, GuessObservation, State]):
+    def _step_payload(self, action: GuessAction) -> dict:
+        return {"guess": action.guess}
+
+    def _parse_result(self, payload: dict) -> StepResult[GuessObservation]:
+        observation = GuessObservation(
+            **payload["observation"], reward=payload.get("reward"), done=payload.get("done", False)
+        )
+        return StepResult(observation=observation, reward=observation.reward, done=observation.done)
+
+    def _parse_state(self, payload: dict) -> State:
+        return State(**payload)
+```
+
+### Run it
+
+Start the server on port 8001:
+
+```python
+guess_server = start_server("hello_env.server.app:app", port=8001)
+```
+
+Play one episode with a binary search policy. This loop is the shape of every RL rollout: reset, pick an action from the observation, step, and read the reward:
+
+```python
+from hello_env.client import GuessEnv
+from hello_env.models import GuessAction
+
+with GuessEnv(base_url="http://127.0.0.1:8001").sync() as env:
+    result = env.reset(seed=42)
+    print(result.observation.hint)
+
+    low, high = 1, 10
+    while not result.done:
+        guess = (low + high) // 2
+        result = env.step(GuessAction(guess=guess))
+        print(f"guess={guess} hint={result.observation.hint} reward={result.reward}")
+        if result.observation.hint == "higher":
+            low = guess + 1
+        elif result.observation.hint == "lower":
+            high = guess - 1
+
+    print(env.state())
+```
+
+```
+Guess a number between 1 and 10
+guess=5 hint=lower reward=0.0
+guess=2 hint=correct reward=1.0
+episode_id='...' step_count=2
+```
+
+Stop the server:
+
+```python
+guess_server.terminate()
+guess_server.wait()
+```
+
+You wrote these files by hand to see each part. `openenv init my_env` generates the same four parts (with slightly different file names) plus a `pyproject.toml`, an `openenv.yaml` manifest and a Dockerfile, ready to build and push to the Hub.
+
+## Next steps
+
+- [Your First Environment](../guides/first-environment) and [Deploying an Environment](../getting_started/environment-builder) take this skeleton to a packaged environment: `openenv init`, Docker, `openenv validate` and `openenv push`.
+- [Environments](../environments) lists the environments you can use today.
+- [MCP Environments](mcp-environment) covers tool-based environments like Echo.
+- [Rewards](../guides/rewards) and [Rubrics](rubrics) cover how environments compute rewards.
+- [Training with OpenEnv](../guides/training) lists every training framework that works with OpenEnv environments, with an example for each.
+
+OpenEnv is openly governed. See [GOVERNANCE.md](https://github.com/openenv/OpenEnv/blob/main/GOVERNANCE.md) for how decisions are made.
+
+### Your First Environment
+https://openenv.github.io/OpenEnv/main/guides/first-environment.md
+
+# Your First Environment
+
+This walkthrough builds an environment from scratch: scaffold it with the `openenv` CLI, write the models, the environment logic, the server and the client, run it locally, then deploy it to a Hugging Face Space. For what each piece is, see [Core Concepts](concepts).
+
+You need Python 3.10+, [`uv`](https://github.com/astral-sh/uv) and the OpenEnv library (`pip install openenv`). Docker is only needed to build the image or run it locally (`openenv build`, `from_env` and `from_docker_image`).
+
+## 1. Scaffold with `openenv init`
+
+```bash
+openenv init my_env
+cd my_env
+```
+
+Use `--output-dir` to create it somewhere else. The command generates a working environment that echoes back messages, plus a `uv.lock`:
+
+```
+my_env/
+├── __init__.py                # Exports the client and models
+├── README.md                  # Documentation, also used as the Space card
+├── client.py                  # MyEnv: the client
+├── models.py                  # MyAction, MyObservation
+├── openenv.yaml               # Manifest
+├── pyproject.toml             # Package metadata and dependencies
+├── uv.lock
+├── validation/
+│   └── runtime.json           # Replay plan for runtime validation
+└── server/
+    ├── __init__.py
+    ├── app.py                 # FastAPI app built with create_app
+    ├── my_env_environment.py  # MyEnvironment: reset(), step(), state
+    ├── requirements.txt
+    └── Dockerfile
+```
+
+Class names come from the environment name, with a trailing `_env` dropped: `my_env` gives `MyAction`, `MyObservation`, `MyEnvironment` and `MyEnv`. The steps below go through each file. Edit them to replace the echo logic with yours. If you're working inside the OpenEnv repo, move the folder under `envs/`.
+
+> [!TIP]
+> If you already have an ORS/OpenReward or Prime Intellect Verifiers environment, or an AgentEnv bundle, run `openenv import SOURCE --name my_env --output-dir DIR` instead. It detects the source type and vendors non-secret data files and portable dependencies into the generated package. ORS/OpenReward and Verifiers use generated wrappers; AgentEnv delegates serving to `agent_env.openenv.build_app` and vendors only the selected bundle. AgentEnv requires local Docker, and the generated Dockerfile alone cannot provide a working deployment. Its generated client is an `MCPToolClient`. See the generated README and [CLI reference](../reference/cli#openenv.cli.commands.import_env) for prerequisites.
+
+## 2. Define the models
+
+`models.py` declares what the agent sends (the action) and what it gets back (the observation). Subclass the base classes from `openenv.core.env_server.types`, not `pydantic.BaseModel` directly:
+
+```python
+from openenv.core.env_server.types import Action, Observation
+from pydantic import Field
+
+
+class MyAction(Action):
+    message: str = Field(..., description="Message to echo back")
+
+
+class MyObservation(Observation):
+    echoed_message: str = Field(default="", description="The echoed message")
+    message_length: int = Field(default=0, description="Length of the echoed message")
+```
+
+The base `Observation` already has `done`, `reward` and `metadata` fields. The template uses the core `State` class (`episode_id`, `step_count`). Subclass `State` if you need to track more.
+
+## 3. Implement the environment
+
+`server/my_env_environment.py` holds the logic. Subclass `Environment` and implement `reset()`, `step()` and the `state` property. Reward and termination go on the returned observation, `step()` does not return a tuple:
+
+```python
+from uuid import uuid4
+
+from openenv.core.env_server.interfaces import Environment
+from openenv.core.env_server.types import State
+
+from ..models import MyAction, MyObservation
+
+
+class MyEnvironment(Environment):
+    SUPPORTS_CONCURRENT_SESSIONS: bool = True
+
+    def __init__(self):
+        self._state = State(episode_id=str(uuid4()), step_count=0)
+
+    def reset(self) -> MyObservation:
+        self._state = State(episode_id=str(uuid4()), step_count=0)
+        return MyObservation(echoed_message="My Env environment ready!", done=False, reward=0.0)
+
+    def step(self, action: MyAction) -> MyObservation:
+        self._state.step_count += 1
+        length = len(action.message)
+        return MyObservation(
+            echoed_message=action.message,
+            message_length=length,
+            done=False,
+            reward=min(length * 0.1, 1.0),
+        )
+
+    @property
+    def state(self) -> State:
+        return self._state
+```
+
+The full method signatures are `reset(self, seed=None, episode_id=None, **kwargs)` and `step(self, action, timeout_s=None, **kwargs)`. Accept those arguments when your environment uses them. Set `SUPPORTS_CONCURRENT_SESSIONS = True` only if instances share no mutable state, so several clients can each get their own instance.
+
+For anything beyond a one-line reward, compute it with a rubric: pass `rubric=...` to `super().__init__()`, call `self._reset_rubric()` in `reset()` and `self._apply_rubric(action, observation)` in `step()`. See [Rewards](rewards) and the [Rubrics tutorial](../tutorials/rubrics).
+
+## 4. Create the server
+
+`server/app.py` wraps the environment as a FastAPI app with `create_app`. Pass the environment **class**, not an instance. The server calls it to create one instance per WebSocket session:
+
+```python
+from openenv.core.env_server.http_server import create_app
+
+from ..models import MyAction, MyObservation
+from .my_env_environment import MyEnvironment
+
+app = create_app(
+    MyEnvironment,
+    MyAction,
+    MyObservation,
+    env_name="my_env",
+    max_concurrent_envs=1,  # raise it to allow more concurrent sessions
+)
+```
+
+If the environment takes constructor arguments, pass a factory function instead of the class:
+
+```python
+import os
+
+
+def create_my_environment():
+    return MyEnvironment(api_key=os.getenv("MY_API_KEY"))
+
+
+app = create_app(create_my_environment, MyAction, MyObservation, env_name="my_env")
+```
+
+The generated files also wrap these imports in `try/except ImportError` so the server runs both as a package and from inside the folder (as in the Docker image). Keep that pattern when you edit them.
+
+## 5. Implement the client
+
+`client.py` subclasses `EnvClient` and converts between your models and the JSON sent over the WebSocket. Update these three methods when you change the models:
+
+```python
+from openenv.core import EnvClient
+from openenv.core.client_types import StepResult
+from openenv.core.env_server.types import State
+
+from .models import MyAction, MyObservation
+
+
+class MyEnv(EnvClient[MyAction, MyObservation, State]):
+    def _step_payload(self, action: MyAction) -> dict:
+        return {"message": action.message}
+
+    def _parse_result(self, payload: dict) -> StepResult[MyObservation]:
+        obs_data = payload.get("observation", {})
+        observation = MyObservation(
+            echoed_message=obs_data.get("echoed_message", ""),
+            message_length=obs_data.get("message_length", 0),
+            done=payload.get("done", False),
+            reward=payload.get("reward"),
+        )
+        return StepResult(
+            observation=observation,
+            reward=payload.get("reward"),
+            done=payload.get("done", False),
+        )
+
+    def _parse_state(self, payload: dict) -> State:
+        return State(
+            episode_id=payload.get("episode_id"),
+            step_count=payload.get("step_count", 0),
+        )
+```
+
+## 6. Run it locally
+
+From the environment folder, start the server on port 8000:
+
+```bash
+uv run --project . server
+```
+
+To use another port, run uvicorn directly: `uv run --project . uvicorn server.app:app --port 8001`.
+
+In another terminal, connect with the client. The client is async by default. `.sync()` gives a synchronous wrapper:
+
+```python
+from my_env import MyAction, MyEnv
+
+with MyEnv(base_url="http://localhost:8000").sync() as client:
+    result = client.reset()
+    print(result.observation.echoed_message)  # "My Env environment ready!"
+
+    result = client.step(MyAction(message="Hello!"))
+    print(result.observation.echoed_message, result.reward)  # "Hello!" 0.6
+
+    print(client.state())  # episode_id=... step_count=1
+```
+
+Save it as `try_it.py` and run `uv run --project . python try_it.py` so `my_env` is importable. See [Async vs Sync](async-sync) for the async version.
+
+### Web UI
+
+Start the server with `ENABLE_WEB_INTERFACE=true` and open `http://localhost:8000/web`:
+
+```bash
+ENABLE_WEB_INTERFACE=true uv run --project . server
+```
+
+You get a playground to reset the environment, fill an action form, step and read the observations, with no extra code. `openenv push` turns it on for Spaces. Optionally, override `render_web()` to draw the observation and `web_actions()` to offer one-click actions. See [Customizing the Web UI](customizing-web-ui).
+
+### Validate
+
+`openenv.yaml` is the environment's manifest. It names the app and port the server runs, and declares the contract your environment promises (reward range, resources, capabilities). The template generates:
+
+```yaml
+spec_version: 1
+name: my_env
+version: 0.1.0
+type: space
+runtime: fastapi
+app: server.app:app
+port: 8000
+validation:
+  execution:
+    kind: openenv_ws
+    probe_path: validation/runtime.json
+    dockerfile: server/Dockerfile
+    context: .
+  reward:
+    range: [0.0, 1.0]
+    oracle_tolerance: 0.0
+    floor_margin: 0.1
+  resources:
+    cpu: 1.0
+    memory_mb: 1024
+    disk_mb: 512
+    episode_timeout_s: 60.0
+  capabilities:
+    verifier:
+      kind: reward_channel
+  types:
+    tags: [demo]
+```
+
+Check it before deploying:
+
+```bash
+openenv validate --level static --skip-build
+```
+
+`validation.execution` tells the validator how to run the environment: it builds the image from `server/Dockerfile`, starts it and replays `validation/runtime.json`, one reset and a short list of actions:
+
+```json
+{
+  "plan_schema_version": "1",
+  "reset": {"episode_id": "my_env-smoke", "seed": 0},
+  "actions": [
+    {"message": "Hello"},
+    {"message": "Hello, World!"}
+  ]
+}
+```
+
+With Docker running, the runtime checks (startup, observation schema, reward range, state, seeding, isolation, network and resource bounds) run against the real server:
+
+```bash
+openenv validate --level runtime
+```
+
+When you change `MyAction`, update the actions in `validation/runtime.json` so they stay valid actions for your environment.
+
+### Keep secrets away from model code
+
+If your environment runs code the model writes (Python, shell, another language), run it in a separate process that never gets the server's secrets. Start that process from an allowlist of environment variables (`PATH`, `HOME`, locale and what the tool needs), never from a copy of `os.environ`, and keep tokens the server needs, for example for LLM calls, in the server process. An interpreter that restricts imports, such as smolagents' `LocalPythonExecutor`, is not a sandbox: don't run it inside the server process when the server holds a token. `coding_env` runs one worker process per session as an example.
+
+## 7. Deploy
+
+Push the environment to a Hugging Face Space:
+
+```bash
+openenv push
+```
+
+`openenv push` logs you in if needed, enables the web UI and uploads the folder to the Space `<your-username>/my_env`, which builds the Docker image. To check that the image builds before pushing, run `openenv build` (needs Docker).
+
+Others can then run your environment. `from_env` pulls the Space's image and starts it locally with Docker:
+
+```python
+from my_env import MyEnv
+
+with MyEnv.from_env("your-username/my_env").sync() as client:
+    result = client.reset()
+```
+
+[Deploying an Environment](../getting_started/environment-builder) covers the build and push options, Space variables and secrets, other registries and how to connect to a deployed environment.
+
+## Next steps
+
+- [Rewards](rewards) and [Rubrics](../tutorials/rubrics) to design the reward
+- [MCP Environments](../tutorials/mcp-environment) to expose tools instead of a single action type
+- [Training](training) to train a model on your environment
+
+### Deploying an Environment
+https://openenv.github.io/OpenEnv/main/getting_started/environment-builder.md
+
+# Deploying an Environment
+
+This page covers packaging and sharing an environment once it runs locally: dependencies and the Dockerfile, `openenv build`, `openenv validate`, `openenv push` and connecting to the deployed environment. To create the environment first, follow [Your First Environment](../guides/first-environment).
+
+| Command | Description |
+|---------|-------------|
+| `openenv build` | Build the Docker image locally |
+| `openenv validate --level static --skip-build` | Validate the manifest contract in `openenv.yaml` |
+| `openenv push` | Deploy to a Hugging Face Space |
+| `openenv push --repo-id NAME` | Deploy to a specific Space |
+| `openenv push --private` | Deploy as a private Space |
+| `openenv push --registry ghcr.io/ORG` | Push the image to a Docker registry instead |
+
+See the [CLI reference](../reference/cli) for every command and flag.
+
+## Dependencies and Dockerfile
+
+Declare Python dependencies in the environment's `pyproject.toml` and regenerate `uv.lock` with `uv lock`. Install anything else (system packages, binaries) in `server/Dockerfile`, before the step that removes temporary files.
+
+The template's [`server/Dockerfile`](https://github.com/openenv/OpenEnv/blob/main/src/openenv/cli/templates/openenv_env/server/Dockerfile) is a multi-stage build on `ghcr.io/openenv/openenv-base` that installs your dependencies with `uv sync` and serves `server.app:app` on port 8000. Keep building from `openenv-base` so shared tooling stays available.
+
+## Build the image
+
+From the environment folder (needs Docker):
+
+```bash
+openenv build
+```
+
+`openenv build` works for standalone environments and for ones inside the OpenEnv repo, and sets the build arguments accordingly. Useful flags:
+
+- `--tag/-t`: override the default tag, `openenv-<env_name>` without its `_env` suffix (`openenv-my` for `my_env`)
+- `--build-arg KEY=VALUE`: pass Docker build arguments (repeatable)
+- `--dockerfile/-f` / `--context/-c`: custom locations when experimenting
+- `--no-cache`: force fresh dependency installs
+
+## Validate
+
+```bash
+openenv validate --level static --skip-build
+```
+
+`openenv validate` reads the `validation:` contract in `openenv.yaml`, checks the normalized manifest against the selected severity policy and exits non-zero when a required check fails. The report's `levels_run` field records which levels ran. `openenv validate --level runtime` (needs Docker) builds the image, starts it and replays the actions in `validation/runtime.json`, the plan that `validation.execution` points to. `openenv init` generates both. To validate a running server, use `openenv validate --url http://localhost:8000`.
+
+## Push to Hugging Face Spaces
+
+```bash
+# Push the environment in the current folder to <your-username>/<env_name>
+openenv push
+
+# Push to a specific repo or namespace
+openenv push --repo-id my-org/my-env
+
+# Push to a Docker registry (web UI disabled by default)
+openenv push --registry ghcr.io/my-org
+
+# Override the base image and make the Space private
+openenv push --base-image ghcr.io/openenv/openenv-base:latest --private
+
+# Set Space variables and secrets at push time
+openenv push -e OPENSPIEL_GAME=tic_tac_toe --secret OPENAI_API_KEY=sk-...
+```
+
+Options:
+
+- `DIRECTORY` (positional): path to the environment (defaults to the current directory)
+- `--repo-id/-r`: Space name, as `name` or `namespace/name`
+- `--registry`: push the image to Docker Hub, GHCR, etc.
+- `--interface/--no-interface`: toggle the web UI (on by default for Spaces)
+- `--base-image/-b`: override the Dockerfile `FROM`
+- `--private`: make the Space private
+- `--env-var/-e KEY=VALUE`: set a public Space variable (repeatable), overriding matching keys from `variables:` in `openenv.yaml`
+- `--secret KEY=VALUE`: set a private Space secret (repeatable). The value is never logged
+- `--hardware/-H`: Space hardware (for example `t4-medium`)
+- `--count/-n`: deploy several Space instances, each with a numeric suffix
+- `--create-pr`: open a Pull Request instead of pushing to the default branch
+- `--exclude`: an ignore file with globs to leave out of the upload
+- `--delete <pattern>`: delete matching remote Space files that are not uploaded again (repeatable), as in `hf upload --delete`
+
+The command logs you in if needed, validates `openenv.yaml`, adds the Hugging Face frontmatter to the README when needed and uploads the bundle. Like `hf upload`, it never deletes remote files on its own. Pass `--delete <pattern>` (repeatable) to remove matching Space files that are not uploaded again, e.g. `--delete "*"` to make the Space match the bundle exactly. Local build artifacts (`build/`, `*.egg-info`, `__pycache__`, dotfiles) are never uploaded.
+
+Space variables and secrets are only applied on direct Hugging Face Space pushes. They are not available with `--registry` and cannot be staged through `--create-pr`.
+
+### Declare public variables in `openenv.yaml`
+
+Defaults that belong with the environment (game name, benchmark, max steps) go in a `variables:` block in `openenv.yaml`. `openenv push` applies them to the Space:
+
+```yaml
+variables:
+  OPENSPIEL_GAME: catch
+```
+
+CLI `-e` overrides matching keys. Put secrets (API keys, tokens) only on the CLI with `--secret KEY=VALUE`, never in the yaml. Secrets are environment variables of the server, so code the model writes must not run in the server process or inherit its environment (see [Keep secrets away from model code](../guides/first-environment#keep-secrets-away-from-model-code)).
+
+To fork or update someone else's environment, see [Contributing Environments](contributing-envs).
+
+## Use the deployed environment
+
+```python
+from my_env import MyAction, MyEnv
+
+# Pull the Space's image and run it locally (needs Docker)
+client = MyEnv.from_env("my-org/my-env").sync()
+# Or start a container from a local image
+client = MyEnv.from_docker_image("openenv-my:latest").sync()
+# Or connect to a server that is already running
+client = MyEnv(base_url="http://localhost:8000").sync()
+
+with client:
+    result = client.reset()
+    result = client.step(MyAction(message="Hello!"))
+    state = client.state()
+```
+
+`from_docker_image()` and `from_env()` return a lazy bootstrap handle, not a connected client. Nothing starts until you resolve it: chain `.sync()` for a synchronous client, or `await` the handle from async code. Using the handle directly in a `with` block raises `TypeError: '_BootstrapResult' object does not support the context manager protocol`.
+
+The async version:
+
+```python
+import asyncio
+
+from my_env import MyAction, MyEnv
+
+
+async def main():
+    client = await MyEnv.from_docker_image("openenv-my:latest")
+    async with client:
+        result = await client.reset()
+        result = await client.step(MyAction(message="Hello!"))
+
+
+asyncio.run(main())
+```
+
+See [Async vs Sync](../guides/async-sync) for when to prefer each style and [Runtime Providers](../guides/runtime-providers) to run the image somewhere other than local Docker.
+
+## Build in CI (OpenEnv repo only)
+
+For an environment inside the OpenEnv repo, add it to the matrix in `.github/workflows/docker-build.yml` to build its image on every push to `main`:
+
+```yaml
+strategy:
+  matrix:
+    image:
+      - name: echo-env
+        dockerfile: envs/echo_env/server/Dockerfile
+        context: envs/echo_env
+      - name: my-env  # Add your environment here
+        dockerfile: envs/my_env/server/Dockerfile
+        context: envs/my_env
+```
+
+### Overview
+https://openenv.github.io/OpenEnv/main/guides/training.md
+
+# Training with OpenEnv
+
+OpenEnv defines the contract between environments and the code that uses them. Training stays in your framework. An environment exposes `reset()`, `step()` and `state()` (and its tools over MCP), runs as a service anywhere, and computes its own reward, so any training framework that can call it can train on it. This page maps the ways to train on OpenEnv environments and the frameworks that support it.
+
+## Ways to Train
+
+| You want to | What the environment gives | Worked examples |
+|---|---|---|
+| Train a model with RL, with the trainer running the episode | Observations, tools and a reward. The trainer generates every turn, so it has the tokens and logprobs. This is the white-box path | [Wordle](../tutorials/wordle-grpo), [2048](../tutorials/rl-training-2048), [a reasoning model](../tutorials/end-to-end-walkthrough) and [web tasks in BrowserGym](../tutorials/browsergym-harness) with TRL, [2048 with gpt-oss](https://colab.research.google.com/github/unslothai/notebooks/blob/main/nb/OpenEnv_gpt_oss_(20B)_Reinforcement_Learning_2048_Game.ipynb) with Unsloth, and the other frameworks' examples under [Integrations](#integrations) |
+| Train the model behind a real agent (OpenCode, Claude Code, Codex, …) | Harbor runs the agent on a task, captures every model call, and returns a `TrainingTrace` with token ids, logprobs and the verifier's reward. This is the black-box path | [Harbor](../tutorials/harbor-harness), trained with TRL's `AsyncGRPOTrainer` |
+| Warm-start a model with supervised data | A teacher runs in the environment and its reward-labeled rollouts become a dataset: `openenv collect` for a tool loop OpenEnv runs, or Harbor for a real agent | [Collecting rollouts for SFT](../tutorials/sft-warmup), [recording a teacher with Harbor](../tutorials/harbor-harness#record-a-teacher-for-sft) and TRL's [SFT on agent traces](https://github.com/huggingface/trl/tree/main/examples/sft_agent_traces) |
+| Evaluate, not train | Scores from the environment's rubric | [Inspect AI](../tutorials/evaluation-inspect), [an agent inside the environment](../tutorials/claude-code-harness) |
+
+None of these paths ties the environment to a framework. `openenv.core` does not depend on any trainer, and a `TrainingTrace` or a collected dataset is plain data that any trainer can read. The worked examples use the frameworks named above because that is where the examples exist today. [Harnesses in OpenEnv](../tutorials/harnesses) compares the white-box and black-box paths in more detail.
+
+## Integrations
+
+These frameworks and platforms train on OpenEnv environments. If your project supports OpenEnv, open a PR to add it here and to the [README](https://github.com/openenv/OpenEnv#integrations).
+
+| Framework | Example |
+|---|---|
+| [ART](https://art.openpipe.ai) | [OpenEnv integration](https://art.openpipe.ai/integrations/openenv-integration) |
+| [Lightning AI](https://lightning.ai) | [OpenEnv templates](https://lightning.ai/templates?section=featured&query=openenv) |
+| [Miles](https://github.com/radixark/miles) | [GRPO on Terminal-Bench 2](https://github.com/radixark/miles/tree/main/examples/experimental/openenv) |
+| [Oumi](https://github.com/oumi-ai/oumi) | [OpenEnv GRPO notebook](https://github.com/oumi-ai/oumi/blob/main/notebooks/Oumi%20-%20OpenEnv%20GRPO%20with%20trl.ipynb) |
+| [SkyRL](https://github.com/NovaSky-AI/SkyRL) | [Training on OpenEnv environments](https://skyrl.readthedocs.io/en/latest/examples/openenv.html) |
+| [torchforge](https://meta-pytorch.org/torchforge/) | [GRPO on BlackJack](https://github.com/openenv/OpenEnv/tree/main/examples/grpo_blackjack) |
+| [TRL](https://huggingface.co/docs/trl) | [OpenEnv integration guide](https://huggingface.co/docs/trl/openenv): `environment_factory` with `GRPOTrainer`, several environments at once, and harness training through Harbor |
+| [Unsloth](https://unsloth.ai) | [2048 with gpt-oss](https://colab.research.google.com/github/unslothai/notebooks/blob/main/nb/OpenEnv_gpt_oss_(20B)_Reinforcement_Learning_2048_Game.ipynb) |
+
+## Your Own Training Loop
+
+Every integration above comes down to the same calls. To plug OpenEnv into a framework that has no integration yet, drive the client from its rollout code:
+
+```python
+from openenv import AutoAction, AutoEnv
+
+env = AutoEnv.from_env("my-env")
+Action = AutoAction.from_env("my-env")  # the environment's action class
+
+with env.sync() as client:
+    for episode in range(num_episodes):
+        result = client.reset()
+        while not result.done:
+            action = Action(**policy(result.observation))  # your model picks the next action
+            result = client.step(action)
+            # result.reward is the environment's reward for this step
+```
+
+The [Task API](task-api) lets a trainer list an environment's tasks and pick which one each episode runs, and [Rewards](rewards) covers how environments compute the reward.
+
+### Train a Reasoning Model
+https://openenv.github.io/OpenEnv/main/tutorials/end-to-end-walkthrough.md
+
+# Train a Reasoning Model
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/openenv/OpenEnv/blob/main/examples/end_to_end_walkthrough.ipynb)
+
+In this tutorial you'll take a small open-weight model, an OpenEnv environment, and TRL, and run the full training pipeline end-to-end:
+
+1. Connect to a hosted environment.
+2. Wire it into TRL via the `environment_factory` pattern.
+3. Fine-tune with **GRPO** (Group Relative Policy Optimization).
+4. Read the reward delta from the training logs to see how much the policy improved.
+5. Publish the trained model to the Hub.
+
+The goal is to see the whole pipeline as one coherent narrative — model, environment, training, metric — rather than three separate articles.
+
+## Why this shape
+
+We pair **GRPO** with a **procedural** task on purpose. GRPO is a value-free RL method that ranks several rollouts of the same prompt against each other, so the only signal it needs is a per-rollout scalar reward — exactly what an environment can return after a `step`. Procedural means the env generates a fresh question every episode rather than serving a fixed dataset, so the model has to *generalize* over the family of problems instead of memorizing specific items.
+
+## What you'll use
+
+- **Model**: [`Qwen/Qwen3-1.7B`](https://huggingface.co/Qwen/Qwen3-1.7B) — fits a single A100 (40 GB) at the settings below and is large enough for GRPO to move the needle. For smaller GPUs, swap to [`Qwen/Qwen3-0.6B`](https://huggingface.co/Qwen/Qwen3-0.6B).
+- **Environment**: [`reasoning_gym_env`](https://github.com/openenv/OpenEnv/tree/main/envs/reasoning_gym_env), an OpenEnv wrapper around the [Reasoning Gym](https://github.com/open-thought/reasoning-gym) library. Each episode is a single Q→A.
+- **Dataset**: `chain_sum` from Reasoning Gym — chains of integer additions like `Compute 17 + 4 + 22 + 9`. Procedurally generated, so every rollout sees a fresh problem.
+- **Trainer**: [TRL `GRPOTrainer`](https://huggingface.co/docs/trl/main/en/grpo_trainer) with `environment_factory`.
+
+> [!NOTE]
+> This tutorial runs through training; on a single A100 (40 GB) the recipe completes in roughly an hour at the suggested settings, peaking around ~38 GB of VRAM. T4 (16 GB) won't fit Qwen3-1.7B at these settings — see the model bullet above for the smaller-GPU swap. The exact reward numbers you see will vary with seed and budget — the point is to watch the reward curve climb and report the delta.
+
+---
+
+## 1. Install dependencies
+
+This tutorial connects to [`sergiopaniego/reasoning_gym`](https://huggingface.co/spaces/sergiopaniego/reasoning_gym). For your own training runs, deploy your own copy first by running `openenv push --repo-id <your-username>/reasoning_gym` inside `envs/reasoning_gym_env/` of the OpenEnv repo, then replace `sergiopaniego` with your username in the install line and the `base_url=` strings further down.
+
+Install pip dependencies — keep them as separate cells (don't merge into one `pip install`):
+
+```python
+!pip install -q trl
+!pip install -q openenv
+!pip install -q --no-deps git+https://huggingface.co/spaces/sergiopaniego/reasoning_gym
+!pip install -Uq "transformers>=5.3.0"  # 5.3+ has the `environment_factory` integration TRL needs
+!pip install -q trackio jmespath
+```
+
+---
+
+## 2. Log in to Hugging Face
+
+You'll need to be logged in to download the base model and (optionally) push the trained checkpoint.
+
+```python
+from huggingface_hub import notebook_login
+
+notebook_login()
+```
+
+---
+
+## 3. Define the prompt
+
+The model will be asked to use a single tool, `answer`, to submit its final number. The prompt makes that explicit. The environment wrapper below prepends it to every question.
+
+```python
+prompt = """You are a careful arithmetic assistant.
+
+You will be given a chain of integer additions. Compute the result and submit it as a single number.
+
+Rules:
+1. Read the question carefully.
+2. Use the tool `answer` exactly once with your final number.
+3. The answer must be a single integer with no units or explanation.
+"""
+```
+
+---
+
+## 4. Define the environment class
+
+The `environment_factory` pattern asks for a Python class that the trainer can instantiate per rollout. It needs:
+
+- An `__init__` that opens a connection to the underlying environment.
+- A `reset(**kwargs)` method that starts a new episode and returns the initial observation as a string (the prompt and question, in our case).
+- One or more *tool methods* — public methods with docstrings — that the trainer auto-discovers and exposes as tools to the model. Each call corresponds to one `env.step` on the underlying environment.
+- A `get_reward()` method that returns the episode's reward. The environment owns the reward, so no separate reward function is needed.
+
+Because Reasoning Gym episodes are **single-step** (one question → one answer → done), the wrapper is small.
+
+```python
+import random
+
+from reasoning_gym_env import ReasoningGymAction, ReasoningGymEnv
+
+
+class ReasoningGymTrainEnv:
+    """Environment wrapper for GRPO training on chain_sum.
+
+    Each rollout episode = one question → one `answer` tool call → done.
+    """
+
+    DATASET_NAME = "chain_sum"
+    DATASET_SIZE = 1000
+    DATASET_CONFIG = {
+        "min_terms": 2,
+        "max_terms": 3,
+        "min_digits": 2,
+        "max_digits": 2,
+    }
+
+    def __init__(self):
+        # `EnvClient` subclasses are async by default; `.sync()` returns a
+        # synchronous wrapper so the trainer can call our tool methods directly.
+        self.client = ReasoningGymEnv(base_url="https://sergiopaniego-reasoning-gym.hf.space").sync()
+        # Random seed per instance so the parallel envs the trainer creates
+        # don't all iterate over the same question sequence.
+        self._dataset_seed = random.randint(0, 2**31 - 1)
+        self._initialized = False
+        self.reward = 0.0
+        self.done = False
+
+    def reset(self, **kwargs) -> str:
+        if not self._initialized:
+            # First reset: configure the dataset (name + config + seed + size).
+            result = self.client.reset(
+                dataset_name=self.DATASET_NAME,
+                dataset_config=self.DATASET_CONFIG,
+                seed=self._dataset_seed,
+                size=self.DATASET_SIZE,
+            )
+            self._initialized = True
+        else:
+            # Subsequent resets: no args → server returns the next question
+            # from the same dataset iterator. Re-sending the config would
+            # rebuild the dataset and rewind to question 0.
+            result = self.client.reset()
+        self.reward = 0.0
+        self.done = False
+        return prompt + result.observation.question
+
+    def answer(self, answer: str) -> str:
+        """Submit the final answer for the current question.
+
+        Args:
+            answer: The agent's answer (will be parsed as a number server-side).
+
+        Returns:
+            A short feedback string with the score and the correct answer.
+        """
+        if self.done:
+            raise ValueError("Episode is already finished.")
+        # The model often emits `answer` as a JSON int (e.g. `7`) even though
+        # the tool schema declares string — coerce so pydantic validation on
+        # `ReasoningGymAction` doesn't reject the rollout.
+        result = self.client.step(ReasoningGymAction(answer=str(answer)))
+        self.reward = float(result.observation.score or 0.0)
+        self.done = True
+        return f"score={self.reward} correct={result.observation.correct_answer}"
+
+    def get_reward(self) -> float:
+        return self.reward
+```
+
+> [!NOTE]
+> Replace the `base_url` with your own deployment if you've pushed `reasoning_gym_env` to your own Space — the hosted versions have limited concurrency and are intended for tutorials and small experiments.
+
+### What the trainer does with this class
+
+It helps to picture the runtime loop. The trainer keeps a pool of `ReasoningGymTrainEnv` instances, one per rollout in a generation batch (`per_device_train_batch_size × gradient_accumulation_steps` with the settings below). Instances are created on first use and reused across batches, so each one keeps its WebSocket session. Per generation batch it then does, **for each rollout in parallel**:
+
+1. `env.reset(**row)` starts a new episode and returns the prompt and question, which become the user message.
+2. The model generates a completion, and the trainer parses any `<tool_call>` blocks out of it. Each prompt is rolled out `num_generations` times, on separate instances.
+3. For each parsed call it dispatches to the matching tool method (here, `answer(...)`) and feeds the return value back to the model as a `<tool_response>`.
+4. When the rollout ends, the trainer calls `env.get_reward()` to score it.
+5. GRPO computes one advantage per completion (relative to the group's mean reward), updates the policy, and the cycle repeats.
+
+That's why the wrapper only needs four things: a connection in `__init__`, a `reset` that returns the initial observation, one or more tool methods, and a `get_reward` that reads the score back.
+
+---
+
+## 5. No dataset needed
+
+The environment generates every question and returns it from `reset()`, so `GRPOTrainer` doesn't need a `train_dataset`. Without one, `max_steps` sets the length of the run. When your task does come from a dataset, pass it as `train_dataset`: each row's columns are forwarded to `reset(**row)` and its `prompt` is prepended to what `reset()` returns.
+
+---
+
+## 6. Set the GRPO config
+
+These settings mirror the [Wordle GRPO tutorial](wordle-grpo) and are tuned for a single A100 (40 GB). Bigger GPUs can raise `per_device_train_batch_size` and `num_generations`; smaller GPUs should drop to Qwen3-0.6B and shrink `max_completion_length`.
+
+```python
+from trl import GRPOConfig
+
+output_dir = "reasoning-gym-chain-sum-Qwen3-1.7B"
+
+grpo_config = GRPOConfig(
+    num_train_epochs=1,
+    max_steps=150,
+    learning_rate=1e-6,
+    gradient_accumulation_steps=4,
+    per_device_train_batch_size=1,
+    warmup_steps=10,
+    optim="adamw_torch",
+    max_grad_norm=1.0,
+    num_generations=2,
+    max_completion_length=256,
+    log_completions=True,
+    num_completions_to_print=2,
+    chat_template_kwargs={"enable_thinking": False},
+    output_dir=output_dir,
+    report_to="trackio",
+    trackio_space_id=output_dir,
+    logging_steps=10,
+    gradient_checkpointing=True,
+    save_strategy="no",
+    push_to_hub=True,
+)
+```
+
+A few of the choices above worth flagging: `max_steps=150` caps the run before saturation (see *Reading the dashboard* below). `gradient_accumulation_steps=4` keeps the environment pool at `1 × 4 = 4` instances, well under the server's default concurrency limit. `save_strategy="no"` skips intermediate checkpoints so the run stays quiet — we push the final model explicitly in section 8. `use_vllm` is left at its default (`False`); enabling it speeds up rollouts on bare-metal but its distributed init breaks under IPython.
+
+> [!NOTE]
+> `chat_template_kwargs={"enable_thinking": False}` disables Qwen3's thinking mode so the model emits tool calls directly instead of reasoning tokens first. For a pure tool-use task like this one that's what you want; for harder math you may benefit from re-enabling it and growing `max_completion_length`.
+
+---
+
+## 7. Create the `GRPOTrainer` and start training
+
+`environment_factory=ReasoningGymTrainEnv` is the only piece wiring our wrapper into the training loop. It supplies the prompts, the tools and the reward.
+
+```python
+from trl import GRPOTrainer
+
+MODEL_NAME = "Qwen/Qwen3-1.7B"
+
+trainer = GRPOTrainer(
+    model=MODEL_NAME,
+    args=grpo_config,
+    environment_factory=ReasoningGymTrainEnv,
+)
+
+trainer.train()
+```
+
+### Reading the trackio dashboard while it runs
+
+Open the Trackio Space linked in the trainer logs to follow the run live. A healthy GRPO trajectory looks roughly like this:
+
+- **`reward`** (also logged per source as `rewards/ReasoningGymTrainEnv/mean`) climbs from your baseline toward `1.0` over the first ~100 steps. A flat line near 0 means the task is too hard for the base model; a flat line near 1 means it's too easy — adjust `DATASET_CONFIG` in either case.
+- **`reward_std`** starts moderate and *drops* as the policy converges (most rollouts succeed). Persistent zero means every rollout in the group gives the same score → no advantage signal → no learning. Bump `num_generations` or task difficulty.
+- **`frac_reward_zero_std`** is the fraction of groups where every rollout has the same reward — when it climbs toward 1.0 you've saturated.
+- **`entropy`** stays low while the model is learning. Once `reward` saturates, `entropy` typically rises again: most groups have zero advantage, so the remaining updates come from the few groups that still differ and from optimizer momentum — at that point further training is net-negative. Stop with a kernel interrupt or trust `max_steps`.
+- **`grad_norm`** decays toward zero as gradients become uninformative; same saturation signal.
+
+Once training finishes, the model in the running process has been fine-tuned in place.
+
+---
+
+## 8. Publish the trained model to the Hub
+
+`save_strategy="no"` means the trainer didn't write any intermediate checkpoints. Push the final model explicitly so others can reuse it (and so the experiment is reproducible from the Hub):
+
+```python
+trainer.push_to_hub(commit_message="GRPO fine-tune on reasoning_gym chain_sum")
+```
+
+The repo is derived automatically from `output_dir` (or `hub_model_id` if set in `GRPOConfig`). After this completes, the model lives at `https://huggingface.co/<your-username>/reasoning-gym-chain-sum-Qwen3-1.7B` and anyone can load it with `AutoModelForCausalLM.from_pretrained(...)`.
+
+---
+
+## 9. Read the training reward delta
+
+Every rollout the trainer ran left a `reward` entry in `trainer.state.log_history`. Comparing the first few logged rewards (the model's starting capability) to the last few (after training) gives a clean before/after number — same metric, same distribution, no second eval pass required.
+
+```python
+import statistics
+
+rewards = [log["reward"] for log in trainer.state.log_history if "reward" in log]
+
+if len(rewards) < 5:
+    print(f"Only {len(rewards)} reward entries logged — train for a few more `logging_steps` and re-run.")
+else:
+    initial = statistics.mean(rewards[:5])
+    final = statistics.mean(rewards[-5:])
+    print(f"Initial reward (first 5 logs avg): {initial:.2%}")
+    print(f"Final reward   (last 5 logs avg):  {final:.2%}")
+    print(f"Delta:                             {(final - initial) * 100:+.2f} pp")
+```
+
+A delta of **+10 to +30 pp** is what you should expect at this difficulty; outside that range:
+
+- **Δ ≈ 0 pp, initial already high (≥90%)** — `DATASET_CONFIG` is too easy; the model already solves it before training. Bump `min_terms` / `min_digits`.
+- **Δ ≈ 0 pp, initial very low (≤20%)** — task is too hard for the base model to ever stumble onto a correct answer, so GRPO has no positive rollouts to learn from. Lower `min_terms` / `min_digits`. If the reward stays near zero even at minimum difficulty, the bottleneck is likely **format compliance** rather than task difficulty — the model never produces a valid `<tool_call>` so the env cannot score it. See the [SFT warm-up tutorial](sft-warmup) for how to fix this before returning to GRPO.
+- **Δ negative** — you trained past saturation: once `reward` plateaus, the few groups that still carry signal move the policy without improving it. Reduce `max_steps` so training stops while it's still net-improving.
+
+> [!NOTE]
+> This delta is measured *during training* — same prompt format, same env, same procedural distribution that produced each rollout. It's the most direct way to ask "did the policy improve over the run?". A more rigorous protocol — generating completions on a held-out split with a separate evaluation harness — is what frameworks like [Inspect AI](https://inspect.aisi.org.uk/) are designed for; that's a follow-up rather than part of this walkthrough.
+
+---
+
+## 10. Where to go next
+
+- **Swap the dataset.** `chain_sum` is one of ~100 datasets in [Reasoning Gym](https://github.com/open-thought/reasoning-gym) — try `simple_equations`, `letter_counting`, or `propositional_logic` by changing `DATASET_NAME` and re-running the same recipe.
+- **Try a different environment.** The same `environment_factory` shape works for any OpenEnv environment with a small tool surface — browse the [environment catalog](../environments) for ideas.
+- **Use SFT as a warm-start.** If format compliance is the bottleneck (initial reward near zero regardless of difficulty), the [SFT warm-up tutorial](sft-warmup) shows how to collect teacher rollouts, filter by reward, and fine-tune a student model — so GRPO starts with non-zero `reward_std` from the first batch.
+- **Read the other tutorials.** [Wordle GRPO](wordle-grpo) covers the multi-step variant; the full list is in the [tutorials index](index).
+
+### Train a Wordle Agent
+https://openenv.github.io/OpenEnv/main/tutorials/wordle-grpo.md
+
+# Train a Wordle Agent: SFT, then GRPO
+
+This tutorial trains [Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) to play [Wordle](https://en.wikipedia.org/wiki/Wordle) against the OpenEnv TextArena environment. The model starts out unable to win a single game. A short supervised warmup teaches it the game, and in our run GRPO then doubled its wins and removed most of its invalid guesses. Every step runs on one GPU, and the whole pipeline costs about $6 on [Hugging Face Jobs](https://huggingface.co/docs/huggingface_hub/guides/jobs).
+
+![Base model, SFT and SFT + GRPO playing the same 30 words](https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/openenv/wordle-progress.gif)
+
+| Model | Wins on 30 words | Guesses per win | Invalid guesses |
+|---|---|---|---|
+| [Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) | 0/30 | - | 24 |
+| + SFT ([model](https://huggingface.co/openenv/Qwen3-1.7B-Wordle-SFT)) | 10/30 | 3.2 | 41 |
+| + SFT + GRPO ([model](https://huggingface.co/openenv/Qwen3-1.7B-Wordle-SFT-GRPO)) | 20/30 | 4.1 | 3 |
+
+These numbers come from our run, with one training run per step, evaluated greedily on the same 30 words ([`secrets30.txt`](https://github.com/openenv/OpenEnv/blob/main/examples/wordle/secrets30.txt)). Thirty words is a small sample and training is not deterministic, so a new run will land a few wins away. Two SFT runs with the same recipe won 10 and 13 games, for example. Expect the same ordering (base, SFT, then SFT + GRPO clearly ahead) rather than the exact numbers.
+
+The GRPO run used an earlier version of the invalid-move penalty, which missed the invalid move that ends a game, and capped rollouts at six tool rounds, including invalid warnings. The current `grpo.py` counts terminal invalid moves and allows up to 12 tool rounds and 12 submissions, while the environment still ends games after six legal guesses. The reported results have not been regenerated with this corrected budget.
+
+The 30 words come from the 156 nouns TextArena draws its secrets from, the same list used for the SFT games and during GRPO. So the table measures how well each model plays the words of this environment. We did not test words outside that list.
+
+Watch all three play any of the 30 words in the [Wordle Arena](https://huggingface.co/spaces/openenv/wordle-arena) Space, and see the training curves on [Trackio](https://huggingface.co/spaces/openenv/wordle-runs). The scripts are in [`examples/wordle`](https://github.com/openenv/OpenEnv/tree/main/examples/wordle).
+
+## What you need
+
+| Step | Script | Hardware | Time | Cost |
+|---|---|---|---|---|
+| 1. Generate SFT data | `generate_sft_data.py` | Laptop CPU | 10 s | $0 |
+| 2. SFT warmup | `sft.py` | 1x A100 80GB (`a100-large`) | 7 min | $0.30 |
+| 3. GRPO | `grpo.py` | 1x A100 80GB (`a100-large`) | 2 h 15 min | $5.60 |
+| 4. Evaluate and make the GIF | `evaluate.py`, `make_gif.py` | Laptop (Apple silicon) or any GPU | 20 min for three models | $0 |
+
+Times and costs are from our runs, at the `a100-large` price on Hugging Face Jobs ($2.50/h), and include the time to install packages and load the model. You need a Hugging Face account with a payment method for Jobs, and [uv](https://docs.astral.sh/uv/). The scripts pin their dependencies (`trl==1.16.0`, `openenv==0.10.0`, vLLM 0.31), so `uv run` and `hf jobs uv run` install the same versions used here.
+
+## 1. Play the environment
+
+The Wordle environment runs as a Space, [`openenv/wordle`](https://huggingface.co/spaces/openenv/wordle). Open its playground to play a game by hand, or connect from Python:
+
+```python
+from textarena_env import TextArenaAction, TextArenaEnv
+
+with TextArenaEnv(base_url="https://openenv-wordle.hf.space").sync() as env:
+    result = env.reset()
+    print(result.observation.messages[0].content)
+    result = env.step(TextArenaAction(message="[crane]"))
+    print(result.observation.messages[0].content)
+```
+
+Install the client with `pip install "openenv-textarena @ git+https://github.com/openenv/OpenEnv.git@v0.10.0#subdirectory=envs/textarena_env"`.
+
+Each guess returns the feedback for every letter: `G` (right letter, right spot), `Y` (in the word, wrong spot) and `X` (not in the word). A repeated word or a word that isn't English is an invalid move. The first one is a warning, and a second one in the same turn ends the game. A win ends with `Congratulations! You guessed the word correctly!`, and a loss shows the secret word.
+
+The environment's own reward is `1.0` for a win. A lost game scores (greens + half the yellows) / 5 for its last guess. A game that never reaches its end scores `0`.
+
+## 2. Why start with SFT
+
+Training Qwen3-1.7B with GRPO directly does not work well, for two reasons we saw in practice:
+
+- **The base model almost never wins.** It always opens with `apple` and soon repeats a word, so it wins around 2-3% of games while sampling. GRPO learns from the difference between good and bad games in a group, and with almost no wins there is little to learn from. A 25-step run from the base model stayed at a 2-5% win rate.
+- **The environment reward can be gamed.** A game only scores once it ends, and a win pays the same after 1 guess or 6. With Qwen3's long thinking, the easiest way to score more was to think less and use all 6 guesses. In one run, reasoning dropped from 7,000 to 2,300 tokens in 13 steps while the reward fell below where it started.
+
+So the recipe starts with a short SFT on well-played games, which teaches the format and a reasonable strategy. GRPO then trains against the environment, with a reward that pays for winning fast, and fixes what the SFT model still gets wrong.
+
+## 3. Generate the SFT data
+
+`generate_sft_data.py` plays 1,000 games with a solver, against the same environment class the Space runs (in-process, so it takes seconds). Each turn the solver keeps the words that fit all the feedback so far and picks the guess that splits them best, and writes a short reasoning before each guess:
+
+```text
+ARISE gave X X X Y Y: A gray, R gray, I gray, S yellow, E yellow.
+In the word but misplaced: E (not position 5), S (not position 4). Ruled out: A, I, R.
+Words that fit: SLEEP, SHEEP, SMELL, STEEL, SHELF, and more.
+SHEEP fits the clues and its letters split the remaining options best, so I'll guess it.
+```
+
+Each game is stored as a tool-calling conversation: the user prompt, then one assistant turn per guess (the reasoning as `reasoning_content` and a call to the `guess` tool), each followed by the environment feedback. This is the same format TRL renders during GRPO, so the SFT model plays exactly the way RL will train it.
+
+```bash
+uv run generate_sft_data.py --games 1000 --push-to-hub <user>/wordle-tool-calls-sft
+```
+
+The dataset used here is [`openenv/wordle-tool-calls-sft`](https://huggingface.co/datasets/openenv/wordle-tool-calls-sft). TextArena draws the secret from 156 common nouns, so the solver wins every game, in 2.7 guesses on average.
+
+## 4. SFT warmup
+
+`sft.py` fine-tunes Qwen3-1.7B on those games for one epoch (63 steps), training only the assistant turns:
+
+```bash
+hf jobs uv run --flavor a100-large --timeout 1h --secrets HF_TOKEN sft.py \
+    --dataset <user>/wordle-tool-calls-sft --hub-model-id <user>/Qwen3-1.7B-Wordle-SFT
+```
+
+In our run the loss went from 4.2 to 0.09. Keep the trainable weights in fp32, with bf16 mixed-precision compute. When we loaded the weights in bf16 for training, the model came out clearly worse (final loss 0.21), because bf16 weights lose the small updates. The script sets `model_init_kwargs={"dtype": "float32"}` explicitly (also the default in TRL 1.16.0) and keeps `bf16=True` for compute. It casts the weights to bf16 after training, just before the final upload.
+
+## 5. GRPO
+
+`grpo.py` starts from the SFT model and trains it against the environment with TRL's `GRPOTrainer` and `environment_factory`. The environment class exposes one tool, `guess`, and keeps what the reward needs:
+
+```python
+def reward_win(environments, **kwargs):
+    return [1.0 + 0.5 * (1 - env.num_guesses / 6) if env.won else 0.0 for env in environments]
+
+def reward_partial(environments, **kwargs):
+    return [0.0 if env.won else 0.1 * env.best_greens for env in environments]
+
+def reward_invalid(environments, **kwargs):
+    return [-0.1 * env.invalid_moves for env in environments]
+```
+
+- A win pays more the faster it comes (1.42 in one guess, 1.0 in six).
+- A loss pays for the best guess of the game, whether or not the game reached its end.
+- Each invalid move costs 0.1.
+
+TRL logs the three terms separately, so `rewards/reward_win/mean` follows the wins (each one weighted by how fast it came).
+
+Each step plays 4 prompts x 16 games (64 games) with thinking on, and runs 150 steps at a constant learning rate of 1e-6 (in an earlier run with a linear decay to 0, the reward was still rising when the learning rate ran out):
+
+```bash
+hf jobs uv run --flavor a100-large --timeout 4h --secrets HF_TOKEN grpo.py \
+    --model <user>/Qwen3-1.7B-Wordle-SFT --hub-model-id <user>/Qwen3-1.7B-Wordle-SFT-GRPO \
+    --env-url https://<user>-wordle.hf.space
+```
+
+Every game is one environment session and GRPO plays 64 at once. Each game opens a new session before the server has released the previous one, so the environment needs some room above 64. [Duplicate the `openenv/wordle` Space](https://huggingface.co/spaces/openenv/wordle?duplicate=true) and set the `MAX_CONCURRENT_ENVS=96` variable on your copy, rather than training against the shared Space. A private copy works too, since the script sends your token.
+
+![Reward during GRPO](https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/openenv/wordle-grpo-reward.png)
+
+In our run, the reward (averaged over 10 steps) went from about 0.37 to about 0.58, with a lot of noise from step to step. Most of the gain came from more wins and fewer invalid moves, while the reasoning stayed around 500 tokens per game and entropy stayed stable. A new run will give different numbers, but it should show the same trend.
+
+## 6. Evaluate and make the GIF
+
+`evaluate.py` plays a model greedily and saves every game. With `--secrets`, it runs the environment in-process and sets the secret word itself, so every model plays the same words:
+
+```bash
+uv run evaluate.py --model <user>/Qwen3-1.7B-Wordle-SFT-GRPO --thinking --max-new-tokens 512 \
+    --secrets "$(cat secrets30.txt)" --out grpo.jsonl
+uv run make_gif.py base.jsonl sft.jsonl grpo.jsonl --labels "Qwen3-1.7B" "+ SFT" "+ SFT + GRPO" --out progress.gif
+```
+
+The base model runs without thinking (`--max-new-tokens 256`). With thinking it writes thousands of tokens per guess, which is slow on a laptop and, in our tests, didn't help it win.
+
+## Run it in Colab
+
+The [notebook](https://colab.research.google.com/github/openenv/OpenEnv/blob/main/examples/wordle/wordle.ipynb) runs the same pipeline. On a free T4 it loads the published models and plays them against each other, and launches SFT and GRPO on Hugging Face Jobs. On an A100 (Colab Pro) it can train in the notebook itself.
+
+## Going further
+
+- The [SFT warmup tutorial](sft-warmup) shows the same idea with rollouts collected from a stronger model.
+- Training against a larger model (Qwen3-4B), more games per step or a richer SFT reasoning (listing every remaining candidate) are the next things to try for a higher win rate.
+
+### Train a Sudoku Agent
+https://openenv.github.io/OpenEnv/main/tutorials/sudoku-grpo.md
+
+# Train a Sudoku Agent: SFT, then GRPO
+
+This tutorial trains [Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) to play Sudoku against the OpenEnv TextArena environment, one cell per tool call. The model starts out unable to fill a single cell correctly. A short supervised warmup teaches it to read the grid and fill it, and in our run GRPO then more than doubled the puzzles it solves at the level it trained on. Every step runs on one GPU on [Hugging Face Jobs](https://huggingface.co/docs/huggingface_hub/guides/jobs), and the whole pipeline costs about $42, most of it GRPO.
+
+![Base model, SFT and SFT + GRPO playing the same puzzles](https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/openenv/sudoku-progress.gif)
+
+*Puzzles 7 to 12 of `puzzles_c55.json` (26 empty cells), where the SFT model solves 2 and SFT + GRPO 4, close to their rates over all 30.*
+
+| Model | 16 empty cells: solved | Cells filled | 26 empty cells: solved | Cells filled |
+|---|---|---|---|---|
+| [Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) | 0/30 | 1.9% | 0/30 | 0.1% |
+| + SFT ([model](https://huggingface.co/openenv/Qwen3-1.7B-Sudoku-SFT)) | 19/30 | 79.1% | 10/30 | 55.8% |
+| + SFT + GRPO ([model](https://huggingface.co/openenv/Qwen3-1.7B-Sudoku-SFT-GRPO)) | 26/30 | 87.5% | 22/30 | 83.2% |
+
+These numbers come from our run, with one training run per step, evaluated greedily on the same 30 puzzles per level ([`puzzles_c65.json`](https://github.com/openenv/OpenEnv/tree/main/examples/sudoku) and `puzzles_c55.json`). GRPO trained at 26 empty cells, which is where it helps most. At 16 empty cells the SFT model already solves most puzzles. Thirty puzzles is a small sample: GRPO fills more cells than the SFT model on 19 of the 30 puzzles at 26 empty cells and fewer on 4. Greedy decoding on a different GPU also changes a few games, which moved the SFT model by 3 puzzles between our runs, so expect the same ordering in a new run rather than the exact numbers.
+
+See the training curves on [Trackio](https://huggingface.co/spaces/openenv/sudoku-runs). The scripts are in [`examples/sudoku`](https://github.com/openenv/OpenEnv/tree/main/examples/sudoku).
+
+## What you need
+
+| Step | Script | Hardware | Time | Cost |
+|---|---|---|---|---|
+| 1. Make the evaluation puzzles | `make_puzzles.py` | Laptop CPU | seconds | $0 |
+| 2. Generate SFT data | `generate_sft_data.py` | Laptop CPU | 35 s | $0 |
+| 3. SFT warmup | `sft.py` | 1x A100 80GB (`a100-large`) | 27 min | $1.10 |
+| 4. GRPO | `grpo.py` | 1x A100 80GB (`a100-large`) | 15 h | $38 |
+| 5. Evaluate and make the GIF | `evaluate.py`, `summarize.py`, `make_gif.py` | 1x L4 (`l4x1`) per puzzle file | under 1 h | about $2 for three models |
+
+Times and costs are from our runs, at the Hugging Face Jobs prices ($2.50/h for `a100-large`, $0.80/h for `l4x1`), and include installing packages and loading the model. You need a Hugging Face account with a payment method for Jobs, and [uv](https://docs.astral.sh/uv/). The scripts pin their dependencies (`trl==1.16.0`, `openenv==0.10.0`), so `uv run` and `hf jobs uv run` install the versions used here.
+
+## 1. Play the environment
+
+The Sudoku environment runs as a Space, [`openenv/sudoku`](https://huggingface.co/spaces/openenv/sudoku). Open its playground to play by hand, or connect from Python:
+
+```python
+from textarena_env import TextArenaAction, TextArenaEnv
+
+with TextArenaEnv(base_url="https://openenv-sudoku.hf.space").sync() as env:
+    result = env.reset()
+    print(result.observation.messages[0].content)
+    result = env.step(TextArenaAction(message="[1 5 3]"))  # row 1, column 5, digit 3
+    print(result.observation.messages[0].content)
+```
+
+Install the client with `pip install "openenv-textarena @ git+https://github.com/openenv/OpenEnv.git@v0.10.0#subdirectory=envs/textarena_env"`.
+
+A move is `[row col digit]`, and the environment answers with the whole grid:
+
+```text
+   C1 C2 C3   C4 C5 C6   C7 C8 C9
+R1  4  1  9 |  7  .  . |  .  8  6
+R2  6  3  5 |  8  9  2 |  .  .  4
+R3  2  7  8 |  .  6  1 |  5  .  .
+   - - - - - - - - - - - - - - - -
+...
+```
+
+Three rules matter for training:
+
+- **Any digit that is not the solution of its cell is rejected**, even if it breaks no rule yet. So there are no dead ends: every accepted move is correct.
+- **Two rejected moves in a row end the game.** A correct move resets the count.
+- **The reward is 1.0 for a solved puzzle**, and the fraction of the grid filled otherwise.
+
+The log grows with every move: each observation repeats the whole game so far, so the scripts keep the previous text and read only the new part.
+
+## 2. Pick a level
+
+TextArena's `Sudoku-v0` takes a `clues` argument, the number of digits given at the start. The generator removes digits while the solution stays unique, so `clues` is a floor: 55 clues leaves about 26 empty cells, 60 (the `Sudoku-v0` default, which the `openenv/sudoku` Space serves) about 21, and 65 about 16.
+
+The level decides whether GRPO has something to learn from. After SFT, our model solved most puzzles at 16 empty cells and a third of them at 26, filling about half the grid. Training at 26 empty cells leaves room to improve while every group still has games that go further than others. We trained at 55 clues and evaluated at 55 and 65.
+
+The Space reads the game arguments from `TEXTARENA_KW_*` variables, as JSON. To serve the training level, [duplicate the `openenv/sudoku` Space](https://huggingface.co/spaces/openenv/sudoku?duplicate=true) and set these variables on your copy:
+
+| Variable | Value | Why |
+|---|---|---|
+| `TEXTARENA_KW_CLUES` | `55` | About 26 empty cells |
+| `MAX_CONCURRENT_ENVS` | `96` | GRPO plays 64 games at once, plus room for the sessions being closed between games |
+
+`make_puzzles.py` writes the evaluation puzzles with TextArena's own generator, from fixed seeds, so every model plays the same boards:
+
+```bash
+uv run make_puzzles.py --clues 55 --n 30 --out puzzles_c55.json
+uv run make_puzzles.py --clues 65 --n 30 --out puzzles_c65.json
+```
+
+## 3. Why start with SFT
+
+Qwen3-1.7B does not play Sudoku at all. On our 30 puzzles at 16 empty cells, it solved none and filled 2% of the cells. In 20 of the 30 games its first move was on a cell that was already given. Its games end on two rejected moves in a row, or when it stops calling the tool.
+
+A model trained earlier with GRPO alone, from the base model and with hints in the prompt, did not do much better on these puzzles: 0/30 without hints and 1/30 with them. With almost no correct moves, GRPO has very little to compare. So the recipe starts with a short SFT on games played by a solver, which teaches the format, how to read the grid and a simple strategy. GRPO then trains against the environment and fixes what the SFT model still gets wrong.
+
+## 4. Generate the SFT data
+
+`generate_sft_data.py` plays 1,000 games with a solver, against the same environment class the Space runs (in-process, so it takes about 35 seconds). Boards have 50, 55, 60 or 65 clues (15 to 31 empty cells). The solver only fills a cell when one digit fits, so every step of its reasoning can be checked on the grid:
+
+```text
+Cell (8, 1) is empty. Row 8 has 1, 2, 3, 4, 5, 6, 7, 9, column 1 has 1, 2, 3, 4, 5, 6, 7, 9 and its box has
+1, 2, 3, 4, 5, 6, 7, 9. The only digit missing from all three is 8.
+```
+
+Each game is stored as a tool-calling conversation: the user prompt with the grid, then one assistant turn per move (the reasoning as `reasoning_content` and a call to the `place` tool), each followed by the updated grid, and a last turn saying the puzzle is solved. This is the format TRL renders during GRPO, so the SFT model plays the way RL will train it.
+
+```bash
+uv run generate_sft_data.py --games 1000 --push-to-hub <user>/sudoku-tool-calls-sft
+```
+
+The dataset used here is [`openenv/sudoku-tool-calls-sft`](https://huggingface.co/datasets/openenv/sudoku-tool-calls-sft), with no board in common with the evaluation puzzles. Games are long: every tool result carries the whole grid (about 320 tokens), so a game is 8k to 15k tokens.
+
+## 5. SFT warmup
+
+`sft.py` fine-tunes Qwen3-1.7B on those games for one epoch (63 steps), training only the assistant turns, with a max length of 16,384 tokens:
+
+```bash
+hf jobs uv run --flavor a100-large --timeout 1h --secrets HF_TOKEN sft.py \
+    --dataset <user>/sudoku-tool-calls-sft --hub-model-id <user>/Qwen3-1.7B-Sudoku-SFT
+```
+
+In our run the loss went from 0.40 to 0.017. As in the [Wordle tutorial](wordle-grpo), the trainable weights stay in fp32 with bf16 compute, and the script casts them to bf16 just before the upload.
+
+The SFT model solves 19 of 30 puzzles at 16 empty cells and 10 of 30 at 26. Its most common failure: it misreads a row or column, concludes that the missing digit is 0, and ends the game with the closing turn it learned from the dataset ("Solved: every cell is filled.") while cells are still empty.
+
+## 6. GRPO
+
+`grpo.py` starts from the SFT model and trains it against your Space with TRL's `GRPOTrainer` and `environment_factory`. The environment class exposes one tool, `place(row, col, number)`, and keeps what the rewards need:
+
+```python
+def reward_solved(environments, **kwargs):
+    return [1.0 if env.solved else 0.0 for env in environments]
+
+def reward_progress(environments, **kwargs):
+    return [env.filled / env.empty for env in environments]
+```
+
+The SFT model solves only a few puzzles at 26 empty cells, so with the binary reward alone many groups would score all zeros and give no signal. The fraction of cells filled separates games that stop at 5 cells from games that stop at 20, and it pays the model for not ending early.
+
+Each step plays 4 prompts x 16 games (64 games) with thinking on, at a constant learning rate of 1e-6:
+
+```bash
+hf jobs uv run --flavor a100-large --timeout 18h --secrets HF_TOKEN grpo.py \
+    --model <user>/Qwen3-1.7B-Sudoku-SFT --hub-model-id <user>/Qwen3-1.7B-Sudoku-SFT-GRPO \
+    --env-url https://<user>-sudoku.hf.space
+```
+
+Two settings come from runs that failed:
+
+- **One game per forward pass** (`per_device_train_batch_size=1`, `gradient_accumulation_steps=64`). Games reach 16k tokens, and with 8 games per pass the first step ran out of memory on the A100 80GB.
+- **A step gets slower as the model gets better.** Solved games are longer: 13 moves per game at the start, 24 by the end. Steps went from about 8 minutes to about 16, and our first long run hit its 20-hour timeout at step 92 of 100. The script runs 75 steps (about 15 hours) and saves a checkpoint every 25.
+
+![Puzzles solved and cells filled during GRPO](https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/openenv/sudoku-grpo-curve.png)
+
+In our run, puzzles solved during training (sampling at temperature 1) went from 18% to about 62%, and cells filled from 39% to about 75%. Most of the gain came in the first 60 steps. The two dips at steps 26 and 74 are the subject of the next section.
+
+## 7. Long runs against a Space
+
+Each game is a WebSocket session with the Space. In our run, the Space closed all its WebSockets about every 2 hours. The client reconnects on its own, but a new connection is a new session with a different board. When the drop came in the middle of the games, the model kept playing the board it had in its context while the server applied its moves to another one: moves were rejected, games ended early, and that step trained on broken games (step 26: 0 puzzles solved, against about 35% before and after). When the drop came between games, nothing happened.
+
+`grpo.py` opens a new connection at the start of every game, so no connection lives long enough to be dropped:
+
+```python
+def reset(self, **kwargs):
+    self.client.close()
+    self.client = TextArenaEnv(base_url=env_url, headers=headers).sync()
+    result = self.client.reset()
+    ...
+```
+
+The old session is released asynchronously, which is why `MAX_CONCURRENT_ENVS` is 96 rather than 64.
+
+Since OpenEnv 0.12.0 ([#1536](https://github.com/openenv/OpenEnv/pull/1536)), the client no longer reconnects silently in the middle of an episode. It raises `SessionLostError` and the next `reset()` starts a new session. A dropped game then fails instead of being played on the wrong board, and a new connection per game still keeps the drops away from training.
+
+## 8. Evaluate and make the GIF
+
+`evaluate.py` plays a model greedily on a puzzle file and saves every game. It runs the environment in-process and sets the board itself, so every model plays the same puzzles:
+
+```bash
+uv run evaluate.py --model <user>/Qwen3-1.7B-Sudoku-SFT-GRPO --thinking --max-new-tokens 384 \
+    --puzzles puzzles_c55.json --out grpo_c55.jsonl
+uv run summarize.py base_c55.jsonl sft_c55.jsonl grpo_c55.jsonl
+uv run make_gif.py base_c55.jsonl sft_c55.jsonl grpo_c55.jsonl --labels "Qwen3-1.7B" "+ SFT" "+ SFT + GRPO" \
+    --skip 6 --games 6 --out progress.gif
+```
+
+A trained model takes up to 9 minutes per puzzle on a laptop (Apple silicon), since solved games are long. On an `l4x1` job, 30 puzzles take under an hour:
+
+```bash
+hf jobs uv run --flavor l4x1 --timeout 4h evaluate.py --model <user>/Qwen3-1.7B-Sudoku-SFT-GRPO \
+    --thinking --max-new-tokens 384 --puzzles puzzles_c55.json --out /dev/stdout
+```
+
+A game ends on two rejected moves in a row or after 40 moves, the same budget as `max_tool_calling_iterations` in GRPO. The games are printed as JSON lines in the job logs (`hf jobs logs <job_id> | grep '^{"model"' > grpo_c55.jsonl`).
+
+The base model runs without thinking (`--max-new-tokens 256`). With thinking on and the same 384-token budget, it never finished reasoning before the limit and made no move at all.
+
+## Going further
+
+- The [Wordle tutorial](wordle-grpo) follows the same recipe with shorter games and a shaped reward.
+- The SFT reasoning only uses single candidates. Puzzles with more empty cells need other techniques, so a richer solver is the next thing to try at harder levels.
+- Sending only the changed cell instead of the whole grid would cut the game length several times, and with it the cost of GRPO.
+
+### Play 2048 with GRPO
+https://openenv.github.io/OpenEnv/main/tutorials/rl-training-2048.md
+
+# Play 2048 with GRPO
+
+Train a language model to play 2048 with GRPO. The game runs in the OpenSpiel environment, and TRL's `GRPOTrainer` drives it through `environment_factory`: the model plays by calling a `move` tool, and the game score is the reward.
+
+The recipe follows TRL's [`examples/grpo_2048`](https://github.com/huggingface/trl/tree/main/examples/grpo_2048), which implements the game in plain Python. Here the game logic lives in an OpenEnv server instead.
+
+> [!TIP]
+> Unsloth maintains its own [2048 tutorial with OpenEnv](https://github.com/unslothai/notebooks/blob/main/nb/OpenEnv_gpt_oss_%2820B%29_Reinforcement_Learning_2048_Game.ipynb), which trains `gpt-oss-20b` with Unsloth on the same OpenSpiel server to write a 2048 strategy instead of playing move by move.
+
+> [!NOTE]
+> **Difficulty**: Advanced | **GPU Required**: Yes
+
+## 1. Install dependencies
+
+```python
+!pip install -Uq "trl[peft]" trackio open_spiel
+!pip install -q "openenv-openspiel-env @ git+https://github.com/openenv/OpenEnv.git#subdirectory=envs/openspiel_env"
+```
+
+`open_spiel` ships the game engine (wheels for Linux and macOS). `openenv-openspiel-env` installs the client (`OpenSpielEnv`) and the server.
+
+## 2. Start the 2048 server
+
+An OpenSpiel server serves one game, chosen with the `OPENSPIEL_GAME` variable when it starts. Run one locally for 2048:
+
+```python
+import os, subprocess, sys, time
+
+import requests
+
+server = subprocess.Popen(
+    [sys.executable, "-m", "uvicorn", "openspiel_env.server.app:app", "--port", "8000"],
+    env={**os.environ, "OPENSPIEL_GAME": "2048"},
+)
+
+for _ in range(60):
+    try:
+        if requests.get("http://localhost:8000/health").ok:
+            break
+    except requests.ConnectionError:
+        time.sleep(1)
+```
+
+The hosted [`openenv/openspiel_env`](https://huggingface.co/spaces/openenv/openspiel_env) Space serves Catch. To host 2048 instead, duplicate it, set the `OPENSPIEL_GAME=2048` variable in the Space settings, and use its `https://<user>-openspiel-env.hf.space` URL as `base_url` below.
+
+The server accepts 8 concurrent sessions by default (`MAX_CONCURRENT_ENVS`), one per rollout in a generation batch with the settings below.
+
+## 3. Define the environment class
+
+`environment_factory` takes a class the trainer instantiates once per rollout. Its public methods with docstrings become tools, `reset()` returns the start of the conversation, and `get_reward()` scores the finished rollout.
+
+OpenSpiel's 2048 observation is the board as 16 tile values (`info_state`), the step reward is the points gained by merging tiles, and the actions are `0` (up), `1` (right), `2` (down) and `3` (left).
+
+```python
+from openspiel_env import OpenSpielAction, OpenSpielEnv
+
+PROMPT = "Play 2048 on a 4x4 board. Use the tool `move` with one of: up, down, left, right. Maximize the score."
+MOVES = {"up": 0, "right": 1, "down": 2, "left": 3}
+
+
+class Game2048Env:
+    def __init__(self):
+        self.client = OpenSpielEnv(base_url="http://localhost:8000").sync()
+
+    def reset(self, **kwargs) -> str:
+        result = self.client.reset()
+        self.observation = result.observation
+        self.score = 0.0
+        self.done = result.done
+        return f"{PROMPT}\n\n{self._render()}"
+
+    def move(self, direction: str) -> str:
+        """
+        Play one move in 2048.
+
+        Args:
+            direction: One of "up", "down", "left", "right".
+
+        Returns:
+            The board and score after the move.
+        """
+        if self.done:
+            raise ValueError("Game over.")
+        action_id = MOVES.get(direction.strip().lower())
+        if action_id not in self.observation.legal_actions:
+            raise ValueError(f"Illegal move: {direction}.")
+        result = self.client.step(OpenSpielAction(action_id=action_id, game_name="2048"))
+        self.observation = result.observation
+        self.score += result.reward or 0.0
+        self.done = result.done
+        return self._render()
+
+    def get_reward(self) -> float:
+        return self.score
+
+    def _render(self) -> str:
+        tiles = [int(v) for v in self.observation.info_state]
+        rows = [" ".join(f"{v:4d}" for v in tiles[i : i + 4]) for i in range(0, 16, 4)]
+        return f"score={self.score}\n" + "\n".join(rows) + f"\ndone={self.done}"
+```
+
+An error raised inside a tool is sent back to the model as the tool response, so an illegal move costs a turn without ending the game.
+
+## 4. Train with GRPO
+
+The environment generates the starting board and owns the reward, so the trainer needs no dataset and no reward function. `max_steps` sets the length of the run.
+
+```python
+from peft import LoraConfig
+from trl import GRPOConfig, GRPOTrainer
+
+trainer = GRPOTrainer(
+    model="Qwen/Qwen3-4B",
+    args=GRPOConfig(
+        max_steps=200,
+        chat_template_kwargs={"enable_thinking": False},
+        logging_steps=1,
+        log_completions=True,
+        num_completions_to_print=2,
+        report_to="trackio",
+        trackio_space_id="openenv-2048",
+        max_completion_length=2048,
+        per_device_train_batch_size=4,
+        gradient_accumulation_steps=2,
+    ),
+    environment_factory=Game2048Env,
+    peft_config=LoraConfig(),
+)
+trainer.train()
+```
+
+Each generation batch holds `per_device_train_batch_size × gradient_accumulation_steps = 8` rollouts, all from the same starting prompt (`num_generations` defaults to 8). The trainer keeps one `Game2048Env` instance per rollout and reuses them across batches. A rollout ends when the model stops calling `move` or reaches `max_completion_length`, so longer completions let the model play longer games.
+
+In the Trackio dashboard, `reward` (also logged as `rewards/Game2048Env/mean`) is the mean game score and `tools/call_frequency` is how often the model calls `move`. Expect the call frequency to rise first, then the score.
+
+## 5. Save the model
+
+```python
+trainer.push_to_hub()
+server.terminate()
+```
+
+## Next steps
+
+- The [end-to-end walkthrough](end-to-end-walkthrough) covers the same `environment_factory` pattern on a single-step task, and [Wordle GRPO](wordle-grpo) on another multi-turn game.
+- The [Training overview](../guides/training) lists the other frameworks that train on OpenEnv environments.

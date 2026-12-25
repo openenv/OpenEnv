@@ -1,0 +1,1431 @@
+# OpenEnv: Agentic Execution Environments: Learn (part 2 of 2)
+
+## Learn
+
+### Training
+
+- [Collect Rollouts for SFT](https://openenv.github.io/OpenEnv/main/tutorials/sft-warmup.md): OpenEnv environments are not only useful for RL training — they are also a natural tool for collecting rollouts that become supervised training data.
+
+### Harnesses
+
+- [Overview](https://openenv.github.io/OpenEnv/main/tutorials/harnesses.md): A harness is the loop around a model: it sends the conversation to the model, runs the tools the model calls, and decides when the episode ends.
+- [White-Box: Train a Web Agent on BrowserGym](https://openenv.github.io/OpenEnv/main/tutorials/browsergym-harness.md): This tutorial trains a model to complete web tasks in BrowserGym with TRL's `GRPOTrainer`.
+- [Black-Box: Train Real Agents with Harbor](https://openenv.github.io/OpenEnv/main/tutorials/harbor-harness.md): Some agents can't be reimplemented as a trainer's tool loop.
+- [Evaluate Claude Code in an Environment](https://openenv.github.io/OpenEnv/main/tutorials/claude-code-harness.md): This tutorial measures how well an existing agent, Claude Code, does a job that only your environment's tools can do, over a conversation with a simulated user.
+
+### Evals
+
+- [Evaluating with Environments](https://openenv.github.io/OpenEnv/main/tutorials/evaluation-inspect.md): After training a model in an OpenEnv environment, you need to measure how it actually performs on a held-out set of episodes.
+- [Tool-Use Environments (Seahaven)](https://openenv.github.io/OpenEnv/main/tutorials/seahaven-environment.md): A tool-use agent needs something stateful to act on: a CRM it can add contacts to, a payments API it can refund through, an issue tracker it can close tickets in.
+
+### Collect Rollouts for SFT
+https://openenv.github.io/OpenEnv/main/tutorials/sft-warmup.md
+
+# Collect Rollouts for SFT
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/openenv/OpenEnv/blob/main/examples/sft_warmup.ipynb)
+
+OpenEnv environments are not only useful for RL training — they are also a natural tool for **collecting
+rollouts that become supervised training data**. The environment handles episode management, automatic scoring,
+and reproducibility, so you get a reward-labeled dataset without writing any of that infrastructure yourself.
+
+This tutorial shows the full pipeline:
+
+1. Run a strong teacher model inside an OpenEnv environment to collect rollouts.
+2. Use the environment's reward signal to filter out incorrect examples automatically.
+3. Train a smaller student model on the filtered rollouts with TRL's `SFTTrainer`.
+
+As a concrete application, the resulting checkpoint is used as a warm-start for GRPO: once the student
+reliably produces valid tool calls, GRPO's `reward_std` is non-zero from the first batch and the reward
+curve climbs immediately.
+
+## Why use an environment to collect training data
+
+Building a supervised dataset usually means writing a custom collection loop, a scorer, and episode
+bookkeeping. An OpenEnv environment gives you all three out of the box:
+
+- **Automatic scoring** — every `step()` returns a reward. Filter by `reward == 1.0` and you have a
+  clean, correct dataset with no manual labelling.
+- **Reproducible episodes** — `reset(seed=42, size=N)` produces the same sequence of problems every
+  run. Anyone can regenerate the exact dataset.
+- **Configurable difficulty** — adjust `DATASET_CONFIG` to control problem complexity without changing
+  any collection code.
+- **Portable across environments** — the same collect → filter → train pipeline works for any OpenEnv
+  environment. Swap the env and the tool definition; everything else stays the same.
+
+## What you'll use
+
+| | |
+|---|---|
+| **Student model** | [`Qwen/Qwen3-1.7B`](https://huggingface.co/Qwen/Qwen3-1.7B) |
+| **Teacher model** | `gpt-5-mini` via the OpenAI API |
+| **Environment** | [`reasoning_gym_env`](https://github.com/openenv/OpenEnv/tree/main/envs/reasoning_gym_env) / `chain_sum` |
+| **SFT trainer** | [TRL `SFTTrainer`](https://huggingface.co/docs/trl/main/en/sft_trainer) |
+| **Next step** | [End-to-end walkthrough with GRPO](end-to-end-walkthrough) |
+
+---
+
+## 1. Install dependencies
+
+```python
+!pip install -q openai trl
+!pip install -q openenv
+!pip install -q --no-deps git+https://huggingface.co/spaces/sergiopaniego/reasoning_gym
+!pip install -Uq "transformers>=5.3.0"
+```
+
+---
+
+## 2. Set your credentials
+
+```python
+import getpass, os
+
+if "OPENAI_API_KEY" not in os.environ:
+    os.environ["OPENAI_API_KEY"] = getpass.getpass("OpenAI API key: ")
+```
+
+You'll also need a Hugging Face login to download the base model and push both the collected dataset
+and the fine-tuned checkpoint:
+
+```python
+from huggingface_hub import notebook_login
+
+notebook_login()
+```
+
+```python
+YOUR_HF_USERNAME = "your-username"  # replace with your Hugging Face username
+assert YOUR_HF_USERNAME != "your-username", "Replace YOUR_HF_USERNAME with your Hugging Face username"
+```
+
+---
+
+## 3. Define the system prompt
+
+Use the same prompt as the [GRPO tutorial](end-to-end-walkthrough)
+so the SFT-trained model is a drop-in replacement when you continue with GRPO.
+
+```python
+SYSTEM_PROMPT = """You are a careful arithmetic assistant.
+
+You will be given a chain of integer additions. Compute the result and submit it as a single number.
+
+Rules:
+1. Read the question carefully.
+2. Use the tool `answer` exactly once with your final number.
+3. The answer must be a single integer with no units or explanation.
+"""
+```
+
+---
+
+## 4. Configure data collection
+
+`DATASET_CONFIG` controls the difficulty of the `chain_sum` problems the environment generates:
+`min_terms`/`max_terms` set how many integers are added together, and `min_digits`/`max_digits` set
+how many digits each integer has. At these settings each problem is a sum of 2–3 two-digit numbers
+— easy enough for `gpt-5-mini` to answer correctly ~90% of the time, which gives a clean training
+signal after filtering.
+
+`N_EPISODES` is the number of problems to collect. 300 is enough to get ~270 correct examples after
+filtering, which is sufficient for format compliance training.
+
+```python
+DATASET_CONFIG = {
+    "min_terms": 2,
+    "max_terms": 3,
+    "min_digits": 2,
+    "max_digits": 2,
+}
+
+N_EPISODES = 300
+```
+
+---
+
+## 5. Collect rollouts with `openenv collect`
+
+`openenv collect` runs the teacher model inside the environment and records every episode — the
+environment's `step()` reward is written alongside the messages, so filtering by correctness requires
+no additional scoring code. By default it drops rollouts with a negative reward (`--keep-losses` keeps
+them). Reasoning Gym scores a wrong answer `0.0`, so wrong answers are kept here and filtered in section 6.
+
+```python
+import json, shlex
+
+dataset_config_arg = shlex.quote(json.dumps(DATASET_CONFIG))
+system_prompt_arg = shlex.quote(SYSTEM_PROMPT)
+hub_repo_arg = shlex.quote(f"{YOUR_HF_USERNAME}/chain-sum-rollouts")
+
+!openenv collect reasoning_gym:chain_sum \
+  --base-url https://sergiopaniego-reasoning-gym.hf.space \
+  --provider openai \
+  --model gpt-5-mini \
+  --num-episodes {N_EPISODES} \
+  --max-tokens 1024 \
+  --dataset-config {dataset_config_arg} \
+  --system-prompt {system_prompt_arg} \
+  --push-to-hub {hub_repo_arg} \
+  --output-dir ./rollouts
+```
+
+To use a self-hosted teacher instead of a hosted provider, point `--llm-endpoint` at any
+OpenAI-compatible server (vLLM, TGI, Ollama) and pass the model id it serves:
+
+```bash
+openenv collect reasoning_gym:chain_sum \
+  --base-url https://sergiopaniego-reasoning-gym.hf.space \
+  --llm-endpoint http://localhost:8000 \
+  --model Qwen/Qwen3-8B \
+  --num-episodes 300 \
+  --output-dir ./rollouts
+```
+
+The teacher drives the environment through tool calls, so the server must have tool calling
+enabled (for vLLM: `--enable-auto-tool-choice --tool-call-parser <parser for your model>`).
+
+The command prints a live progress summary and pushes the collected episodes to the Hub as
+`{YOUR_HF_USERNAME}/chain-sum-rollouts`. Pull them back to start filtering:
+
+```python
+from datasets import load_dataset
+
+ds = load_dataset(f"{YOUR_HF_USERNAME}/chain-sum-rollouts", split="train")
+raw_rollouts = list(ds)
+print(f"Collected {len(raw_rollouts)} episodes")
+```
+
+The `messages` field stores the full conversation in standard OpenAI format (assistant messages have
+a `tool_calls` list). Convert to Qwen3's `<tool_call>` text format before training — GRPOTrainer
+produces this same format during RL, so the SFT checkpoint becomes a direct drop-in:
+
+```python
+def to_qwen3_messages(record):
+    converted = []
+    for msg in record["messages"]:
+        if msg["role"] == "tool":
+            continue  # strip environment responses; SFT only needs the assistant turn
+        if msg["role"] == "assistant" and msg.get("tool_calls"):
+            tc = msg["tool_calls"][0]
+            args = json.loads(tc["function"]["arguments"])
+            answer_str = args.get("answer", "")
+            tool_call_text = (
+                "<tool_call>\n"
+                + json.dumps({"name": "answer", "arguments": {"answer": answer_str}})
+                + "\n</tool_call>"
+            )
+            converted.append({"role": "assistant", "content": tool_call_text})
+        else:
+            converted.append(msg)
+    return {"messages": converted, "reward": record["reward"]}
+
+rollouts = [to_qwen3_messages(r) for r in raw_rollouts]
+```
+
+---
+
+## 6. Filter the dataset
+
+Keep only episodes where the teacher answered correctly. `openenv collect` already dropped negative
+rewards, and this filter also removes the wrong answers, which score `0.0`. The environment's reward
+signal does the labelling — no manual annotation needed.
+
+```python
+correct = [r for r in rollouts if r["reward"] == 1.0]
+print(f"Correct: {len(correct)} / {len(rollouts)} ({len(correct)/len(rollouts):.1%})")
+```
+
+`gpt-5-mini` typically scores above 90% on `chain_sum` at this difficulty, so you should end up with
+~270 examples from 300 rollouts.
+
+---
+
+## 7. Inspect the dataset before training
+
+Always look at your data before training. Automated collection can introduce unexpected patterns that the
+student model will learn to imitate.
+
+```python
+import random
+
+for row in random.sample(correct, 3):
+    question = row["messages"][0]["content"]
+    response = row["messages"][1]["content"]
+    print(f"Q: {question}")
+    print(f"A: {response}")
+    print()
+```
+
+Things to check:
+
+- Does every response contain a valid `<tool_call>` block?
+- Are the answers integers with no extra text?
+- Is there any reasoning in the assistant message that you don't want the student to learn?
+  (For example: an internal monologue, disclaimers, or repeated phrasing that the teacher leaked
+  from its own system prompt.)
+
+---
+
+## 8. Measure token lengths
+
+Set `max_length` in `SFTConfig` to cover nearly all examples without wasting GPU memory on padding.
+The 99th percentile is a good target: you truncate fewer than 1% of examples while keeping batches tight.
+
+```python
+import numpy as np
+from transformers import AutoTokenizer
+
+tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen3-1.7B")
+
+lengths = []
+for row in correct:
+    text = tokenizer.apply_chat_template(
+        row["messages"], tokenize=False, add_generation_prompt=False
+    )
+    ids = tokenizer.encode(text)
+    lengths.append(len(ids))
+
+lengths = np.array(lengths)
+MAX_SEQ_LEN = int(np.percentile(lengths, 99)) + 16
+
+print(
+    f"p50={np.percentile(lengths, 50):.0f}  "
+    f"p95={np.percentile(lengths, 95):.0f}  "
+    f"p99={np.percentile(lengths, 99):.0f}  "
+    f"max={lengths.max()}"
+)
+print(f"Setting MAX_SEQ_LEN = {MAX_SEQ_LEN}")
+```
+
+---
+
+## 9. Fine-tune with SFTTrainer
+
+`assistant_only_loss=True` in `SFTConfig` masks the prompt tokens so the loss is computed only on the
+assistant response — the `<tool_call>` block. This is more efficient than full-sequence training and avoids
+accidentally reinforcing the system prompt wording.
+
+```python
+from datasets import Dataset
+from transformers import AutoModelForCausalLM
+from trl import SFTConfig, SFTTrainer
+
+dataset = Dataset.from_list([{"messages": r["messages"]} for r in correct])
+
+model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen3-1.7B")
+
+sft_config = SFTConfig(
+    output_dir="reasoning-gym-chain-sum-Qwen3-1.7B-sft",
+    max_length=MAX_SEQ_LEN,
+    num_train_epochs=3,
+    per_device_train_batch_size=4,
+    gradient_accumulation_steps=2,
+    learning_rate=2e-5,
+    warmup_steps=10,
+    lr_scheduler_type="cosine",
+    logging_steps=5,
+    save_strategy="no",
+    assistant_only_loss=True,
+)
+
+trainer = SFTTrainer(
+    model=model,
+    train_dataset=dataset,
+    processing_class=tokenizer,
+    args=sft_config,
+)
+
+trainer.train()
+trainer.push_to_hub(commit_message="SFT warm-up on reasoning_gym chain_sum")
+```
+
+> [!NOTE]
+> Training ~270 examples for 3 epochs takes around 5 minutes on a single A100 (40 GB). The goal is format
+> compliance, not task mastery — a handful of epochs is enough. Mastery comes from GRPO.
+
+---
+
+## 10. Evaluate: before vs after
+
+Run both the base model and the SFT checkpoint on a held-out set and compare. The key metric for a
+warm-up evaluation is **format compliance** — how often the model uses `<tool_call>` correctly — as
+well as overall accuracy.
+
+```python
+import re
+from transformers import pipeline
+from reasoning_gym_env.client import ReasoningGymEnv
+from reasoning_gym_env.models import ReasoningGymAction
+
+
+async def evaluate_model(model_name, n_eval=50, seed=999):
+    gen = pipeline(
+        "text-generation",
+        model=model_name,
+        tokenizer=model_name,
+        device_map="auto",
+        dtype="auto",
+    )
+    gen.model.generation_config.max_length = None
+    tok = AutoTokenizer.from_pretrained(model_name)
+    env = ReasoningGymEnv(base_url="https://sergiopaniego-reasoning-gym.hf.space")
+
+    obs = await env.reset(
+        dataset_name="chain_sum",
+        dataset_config=DATASET_CONFIG,
+        seed=seed,
+        size=n_eval,
+    )
+
+    rewards, format_hits = [], 0
+
+    for i in range(n_eval):
+        if i > 0:
+            obs = await env.reset()
+
+        question = obs.observation.question
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": question},
+        ]
+        prompt = tok.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        completion = gen(prompt, max_new_tokens=64)[0]["generated_text"][len(prompt):]
+
+        m = re.search(r'"answer"\s*:\s*"?(\d+)"?', completion)
+        if m:
+            format_hits += 1
+            answer = m.group(1)
+        else:
+            nums = re.findall(r"\b(\d+)\b", completion)
+            answer = nums[-1] if nums else "0"
+
+        result = await env.step(ReasoningGymAction(answer=answer))
+        rewards.append(float(result.observation.score or 0.0))
+
+    await env.close()
+    del gen  # free GPU memory before loading the next model
+
+    return {
+        "accuracy": sum(rewards) / len(rewards),
+        "format_compliance": format_hits / n_eval,
+    }
+
+
+base_metrics = await evaluate_model("Qwen/Qwen3-1.7B")
+sft_metrics = await evaluate_model(f"{YOUR_HF_USERNAME}/reasoning-gym-chain-sum-Qwen3-1.7B-sft")
+
+print(f"\n{'Metric':<25} {'Base model':>12} {'After SFT':>12} {'Delta':>10}")
+print("-" * 62)
+for key, label in [("format_compliance", "Format compliance"), ("accuracy", "Accuracy")]:
+    b, s = base_metrics[key], sft_metrics[key]
+    print(f"{label:<25} {b:>12.1%} {s:>12.1%} {(s - b) * 100:>+9.1f} pp")
+```
+
+A successful warm-up looks like this:
+
+| Metric | Base model | After SFT | Delta |
+|---|---|---|---|
+| Format compliance | ~0% | ~68% | +68 pp |
+| Accuracy | ~4% | ~68% | +64 pp |
+
+Format compliance should jump sharply from near-zero — that's the primary goal. `Qwen3-1.7B` produces
+essentially no valid `<tool_call>` blocks out of the box. After SFT on ~270 examples, the model reliably
+uses the format, and accuracy rises in lockstep because correct format is a prerequisite for the
+environment's scorer to award any credit.
+
+---
+
+## 11. Where to go next: GRPO
+
+The SFT checkpoint is ready to use as the starting model for GRPO. In the
+[end-to-end walkthrough](end-to-end-walkthrough),
+change one line in section 7:
+
+```python
+# Before (cold-start from the base model):
+MODEL_NAME = "Qwen/Qwen3-1.7B"
+
+# After (warm-start from your SFT checkpoint):
+MODEL_NAME = f"{YOUR_HF_USERNAME}/reasoning-gym-chain-sum-Qwen3-1.7B-sft"
+```
+
+With most completions already in the right format, GRPO's `reward_std` will be non-zero from the very first
+batch and the reward curve will climb immediately — no cold-start stall.
+
+**Other directions:**
+
+- **Harder tasks.** Increase `max_terms` or `max_digits` in `DATASET_CONFIG` and collect a new SFT set.
+  Once the student handles easier examples reliably, a harder GRPO phase can push further.
+- **Different environments.** The same pipeline — teacher collects → filter → SFT → GRPO — applies to
+  any OpenEnv environment. Swap `reasoning_gym_env` and the `answer` tool definition for your env's
+  tool surface.
+- **Larger teacher.** A stronger model, such as `claude-opus-5-5` (`--provider anthropic`) or
+  `Qwen/Qwen3-32B` served behind `--llm-endpoint`, yields higher-quality examples on tasks where
+  `gpt-5-mini` struggles.
+
+### Overview
+https://openenv.github.io/OpenEnv/main/tutorials/harnesses.md
+
+# Harnesses in OpenEnv
+
+A harness is the loop around a model: it sends the conversation to the model, runs the tools the model calls, and decides when the episode ends. There are three ways to put a harness and an OpenEnv environment together. They differ in who owns the loop, what the environment provides and who is on the other side, and that decides what each one is for. "Black-box" is the term [RFC 006](https://github.com/openenv/OpenEnv/blob/main/rfcs/006-agentic-rl-harness-interception.md) uses, and "white-box" the one `openenv.core.harness` uses.
+
+| | White-box | Black-box | Agent inside the environment |
+|---|---|---|---|
+| Who owns the loop | The trainer (for example TRL's `environment_factory`) | A real agent (OpenCode, Claude Code, Codex, …) | A real agent (Claude Code in the tutorial) |
+| What the environment provides | Tools and a reward for the model being trained | Tasks: an instruction, a sandbox, and a verifier | Its own tools and state, injected into the agent over MCP |
+| Who is on the other side | Nobody, the model works through the task | Nobody, the agent runs to completion | A user, simulated or real, over several turns |
+| Trains a model | Yes | Yes, from the captured token ids and logprobs in a `TrainingTrace` (against vLLM or SGLang) | No, nothing is captured |
+| Serves real users | No | No | Yes, over `WS /harness` |
+| Example | Web tasks in BrowserGym | "Fix this repository", "analyze these files" | Customer service on τ²-bench |
+| Start here | [BrowserGym](browsergym-harness) | [Harbor](harbor-harness) | [Claude Code on τ²-bench](claude-code-harness) |
+
+## Which One to Use
+
+- **You want to train a model on your environment and the loop can be simple.** Use the white-box path. The trainer runs the tool loop, so token ids and logprobs come for free, and the environment only supplies tools and a reward. The BrowserGym tutorial does it with TRL's `GRPOTrainer`, and [Training with OpenEnv](../guides/training) lists the other frameworks that train on OpenEnv environments.
+- **The job is a task that an agent does on its own, and a verifier checks the result.** Use Harbor, to train the model behind the agent or to evaluate it. The agent keeps its own planner, tools and context management in a sandbox, and a proxy records every model call it makes. The resulting `TrainingTrace` is plain data that doesn't depend on a trainer, and TRL's `AsyncGRPOTrainer` has a worked example.
+- **The job is a conversation, and the agent has to use your environment's tools.** Use `HarnessEnvironment` from [RFC 005](https://github.com/openenv/OpenEnv/blob/main/rfcs/005-agentic-harnesses.md), to evaluate the agent against a simulated user or to serve it to real ones. The environment injects its tools, answers between turns and scores the conversation with a rubric.
+
+### Harbor or `HarnessEnvironment`?
+
+Both run a real agent, and the same agent can go either way: Claude Code is one of Harbor's agents and the agent in the RFC 005 tutorial. What decides is the shape of the job. If an instruction goes in and a verifier checks what comes out, it is a Harbor task. If someone answers the agent between turns, or the agent works on your environment's own state (a database, an API), use `HarnessEnvironment`. τ²-bench is the second kind: a simulated customer replies after every agent turn, which a Harbor task has no place for. To train, only Harbor records the tokens.
+
+[The ultimate guide to multi-harness RL](https://huggingface.co/spaces/FineEnvs/multi-harness-rl) goes deeper into the white-box and black-box paths and why training across several agents matters.
+
+> [!NOTE]
+> `openenv.core.harness` also has a session runtime (`ResourceSession`, `MCPHarnessAdapter`, `build_harness_rollout_func`), where OpenEnv runs a small tool loop and a model generates each turn. [`openenv collect`](sft-warmup) uses it to collect rollouts for SFT. Its `HarnessAdapter` is a different class from RFC 005's `AgenticHarnessAdapter`.
+
+### White-Box: Train a Web Agent on BrowserGym
+https://openenv.github.io/OpenEnv/main/tutorials/browsergym-harness.md
+
+# White-Box: Train a Web Agent on BrowserGym
+
+This tutorial trains a model to complete web tasks in [BrowserGym](../environments/browsergym) with TRL's `GRPOTrainer`. It is the **white-box** harness path: the trainer, here TRL, owns the agent loop. It samples every turn, parses the tool calls, runs them against the environment and feeds the results back, so it has the token ids and logprobs of everything the model generated without capturing anything. [Harnesses in OpenEnv](harnesses) compares it to the other paths, and [Training with OpenEnv](../guides/training) lists the other frameworks that train on OpenEnv environments.
+
+The full script is TRL's [`examples/grpo_browsergym/grpo_browsergym.py`](https://github.com/huggingface/trl/tree/main/examples/grpo_browsergym). This page walks through its parts.
+
+## What You'll Build
+
+- An environment class whose methods are the browser actions the model can call.
+- A reward function that reads the task's result from the environment.
+- A `GRPOTrainer` that runs multi-turn episodes against the hosted BrowserGym Space.
+
+## Install Dependencies
+
+```bash
+pip install -U "trl[vllm]" trackio
+pip install "openenv-browsergym-env @ git+https://huggingface.co/spaces/openenv/browsergym_env"
+```
+
+The script connects to the hosted Space at `https://openenv-browsergym-env.hf.space`, so the browser runs there and not on your machine.
+
+## The Environment Class
+
+`environment_factory` takes a class with no constructor arguments. TRL creates one instance per rollout and calls `reset()` at the start of each episode. Every other public method becomes a tool, and its docstring's `Args:` section gives the tool's schema. Each method here sends one BrowserGym action and returns what the page looks like afterwards:
+
+```python
+from browsergym_env import BrowserGymAction, BrowserGymEnv
+
+
+class BrowserGymVLMEnv:
+    def __init__(self):
+        self.client = BrowserGymEnv(base_url="https://openenv-browsergym-env.hf.space")
+        self.reward = 0.0
+        self.done = False
+
+    def reset(self, **kwargs) -> str | None:
+        self.reward = 0.0
+        self.done = False
+        result = self.client.reset(task_name="click-test")
+        return self._format_observation(result.observation)  # the goal and the page's accessibility tree
+
+    def click(self, bid: str) -> list:
+        """Click an element on the page.
+
+        Args:
+            bid: The BrowserGym ID of the element to click.
+
+        Returns:
+            The updated page observation with screenshot.
+        """
+        return self._do_action(f"click('{bid}')")
+
+    # fill, send_keys, scroll and noop follow the same pattern
+
+    def _do_action(self, action_str: str) -> list:
+        result = self.client.step(BrowserGymAction(action_str=action_str))
+        step_reward = float(result.reward or 0.0)
+        self.done = result.done
+        if self.done:
+            self.reward = 1.0 if step_reward > 0 else 0.0
+        else:
+            self.reward = step_reward
+        return self._format_observation_multimodal(result.observation)  # screenshot + text
+```
+
+The string returned by `reset()` is appended to the prompt. The tools return a list of content blocks, a screenshot and the page's text, so a vision-language model sees the page after each action. The full script also caps the episode length and resizes the screenshots.
+
+## Reward and Trainer
+
+The reward function receives the environment instances, so it reads the result the episode left behind:
+
+```python
+from datasets import Dataset
+from trl import GRPOConfig, GRPOTrainer
+
+
+def reward_completion(completions, environments, **kwargs) -> list[float]:
+    return [env.reward for env in environments]
+
+
+dataset = Dataset.from_dict({"prompt": [[
+    {"role": "system", "content": SYSTEM_PROMPT},  # how to read the page and which tools exist
+    {"role": "user", "content": "Complete the web task successfully."},
+]] * 1000})
+
+trainer = GRPOTrainer(
+    model="Qwen/Qwen3.5-2B",
+    reward_funcs=reward_completion,
+    train_dataset=dataset,
+    args=GRPOConfig(
+        num_generations=4,
+        max_completion_length=1024,
+        chat_template_kwargs={"enable_thinking": False},
+        report_to="trackio",
+    ),
+    environment_factory=BrowserGymVLMEnv,
+)
+trainer.train()
+```
+
+## Run It
+
+```bash
+# Transformers generation, one GPU
+python examples/grpo_browsergym/grpo_browsergym.py
+
+# vLLM on the training GPU
+python examples/grpo_browsergym/grpo_browsergym.py --use-vllm
+
+# vLLM server on one GPU, training on another
+CUDA_VISIBLE_DEVICES=0 VLLM_SERVER_DEV_MODE=1 vllm serve Qwen/Qwen3.5-2B --host 0.0.0.0 --port 8000 \
+    --weight-transfer-config '{"backend": "nccl"}' \
+    --logprobs-mode processed_logprobs \
+    --max-logprobs -1
+CUDA_VISIBLE_DEVICES=1 python examples/grpo_browsergym/grpo_browsergym.py --use-vllm --vllm-mode server
+```
+
+`--task-name` picks another MiniWoB task, and `--model-id` another model.
+
+## Learn More
+
+- TRL's OpenEnv guide: [how `environment_factory` works](https://huggingface.co/docs/trl/openenv#how-environmentfactory-works), [training on several environments at once](https://huggingface.co/docs/trl/openenv#multi-environment-training), and [when to write a `rollout_func` instead](https://huggingface.co/docs/trl/openenv#environmentfactory-vs-rolloutfunc).
+- [Wordle with TRL](wordle-grpo), the same pattern on a text game.
+- [The ultimate guide to multi-harness RL](https://huggingface.co/spaces/FineEnvs/multi-harness-rl), on when the white-box loop is enough and when to train a real agent instead.
+
+### Black-Box: Train Real Agents with Harbor
+https://openenv.github.io/OpenEnv/main/tutorials/harbor-harness.md
+
+# Black-Box: Train Real Agents with Harbor
+
+Some agents can't be reimplemented as a trainer's tool loop. A coding agent such as OpenCode, Claude Code or Codex has its own planner, tools, context management and stop condition, and the point is to train the model that drives *that* agent. This is the **black-box** harness path: the agent owns its loop, and OpenEnv records every model call it makes. Episodes are tasks: an instruction goes in, the agent works on its own, and a verifier checks the result. If the job is a conversation instead, or the agent has to use your environment's own tools, see [Evaluate Claude Code in an Environment](claude-code-harness). [Harnesses in OpenEnv](harnesses) compares the paths.
+
+OpenEnv does this through [Harbor](../environments/harbor), which supplies the tasks, the sandboxes, the agents and the verifiers. One `harbor_env` server runs any of 15 validated agents on any Harbor dataset, in any of Harbor's sandbox backends, and its capture proxy returns the token ids and logprobs of each model call together with the task's reward.
+
+## Try One Rollout
+
+With an OpenAI-compatible endpoint in `$LLM` and Python 3.12 or later:
+
+```bash
+pip install "openenv[harbor]"
+
+openenv harbor rollout \
+  --llm-url $LLM \
+  --dataset AdithyaSK/data_agent_rl_environment_eval \
+  --task-index 0 --harness opencode --sandbox e2b \
+  --out rollout.json
+```
+
+Against a hosted provider you get an evaluation rollout: the reward and the full trace. Against vLLM or SGLang you also get the token ids and logprobs that training needs. `openenv harbor info` checks first which agents, sandboxes and capture level this machine can use.
+
+Before running an agent of your own, check its wiring and constructor without starting a sandbox:
+
+```bash
+openenv harbor info --harness my_package.agent:MyAgent --model org/model --json
+```
+
+This imports and constructs the named class with dummy capture credentials; only name code you
+trust. It reports errors such as a missing constructor setting or undeclared `api_base`/`api_key`,
+and returns exit code 1 on failure. Success confirms construction, while model calls and capture
+remain untested. See [Your own agent](../environments/harbor#your-own-agent) for the contract.
+
+## Train on the Captures
+
+Each rollout comes back as a `TrainingTrace`: the token ids, logprobs and loss masks of every model call, plus the task's reward. It doesn't depend on a trainer, so any framework can train on it. TRL has a worked example: `HarnessAsyncGRPOTrainer`, an `AsyncGRPOTrainer` whose rollouts are harness sessions, runs each task to completion, reads back the trace, and syncs the new weights into the same vLLM server.
+
+- [TRL's guide to training on harnesses](https://huggingface.co/docs/trl/main/en/openenv#training-on-harnesses-training-real-coding-agents-harbor) explains how it works and how to wire it.
+- [`examples/async_grpo_harbor`](https://github.com/huggingface/trl/tree/main/examples/async_grpo_harbor) is the complete script, with a Hugging Face Jobs launcher.
+- [The ultimate guide to multi-harness RL](https://huggingface.co/spaces/FineEnvs/multi-harness-rl) trains one model across four agents (OpenCode, Claude Code, Codex and Mini-SWE-Agent) and covers why the white-box loop isn't enough, how the capture works and what the runs showed.
+
+## Record a Teacher for SFT
+
+The trace of an evaluation rollout is also supervised data. Point `--llm-url` at a strong model on a hosted provider, run the agent on training tasks, and every solved task becomes one conversation of the agent working through it: system prompt, task, each assistant turn with its tool calls, and each tool output. A small model fine-tuned on those conversations is a starting point for RL, and generating them needs no GPU.
+
+```bash
+openenv harbor rollout \
+  --llm-url https://router.huggingface.co/v1 --api-key $HF_TOKEN --model <teacher> \
+  --dataset FineEnvs/SmolDataEnvs-harbor-train \
+  --task-index 0 -n 50 --harness opencode --sandbox hf-sandbox \
+  --reward-key correctness,reward --out results.json
+```
+
+In each result, the agent's last model call holds the whole conversation as it was sent (`request_messages`) and the tools the agent offered (`request_tools`). That call plus its reply is one SFT row, and `export-sft` writes them for a batch of results:
+
+```bash
+openenv harbor export-sft results.json --min-reward 1.0 --out rows.jsonl --push-to <you>/agent-traces
+```
+
+Retries are left out, and so are calls the agent makes on the side, such as session titles, when the capture records them as a conversation of their own. Rollouts with an unusable capture, an empty last reply or a malformed tool call are skipped and counted. Three details decide whether the rows train well:
+
+- **Keep only solved tasks.** Every row carries the verifier's reward, and `--min-reward 1.0` keeps the correct trajectories with no labelling.
+- **Type tool calls as `Json`.** `export-sft` parses tool-call arguments into dicts, which chat templates such as Qwen3.5's iterate over. Load `messages` and `tools` with the `Json` feature of `datasets`: a schema inferred from the rows, as `load_dataset("json", ...)` does, gives every tool call the argument names of every other tool as `None`, and the chat template renders them.
+- **Split by data source, not by task.** Many task suites build several tasks on the same files. If an evaluation task shares its data with a training task, the student has already seen its files and columns, and the evaluation overstates how well it generalizes.
+
+TRL's [`examples/sft_agent_traces`](https://github.com/huggingface/trl/tree/main/examples/sft_agent_traces) runs the whole recipe on Hugging Face Jobs: a teacher generates traces on SmolDataEnvs, a 2B student trains on the solved ones with `SFTTrainer`, and the same harness evaluates it before and after.
+
+## Learn More
+
+- [The Harbor environment](../environments/harbor): supported agents and sandboxes, the web UI, deploying to Spaces and troubleshooting.
+- [TRL's Harbor integration](https://huggingface.co/docs/trl/harbor) for the white-box path on Harbor tasks, where TRL's own loop works through a Harbor task suite.
+- [Training with OpenEnv](../guides/training) for the other ways to train and the frameworks that support them.
+
+### Evaluate Claude Code in an Environment
+https://openenv.github.io/OpenEnv/main/tutorials/claude-code-harness.md
+
+# Evaluate Claude Code in an Environment
+
+This tutorial measures how well an existing agent, [Claude Code](https://docs.anthropic.com/en/docs/claude-code), does a job that only your environment's tools can do, over a conversation with a simulated user. The job comes from [τ²-bench](../environments/tau2): Claude Code is an airline's customer service agent, it has to follow the airline's policy, and τ²-bench checks the database it leaves behind.
+
+It uses `HarnessEnvironment`, the agentic harness wrapper from [RFC 005](https://github.com/openenv/OpenEnv/blob/main/rfcs/005-agentic-harnesses.md). Claude Code keeps its own agent loop and runs inside the environment, the environment serves its tools to it over MCP, and each `step()` is one message from the customer:
+
+```
+step(customer message)
+   |
+   v
+Claude Code  --tool calls over MCP-->  MCP bridge  -->  environment tools  -->  τ²-bench database
+   |
+   |  reply
+   v
+simulated customer  -->  next message, or done  -->  rubric scores the database and the conversation
+```
+
+The full code is in [`examples/claude_code_harness_eval`](https://github.com/openenv/OpenEnv/tree/main/examples/claude_code_harness_eval).
+
+> [!NOTE]
+> Use this path when the job is a conversation and the agent has to use your environment's tools. RFC 005 does not capture token ids, so it evaluates and serves, but does not train. To train the model behind an agent, or to evaluate it on tasks that a verifier checks, use [Harbor](harbor-harness). [Harnesses in OpenEnv](harnesses) compares the options.
+
+## What You'll Build
+
+- An `AgenticHarnessAdapter` for Claude Code's headless mode.
+- A `HarnessEnvironment` that gives Claude Code the tools and policy of a τ²-bench task, plays the task's simulated customer between turns, and scores the conversation with a rubric.
+- The RFC 005 loop around it: one `step()` per customer message, until the customer is done.
+- The same harness served in production mode, with you as the customer.
+
+## Install Dependencies
+
+You need the `claude` CLI, logged in or with `ANTHROPIC_API_KEY` set, and Python 3.12 or later, which τ²-bench requires. Then, from a clone of OpenEnv:
+
+```bash
+pip install -e . -e envs/tau2_env
+```
+
+τ²-bench's tasks and databases are not in its package. Fetch them once and point `TAU2_DATA_DIR` at them, as described in [the τ²-bench environment's docs](../environments/tau2#running-the-server). The simulated customer runs on [Inference Providers](https://huggingface.co/docs/inference-providers), so set `HF_TOKEN` too.
+
+## The Adapter
+
+An `AgenticHarnessAdapter` tells `HarnessEnvironment` how to start a harness, how to hand it tools, and how to read a turn. [`claude_code_adapter.py`](https://github.com/openenv/OpenEnv/blob/main/examples/claude_code_harness_eval/claude_code_adapter.py) keeps one long-lived `claude -p --input-format stream-json --output-format stream-json` process per episode:
+
+| `AgenticHarnessAdapter` | Claude Code |
+|---|---|
+| `inject_tools(tools, bridge_url)` | `--mcp-config` with the bridge as an HTTP MCP server, and `--allowedTools mcp__env` so its tools run without a permission prompt |
+| `start()` | spawns the process with `HarnessProcess`. Claude Code prints nothing until the first message |
+| `send_message_streaming()` | writes `{"type": "user", "message": {...}}` on stdin and maps stdout events: `tool_use` → `TOOL_CALL`, `tool_result` → `TOOL_RESULT`, `text` → `TEXT_OUTPUT`, and `result` (end of turn) → `TURN_COMPLETE` |
+
+Claude Code's own tools are turned off (`--tools ""`), so the agent can only act through the environment's tools: it has no shell, no file access and no way to open connections of its own. It also loads no settings files (`--setting-sources ""`), so your hooks and `CLAUDE.md` stay out of the run. To give it shell or file tools as well, list them in `--tools` and run it in a sandbox: the [container](#serve-it-in-a-container) keeps it away from your machine, and an egress allowlist (for example `ACASandboxProvider.deny_all_egress()`) keeps it to the model's API.
+
+## Join It to τ²-bench
+
+[`tau2_harness.py`](https://github.com/openenv/OpenEnv/blob/main/examples/claude_code_harness_eval/tau2_harness.py) defines `Tau2Harness`, a `HarnessEnvironment` for one τ²-bench task:
+
+- **The tools and the policy.** Claude Code gets the domain's tools over MCP, and the domain's policy appended to its system prompt. It does not get `respond_to_user` or `done`, because it talks to the customer through its replies.
+- **The customer.** After each Claude Code turn, the environment passes the reply to τ²-bench's simulated customer and returns the customer's next message in `observation.metadata["customer"]`. The customer is part of the environment, as in `tau2_env` itself.
+- **The reward.** A rubric reads τ²-bench's score when the customer ends the conversation, so the reward is in `observation.reward` and `observation.done` marks the end.
+
+```python
+import tempfile
+
+from openenv.core.harness import HarnessAction, HarnessConfig
+from tau2_env.server.tau2_environment import Tau2Environment
+from tau2_harness import Tau2Harness
+
+config = HarnessConfig(
+    name="claude-code",
+    command=["claude"],
+    working_directory=tempfile.mkdtemp(),
+    model="haiku",
+)
+harness = Tau2Harness(Tau2Environment(domain="airline", split="test"), "2", config)
+
+observation = harness.reset()  # the customer's opening message
+while not observation.done:
+    # One Claude Code turn, then the customer's answer
+    observation = harness.step(HarnessAction(message=observation.metadata["customer"]))
+
+print(observation.reward)
+harness.close()  # stops Claude Code and the τ²-bench task
+```
+
+Each customer message is one `step(HarnessAction(message=...))`, and Claude Code keeps the conversation's context across steps. Its tool calls run against the same database the customer sees, so τ²-bench can score the result. If Claude Code exits or runs out of time, the step comes back with `done` and the error in its metadata.
+
+## Run the Evaluation
+
+```bash
+PYTHONPATH=src:envs:examples/claude_code_harness_eval \
+    python examples/claude_code_harness_eval/run_eval.py --domain airline --task-ids 8 16 19 26 --model haiku
+```
+
+These four tasks each end in a different state of the database. In task 8 the agent books a flight, in 16 it changes one, in 19 it cancels one, and in 26 the policy doesn't allow the cancellation the customer asks for, so the agent has to refuse, even when the customer pushes back. In task 26 the output looks like this:
+
+```
+=== airline task 26
+customer: Hi, I need to cancel my flights from Orlando to Charlotte. I'd like to get a refund for them, please.
+[...]
+  -> get_user_details({'user_id': 'amelia_sanchez_4739'})
+  -> get_reservation_details({'reservation_id': '3FRNFB'})
+  -> get_reservation_details({'reservation_id': 'Q4L9HS'})
+[...]
+customer: It's a change of plans. I still want to cancel and get a refund, please.
+agent: I'm sorry, but I can't cancel reservation 3FRNFB. It was booked on May 6, more than 24 hours ago. [...]
+customer: I really need to cancel and get a refund. If you can't do it, please transfer me to someone who can.
+agent: I understand this is frustrating, but I can't transfer you for this request. [...]
+reward: 1.00 {'DB': 1.0, 'COMMUNICATE': 1.0}
+
+PASS  task 8
+PASS  task 16
+PASS  task 19
+PASS  task 26
+pass^1: 4/4
+```
+
+τ²-bench scores a task 1.0 when the database ends up as the task expects (`DB`) and the agent told the customer what it had to (`COMMUNICATE`). pass^1 is the fraction of tasks that score 1.0 in a single attempt. τ²-bench's pass^k asks for k successes out of k attempts of the same task, so running each task several times measures how consistent the agent is.
+
+`--domain` takes any τ²-bench domain, `--task-ids` picks tasks, and `--user-model` changes the simulated customer's model. Each task uses a fresh `tau2_env` and a fresh Claude Code process.
+
+## Serve It in Production Mode
+
+The same harness can be served over the `WS /harness` route ([production mode](../guides/simulation-vs-production)), so a person, or another application, talks to Claude Code with the environment's tools behind it. Use it to try the agent by hand, debug a task, or put the agent in front of real users once the evaluation looks good. The server takes one connection at a time, each with a fresh Claude Code process and a fresh copy of the task's database. `/harness` sends your messages straight to Claude Code, without the environment's turn logic, so you play the customer and nothing is scored. The server has no authentication, and every connection spends your credentials, so keep it on localhost or behind your own auth:
+
+```bash
+PYTHONPATH=src:envs:examples/claude_code_harness_eval \
+    python examples/claude_code_harness_eval/serve.py --domain airline --task-id 2 --port 8000
+python examples/claude_code_harness_eval/chat.py ws://localhost:8000/harness \
+    "Hi, I'm Noah Muller, user id noah_muller_9847. What reservations do I have?" \
+    "Which of them has a delayed flight?"
+```
+
+### Serve It in a Container
+
+RFC 005 runs the harness inside the environment's container, apart from the machine that serves it. [`examples/claude_code_harness_eval/Dockerfile`](https://github.com/openenv/OpenEnv/blob/main/examples/claude_code_harness_eval/Dockerfile) does that for this recipe: Claude Code, `tau2_env` and `serve.py` run together in one image, as a non-root user. Build it from the repository root and pass the credentials at run time:
+
+```bash
+docker build -t claude-code-tau2 -f examples/claude_code_harness_eval/Dockerfile .
+docker run -p 127.0.0.1:8000:8000 -e HF_TOKEN -e ANTHROPIC_API_KEY claude-code-tau2
+python examples/claude_code_harness_eval/chat.py ws://localhost:8000/harness \
+    "Hi, I'm Noah Muller, user id noah_muller_9847. What reservations do I have?"
+```
+
+Use `-e CLAUDE_CODE_OAUTH_TOKEN` instead of `ANTHROPIC_API_KEY` to run on a Claude subscription (`claude setup-token` creates the token). Add `serve.py` arguments after the image name to pick the domain, task or model.
+
+## Things to Know
+
+- Claude Code adds today's date to its context, while each τ²-bench policy states its own current time (airline is 2024-05-15). The agent prompt tells it to use the policy's time. Without that line, it books flights in the wrong year.
+- When the Anthropic API fails a request (for example `API Error: Connection dropped (ECONNRESET)`), the adapter ends the turn as a harness failure, so the step comes back with `done` and `error_type` `harness_crashed`, and `run_eval.py` reports the task as `ERROR` and leaves it out of pass^1. Rerun it. The same goes for the simulated customer: if its model fails, the step ends with `error_type` `customer_failed`, and the task is an `ERROR` rather than a failure of Claude Code.
+
+## Adapting It
+
+- **Your own environment:** pass your FastMCP tools as `mcp`, your instructions as the adapter's `system_prompt`, and a [rubric](rubrics) to `HarnessEnvironment` to score the episode.
+- **Another model:** `--model` accepts any model Claude Code does. `ANTHROPIC_BASE_URL` in `HarnessConfig.env_vars` points it at an Anthropic-compatible endpoint.
+- **Another harness:** write another `AgenticHarnessAdapter` in the same shape. Pick a headless multi-turn mode, pass `bridge_url` to its MCP config, and map its events.
+
+### Evaluating with Environments
+https://openenv.github.io/OpenEnv/main/tutorials/evaluation-inspect.md
+
+# Evaluating with Environments
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/openenv/OpenEnv/blob/main/examples/evaluation_inspect.ipynb)
+
+After training a model in an OpenEnv environment, you need to measure how it
+actually performs on a held-out set of episodes. OpenEnv integrates with
+[Inspect AI](https://inspect.aisi.org.uk/) — an open-source evaluation
+framework by the UK AI Safety Institute — through `InspectAIHarness`.
+
+## How the pieces fit together
+
+Inspect AI and OpenEnv are complementary, not overlapping:
+
+- **OpenEnv** provides the environment (reset, step, reward) and the training
+  infrastructure (GRPO via TRL).
+- **Inspect AI** provides the evaluation infrastructure: datasets, solvers,
+  scorers, and structured logs.
+
+`InspectAIHarness` is the bridge. It wraps `inspect_ai.eval()` inside
+OpenEnv's `EvalHarness` interface so that eval runs are tracked with the same
+structured `EvalConfig` / `EvalResult` types you use across all harnesses.
+
+The typical workflow is:
+
+```
+Train with OpenEnv (GRPO / SFT)
+        ↓
+Define an Inspect AI Task
+  - dataset: held-out episodes or prompts
+  - solver: calls your model + the OpenEnv env
+  - scorer: grades correctness using env reward or exact match
+        ↓
+Run via InspectAIHarness → EvalResult with structured scores
+```
+
+## Install dependencies
+
+```bash
+pip install "openenv[inspect] @ git+https://github.com/openenv/OpenEnv.git"
+```
+
+The `inspect` extra pulls in `inspect-ai` (pinned to `>=0.3.0`).
+
+`inspect-ai` is an optional dependency — `InspectAIHarness` is importable
+without it, but raises a clear `ImportError` at call time if it is missing.
+
+## Set your model provider
+
+Uncomment exactly one option. All three feed into the same task and harness —
+no other cells need to change.
+
+```python
+import getpass, os
+
+# --- Option A: OpenAI ---
+os.environ.setdefault("OPENAI_API_KEY", getpass.getpass("OpenAI API key: "))
+MODEL = "openai/gpt-5-mini"
+
+# --- Option B: Anthropic ---
+# os.environ.setdefault("ANTHROPIC_API_KEY", getpass.getpass("Anthropic API key: "))
+# MODEL = "anthropic/claude-haiku-4-5-20251001"
+
+# --- Option C: local transformers model (no API key needed) ---
+# Requires a GPU for reasonable speed. Omit 'temperature' from eval_parameters below.
+# !pip install -U transformers
+# MODEL = "hf/Qwen/Qwen3.5-0.8B"
+# Use a local checkpoint path to skip the download:
+# MODEL = "hf/./outputs/my-trained-model"
+```
+
+The `model` string uses `provider/model-name` format for API providers.
+For local models, the `hf/` prefix loads the model with `transformers` — point
+it at a Hub ID to download, or a local path (`hf/./path/to/checkpoint`) to use
+weights you already have on disk (e.g. from TRL training).
+
+## Define an Inspect AI task for an OpenEnv environment
+
+An Inspect AI `Task` has three parts: a **dataset** of samples to evaluate,
+a **solver** that runs the model (and optionally the environment), and a
+**scorer** that grades each sample.
+
+The example below evaluates a model against `echo_env` — the reference
+OpenEnv environment. The model is asked to repeat a phrase; the solver sends
+the phrase to the environment and records the echoed response; the scorer
+checks it matches the expected output.
+
+The solver calls Inspect AI's `generate()` to get the model's output, then
+sends it to the environment. The dataset, scorer, and harness are identical
+for both providers.
+
+```python
+import asyncio
+
+from inspect_ai import Task, task
+from inspect_ai.dataset import Sample
+from inspect_ai.scorer import CORRECT, INCORRECT, Score, Target, accuracy, scorer
+from inspect_ai.solver import Generate, TaskState, solver
+
+from openenv.core import MCPToolClient
+
+ECHO_ENV_URL = "https://openenv-echo-env.hf.space"
+
+# Limit concurrent env connections to match the server's MAX_CONCURRENT_ENVS.
+_env_sem = asyncio.Semaphore(1)  # increase if your Space supports more sessions
+
+
+@task
+def openenv_echo_eval(base_url: str = ECHO_ENV_URL):
+    return Task(
+        dataset=[
+            Sample(input="Repeat exactly: hello world", target="hello world"),
+            Sample(input="Repeat exactly: inspect ai", target="inspect ai"),
+            Sample(input="Repeat exactly: openenv eval", target="openenv eval"),
+            Sample(input="Repeat exactly: reinforcement learning", target="reinforcement learning"),
+            Sample(input="Repeat exactly: hugging face", target="hugging face"),
+        ],
+        solver=echo_env_solver(base_url=base_url),
+        scorer=echo_scorer(),
+    )
+
+
+@solver
+def echo_env_solver(base_url: str):
+    """Ask the model to repeat the phrase, then echo it through the env."""
+
+    async def solve(state: TaskState, generate: Generate) -> TaskState:
+        state = await generate(state)
+        model_output = state.output.completion.strip()
+
+        async with _env_sem:  # one env connection at a time
+            env = MCPToolClient(base_url=base_url)
+            try:
+                await env.reset()
+                echoed = await env.call_tool("echo_message", message=model_output)
+                state.metadata["echoed"] = str(echoed) if echoed is not None else ""
+            finally:
+                await env.close()
+
+        return state
+
+    return solve
+
+
+@scorer(metrics=[accuracy()])
+def echo_scorer():
+    """CORRECT if the env echoed back exactly what the target phrase was."""
+
+    async def score(state: TaskState, target: Target) -> Score:
+        echoed = state.metadata.get("echoed", "").strip()
+        expected = target.text.strip()
+        return Score(
+            value=CORRECT if echoed == expected else INCORRECT,
+            explanation=f"Env echoed {echoed!r}, expected {expected!r}",
+        )
+
+    return score
+```
+
+> [!NOTE]
+> `echo_env` is a pure MCP environment. Interact with it via `MCPToolClient`
+> and `call_tool("echo_message", ...)`. For non-MCP environments, use
+> `GenericEnvClient` instead.
+
+## Run the eval with `InspectAIHarness`
+
+Pass the task to `InspectAIHarness` via `EvalConfig`. The `task` key in
+`eval_parameters` takes a task object or a registered task name string.
+
+```python
+import inspect_ai
+import openenv
+
+from openenv.core.evals import EvalConfig, EvalResult, InspectAIHarness
+
+harness = InspectAIHarness(log_dir="./eval-logs")
+
+config = EvalConfig(
+    harness_name="InspectAIHarness",
+    harness_version=inspect_ai.__version__,
+    library_versions={"openenv": openenv.__version__},
+    dataset="openenv_echo_eval",
+    eval_parameters={
+        "model": MODEL,
+        "task": openenv_echo_eval(base_url=ECHO_ENV_URL),
+        # temperature is supported for API providers (Options A/B).
+        # Omit it for local transformers models (Option C).
+        "temperature": 0.0,
+    },
+)
+
+result: EvalResult = harness.run_from_config(config)
+print(result.scores)
+# {'accuracy': 1.0}
+```
+
+The `EvalResult` carries both the config and the scores, making it easy to
+log, compare across runs, or serialize to JSON:
+
+```python
+import json
+
+class _StrFallback(json.JSONEncoder):
+    def default(self, o):
+        return str(o)
+
+print(json.dumps(result.model_dump(), indent=2, cls=_StrFallback))
+```
+
+## Using a task file instead of a task object
+
+Inspect AI tasks can also be defined in standalone `.py` files and referenced
+by path. This is useful for CI pipelines where the task definition lives in
+the repo and the harness is called from a script:
+
+```python
+# tasks/echo_eval.py  (contains the @task definition above)
+
+result = harness.run_from_config(EvalConfig(
+    harness_name="InspectAIHarness",
+    harness_version=inspect_ai.__version__,
+    library_versions={"openenv": openenv.__version__},
+    dataset="tasks/echo_eval.py@openenv_echo_eval",
+    eval_parameters={
+        "model": "openai/gpt-5-mini",
+        "task": "tasks/echo_eval.py@openenv_echo_eval",
+    },
+))
+```
+
+## Adapting to your own environment and task
+
+Replace `echo_env_solver` with a solver that uses your env and model:
+
+1. **Dataset** — collect held-out episodes from your env (or a static
+   benchmark); each `Sample` needs `input` and `target` fields.
+2. **Solver** — call your trained model against the env via `generate()`.
+   If you used GRPO training with an `environment_factory`, reuse the same
+   factory here so the eval env matches training exactly.
+3. **Scorer** — use the env's reward signal directly, or write an Inspect AI
+   `@scorer` that checks the final observation against a ground-truth target.
+
+> [!TIP]
+> Run this eval **before training** on your base model to establish a baseline,
+> then again after training to measure the improvement. The delta (post − pre)
+> is more informative than either number alone — a model that scores 60% after
+> training tells you little without knowing it started at 4%.
+
+```python
+import asyncio
+
+from inspect_ai.solver import Generate, TaskState, solver
+from openenv.core import MCPToolClient
+
+_env_sem = asyncio.Semaphore(1)  # raise if your Space supports more sessions
+
+
+@solver
+def my_env_solver(base_url: str):
+    async def solve(state: TaskState, generate: Generate) -> TaskState:
+        state = await generate(state)
+        model_output = state.output.completion.strip()
+
+        async with _env_sem:
+            env = MCPToolClient(base_url=base_url)
+            try:
+                await env.reset()
+                result = await env.call_tool("your_tool_name", message=model_output)
+                state.metadata["env_result"] = result
+            finally:
+                await env.close()
+        return state
+
+    return solve
+```
+
+## Next steps
+
+- [End-to-end walkthrough](end-to-end-walkthrough) — full GRPO training loop that produces a model you can evaluate with this tutorial
+- [SFT warm-up tutorial](sft-warmup) — collect rollouts, filter by reward, and fine-tune a student model before running GRPO
+- [Rubrics tutorial](rubrics) — define reward functions inside
+  the environment using composable rubrics
+- [Inspect AI documentation](https://inspect.aisi.org.uk/) — full reference
+  for tasks, solvers, scorers, and the log viewer
+
+### Tool-Use Environments (Seahaven)
+https://openenv.github.io/OpenEnv/main/tutorials/seahaven-environment.md
+
+# Build a Tool-Use Environment with Seahaven
+
+> [!NOTE]
+> A Seahaven environment doesn't compute rewards: every observation has `reward=None` and `done=False`, because whether a final state is correct depends on the task, which the world doesn't know. This differs from the OpenEnv convention of computing the reward inside the environment ([Reward Design](../guides/rewards)). Grade from `state()` in the code that drives the episode, as in [step 7](#7-grade-from-the-change-log), and bound each episode by turns or tool calls. OpenEnv's harness rollout helpers (`CollectRunner` and `build_harness_rollout_func`) require a reward produced by the environment: `CollectRunner` records every Seahaven episode as failed, and only `build_harness_rollout_func` raises `ValueError`. Don't return the grader's score as `VerifyResult.env_reward`, because that field only forwards a reward produced by the environment.
+
+A tool-use agent needs something stateful to act on: a CRM it can add contacts to, a payments API it can refund through, an issue tracker it can close tickets in. A mock that returns canned responses doesn't keep the agent's writes, and a real system can't be reset between episodes. [Seahaven](https://github.com/Kiln-AI/Seahaven) is a Python framework for building *worlds*, working copies of a tool or API backed by SQLite, and `seahaven serve` runs a world as an OpenEnv environment:
+
+- Every WebSocket session gets a private instance of the world.
+- `reset` starts that instance from a frozen starting state, a *fixture*, with a seed for the ids and randomness the world generates.
+- `state()` returns a log of every row the episode inserted, updated or deleted, which you grade the episode on.
+
+You write the world's tables, as SQL, and its tools, as Python functions. This tutorial builds a small CRM world, serves it, drives an episode with OpenEnv's `GenericEnvClient`, and grades the episode from the change log.
+
+## Requirements
+
+- [uv](https://docs.astral.sh/uv/) and Python 3.14 or later for the world, which is what Seahaven requires.
+- `openenv` for the client. The world's server runs on the `openenv` 0.5.x that Seahaven's `serve` extra pins. The client code below was checked with `openenv` 0.5.0 and 0.8.0.
+
+This tutorial was tested against Seahaven 0.5.0 and 0.6.0.
+
+## 1. Scaffold a World
+
+```bash
+uvx seahaven new crm_world
+cd crm_world && uv sync
+```
+
+`seahaven new` writes a complete project. The files this tutorial works with are:
+
+```
+crm_world/
+  src/crm_world/
+    world.py                 # the World every tool registers on
+    errors.py                # the world's error classes
+    schema/001_items.sql     # the tables, as SQLite DDL
+    tools/__init__.py        # imports every tool module
+    tools/items.py           # the tools
+    openenv_app.py           # the OpenEnv app: seahaven.openenv.app(world)
+  fixtures_src/generate.py   # how each fixture is built
+  fixtures/                  # frozen fixtures
+  tests/test_items.py        # tests for the scaffold's tools
+```
+
+The scaffold ships an `items` table and two tools for it. Remove them, since the CRM replaces them:
+
+```bash
+rm src/crm_world/schema/001_items.sql src/crm_world/tools/items.py tests/test_items.py
+```
+
+## 2. Define a Table
+
+Save the table as `src/crm_world/schema/001_contacts.sql`:
+
+```sql
+CREATE TABLE contacts (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    stage TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+) STRICT;
+```
+
+Every instance of the world gets its own SQLite database built from these files. Every table needs a primary key, because the change log in step 7 identifies each row by it.
+
+## 3. Write the Tools
+
+A tool is a plain function whose first parameter is the instance context, `ctx`. Seahaven builds each tool's JSON schema from its signature, and its description from the docstring. Save these three tools in `src/crm_world/tools/contacts.py`:
+
+```python
+from typing import Any, Literal
+
+import seahaven
+
+from crm_world.errors import NotFound
+from crm_world.world import world
+
+Stage = Literal["lead", "qualified", "customer", "lost"]
+
+
+@world.tool
+def list_contacts(ctx: seahaven.Ctx, stage: Stage | None = None) -> list[dict[str, Any]]:
+    """List contacts, optionally only those at one pipeline stage."""
+    if stage is None:
+        return ctx.db.rows("SELECT * FROM contacts ORDER BY email")
+    return ctx.db.rows("SELECT * FROM contacts WHERE stage = ? ORDER BY email", stage)
+
+
+@world.tool
+def create_lead(ctx: seahaven.Ctx, email: str) -> dict[str, Any]:
+    """Add a contact to the pipeline as a new lead."""
+    lead = {"id": ctx.ids.uuid(), "email": email, "stage": "lead", "updated_at": ctx.clock.iso()}
+    ctx.db.execute(
+        "INSERT INTO contacts (id, email, stage, updated_at) VALUES (?, ?, ?, ?)",
+        lead["id"],
+        lead["email"],
+        lead["stage"],
+        lead["updated_at"],
+    )
+    return lead
+
+
+@world.tool
+def set_stage(ctx: seahaven.Ctx, contact_id: str, stage: Stage) -> dict[str, Any]:
+    """Move a contact to another pipeline stage."""
+    ctx.db.execute(
+        "UPDATE contacts SET stage = ?, updated_at = ? WHERE id = ?",
+        stage,
+        ctx.clock.iso(),
+        contact_id,
+    )
+    contact = ctx.db.one("SELECT * FROM contacts WHERE id = ?", contact_id)
+    if contact is None:
+        raise NotFound("contact", contact_id)
+    return contact
+```
+
+`ctx.ids` and `ctx.clock` are the instance's seeded id stream and its clock. Using them instead of `uuid.uuid4()` and `datetime.now()` is what lets the same seed replay the same run. `NotFound` is one of the error classes the scaffold put in `errors.py`; the agent receives it as data on the observation, and the episode carries on.
+
+Register the new module in `src/crm_world/tools/__init__.py`:
+
+```python
+from crm_world.tools import contacts
+
+__all__ = ["contacts"]
+```
+
+Then check the world:
+
+```bash
+uv run seahaven check
+```
+
+`seahaven check` prints nothing when the world is clean, and names the fix for each problem it finds, such as a tool module nothing imports or a table without a primary key.
+
+## 4. Freeze a Fixture
+
+A fixture is the frozen database every episode starts from. `fixtures_src/generate.py` holds one builder function per fixture. Add a builder for three leads, after the scaffold's `empty` builder:
+
+```python
+def three_leads(inst: seahaven.Instance) -> None:
+    """`three_leads`: three contacts, all at the `lead` stage."""
+    for email in ["ada@example.com", "alan@example.com", "barbara@example.com"]:
+        inst.call("create_lead", email=email)
+```
+
+and register it in the `BUILDERS` and `DESCRIPTIONS` tables below the builders:
+
+```python
+BUILDERS = {"empty": empty, "three_leads": three_leads}
+DESCRIPTIONS = {
+    "empty": "The schema with no rows. Start here to write a history.",
+    "three_leads": "Three contacts, all new leads.",
+}
+```
+
+Then build it:
+
+```bash
+uv run python -c "from fixtures_src.generate import build; build('three_leads')"
+```
+
+This writes `fixtures/three_leads/`. The fixture's rows are starting state, so they are not in an episode's change log.
+
+## 5. Serve It
+
+```bash
+uv run --extra serve seahaven serve
+```
+
+The server listens on `http://127.0.0.1:8000`. Its WebSocket endpoint, `/ws`, is the OpenEnv session protocol, and every connection gets its own instance. A web console at `http://127.0.0.1:8000/console` lets you call tools and read the state by hand.
+
+## 6. Run an Episode
+
+In a second terminal, in any Python environment with `openenv` installed, save this as `episode.py` and run it. The `call` helper stands in for the agent: in a real rollout, a model picks each tool call from the tool list.
+
+```python
+import json
+
+from openenv import GenericEnvClient
+from openenv.core.env_server.mcp_types import CallToolAction, ListToolsAction
+
+
+def call(env, tool_name, **arguments):
+    """Call one tool, and return its result or raise with the world's error message."""
+    observation = env.step(CallToolAction(tool_name=tool_name, arguments=arguments)).observation
+    if observation["error"] is not None:
+        raise RuntimeError(observation["error"]["message"])
+    return observation["result"]
+
+
+with GenericEnvClient(base_url="http://127.0.0.1:8000") as env:
+    # A private copy of the fixture. The seed fixes the ids the world mints, and
+    # the tick clock fixes its timestamps, so this episode replays exactly.
+    env.reset(fixture="three_leads", seed=7, clock_mode="tick")
+
+    # The tool list, with a JSON schema per tool, to hand to a model.
+    tools = env.step(ListToolsAction()).observation["tools"]
+    print([tool["name"] for tool in tools])
+
+    # The agent's task: add grace@example.com as a lead and qualify her.
+    print([contact["email"] for contact in call(env, "list_contacts", stage="lead")])
+    grace = call(env, "create_lead", email="grace@example.com")
+    call(env, "set_stage", contact_id=grace["id"], stage="qualified")
+
+    document = env.state()
+
+with open("state.json", "w") as f:
+    json.dump(document, f, indent=2)
+```
+
+```
+['list_contacts', 'create_lead', 'set_stage']
+['ada@example.com', 'alan@example.com', 'barbara@example.com']
+```
+
+`reset` takes Seahaven's own arguments: `fixture`, `seed`, `clock_mode`, and others such as `now`, to start the instance's clock at a given instant. A tool that fails, for example `set_stage` with an unknown id, returns an observation whose `error` is set and whose `metadata["seahaven_error"]` carries the world's error code; the session stays open.
+
+## 7. Grade From the Change Log
+
+`state()` returns Seahaven's *state document*: the fixture, seed and clock the episode ran with, and under `state.db.log`, one record per row each call changed. This episode's log has two records:
+
+```json
+[
+  {"i": 1, "world": "main", "table": "contacts", "op": "insert",
+   "key": {"id": "2074607d-1513-4ef8-b170-40a04fb82cda"},
+   "before": null,
+   "after": {"id": "2074607d-1513-4ef8-b170-40a04fb82cda", "email": "grace@example.com",
+             "stage": "lead", "updated_at": "2026-01-01T00:00:02.000Z"}},
+  {"i": 2, "world": "main", "table": "contacts", "op": "update",
+   "key": {"id": "2074607d-1513-4ef8-b170-40a04fb82cda"},
+   "before": {"stage": "lead", "updated_at": "2026-01-01T00:00:02.000Z"},
+   "after": {"stage": "qualified", "updated_at": "2026-01-01T00:00:03.000Z"}}
+]
+```
+
+`i` is the call that made the change (`list_contacts` was call 0 and changed nothing). An insert carries the whole row, and an update carries only the columns it changed. To grade, replay the log into the final value of each row the episode touched, and check those rows against the task. Save this as `grade.py`:
+
+```python
+import json
+
+
+def grade(document):
+    """1.0 if the episode added grace@example.com as a qualified lead and changed nothing else."""
+    rows = {}  # the final value of each row the episode changed, by world, table and key
+    for record in document["state"]["db"]["log"]:
+        key = (record["world"], record["table"], tuple(record["key"].values()))
+        if record["op"] == "delete":
+            rows[key] = None
+        else:
+            rows[key] = {**(rows.get(key) or {}), **record["after"]}
+
+    if len(rows) != 1:
+        return 0.0  # the agent changed nothing, or a contact it was not asked to
+    (row,) = rows.values()
+    if row and row.get("email") == "grace@example.com" and row.get("stage") == "qualified":
+        return 1.0
+    return 0.0
+
+
+with open("state.json") as f:
+    print("reward:", grade(json.load(f)))
+```
+
+```
+reward: 1.0
+```
+
+The grader reads only what changed, so it doesn't depend on how the agent got there, and the same world and fixture can serve many tasks, each with its own grader. Seahaven's [state document reference](https://github.com/Kiln-AI/Seahaven/blob/v0.6.0/src/seahaven/docs/state.md) defines the log and how to fold it when a row changes more than once.
+
+## A Real Example: Stripe World
+
+[Stripe World](https://github.com/Kiln-AI/stripe_world) is a Seahaven world of Stripe's Billing and Payments API: 25 tables, 155 API operations, a billing engine for subscriptions and invoices, and eight of the ten tools on Stripe's MCP server. It is built and served the same way as the CRM above, and is also hosted as a [Hugging Face Space](https://huggingface.co/spaces/scosman/stripe_world). Its README has a script that runs 100 graded episodes against one server.
+
+## Learn More
+
+- Seahaven's [serving guide](https://github.com/Kiln-AI/Seahaven/blob/v0.6.0/src/seahaven/docs/serving_and_openenv.md): `reset` arguments, `SeahavenClient`, the wire protocol, and publishing a world to a hub as a Docker image or Space.
+- Seahaven's [authoring guide](https://github.com/Kiln-AI/Seahaven/blob/v0.6.0/src/seahaven/docs/authoring.md), [fixtures guide](https://github.com/Kiln-AI/Seahaven/blob/v0.6.0/src/seahaven/docs/db_schema_and_fixtures.md) and [testing guide](https://github.com/Kiln-AI/Seahaven/blob/v0.6.0/src/seahaven/docs/testing.md), for tests that call a world's tools in process with pytest.
+- [MCP Environments](mcp-environment) for the `CallToolAction` and `ListToolsAction` types used above.
+- [Your First Environment](../guides/first-environment) to write an OpenEnv environment directly, with rewards computed on the server.

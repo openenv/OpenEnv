@@ -1,0 +1,38 @@
+# OpenEnv: Agentic Execution Environments: full text
+
+> The full text of these docs, split into files of at most 100,000 characters so each fits in one fetch. Each file lists the pages it holds: find your page in the lists below and fetch that file. For a single page, its Markdown link in llms.txt is smaller.
+
+The text of every page in one file: [llms-full/all.txt](https://openenv.github.io/OpenEnv/main/llms-full/all.txt) (985 KB).
+
+## Get Started
+
+- [Get Started](https://openenv.github.io/OpenEnv/main/llms-full/get-started.txt): 2 pages, 7 KB: Overview, Getting Started
+
+## Concepts
+
+- [Concepts, part 1 of 2](https://openenv.github.io/OpenEnv/main/llms-full/concepts-1.txt): 9 pages, 85 KB: Core Concepts, MCP Environments, Rewards, Rubrics, Auto-Discovery, Catalog Discovery, Simulation vs Production, Async vs Sync, Runtime Providers
+- [Concepts, part 2 of 2](https://openenv.github.io/OpenEnv/main/llms-full/concepts-2.txt): 3 pages, 32 KB: The Task API, Customizing the Web UI, Request Security
+
+## Learn
+
+- [Learn, part 1 of 2](https://openenv.github.io/OpenEnv/main/llms-full/learn-1.txt): 9 pages, 92 KB: Overview, Hello World, Your First Environment, Deploying an Environment, Overview, Train a Reasoning Model, Train a Wordle Agent, Train a Sudoku Agent, Play 2048 with GRPO
+- [Learn, part 2 of 2](https://openenv.github.io/OpenEnv/main/llms-full/learn-2.txt): 7 pages, 67 KB: Collect Rollouts for SFT, Overview, White-Box: Train a Web Agent on BrowserGym, Black-Box: Train Real Agents with Harbor, Evaluate Claude Code in an Environment, Evaluating with Environments, Tool-Use Environments (Seahaven)
+
+## Environments
+
+- [Environments, part 1 of 6](https://openenv.github.io/OpenEnv/main/llms-full/environments-1.txt): 7 pages, 56 KB: Environments, Echo, Coding, Jupyter, Terminus, Coding Tools, Data Analysis
+- [Environments, part 2 of 6](https://openenv.github.io/OpenEnv/main/llms-full/environments-2.txt): 5 pages, 88 KB: Harbor, Harbor Qualification, Chat, Atari, OpenSpiel
+- [Environments, part 3 of 6](https://openenv.github.io/OpenEnv/main/llms-full/environments-3.txt): 10 pages, 100 KB: SUMO-RL, FinRL, LLM Capacity Reservation, TextArena, Git, DIPG Safety, Snake, Web Search, BrowserGym, Helium Browser
+- [Environments, part 4 of 6](https://openenv.github.io/OpenEnv/main/llms-full/environments-4.txt): 14 pages, 94 KB: REPL, Calendar, CARLA, Chess, Connect4, DM Control, FinQA, Fraud Triage, Grid World, Julia, KernRL, Maze, OpenApp, QED Math
+- [Environments, part 5 of 6](https://openenv.github.io/OpenEnv/main/llms-full/environments-5.txt): 10 pages, 95 KB: Reasoning Gym, Spatial-Gym, τ²-bench, TBench2, ThinkingBox, Unity, Wildfire, Agent World Model, Pelican SVG, Post-training
+- [Environments, part 6 of 6](https://openenv.github.io/OpenEnv/main/llms-full/environments-6.txt): 5 pages, 34 KB: Sophistry Bench Sprint, OR-Tools, Stripe World, Harvest Rush, SQL Query Optimization
+
+## API Reference
+
+- [API Reference, part 1 of 3](https://openenv.github.io/OpenEnv/main/llms-full/api-reference-1.txt): 1 page, 1 KB: Overview
+- [API Reference, part 2 of 3](https://openenv.github.io/OpenEnv/main/llms-full/api-reference-2.txt): 1 page, 178 KB (longer than one fetch): Core API
+- [API Reference, part 3 of 3](https://openenv.github.io/OpenEnv/main/llms-full/api-reference-3.txt): 1 page, 47 KB: CLI
+
+## Project
+
+- [Project](https://openenv.github.io/OpenEnv/main/llms-full/project.txt): 2 pages, 10 KB: Contributing to OpenEnv, Contributing Environments
