@@ -278,7 +278,7 @@ class LocalGPUEvaluator:
             reference_path.write_text(reference_code)
 
             # Step 1: Compilation check
-            result.compilation = self._check_compilation(solution_path)
+            result.compilation = self._check_compilation(solution_path, reference_path)
             if not result.compilation.success:
                 return result
 
@@ -429,7 +429,9 @@ torch.cuda.synchronize()
             return proc, None, f"Invalid evaluator result format: {output}"
         return proc, data, None
 
-    def _check_compilation(self, solution_path: Path) -> CompilationResult:
+    def _check_compilation(
+        self, solution_path: Path, reference_path: Path
+    ) -> CompilationResult:
         """Check if solution compiles and has required interface."""
         check_script = f'''
 import json
@@ -446,14 +448,26 @@ warnings.showwarning = warn_handler
 try:
     import torch
     import importlib.util
-    spec = importlib.util.spec_from_file_location("solution", "{solution_path}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+
+    def load_module(path, name):
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    ref_mod = load_module("{reference_path}", "reference")
+    if hasattr(ref_mod, "get_init_inputs"):
+        init_inputs = ref_mod.get_init_inputs()
+    else:
+        init_inputs = []
+    captured_warnings.clear()  # Report only the solution's warnings
+
+    mod = load_module("{solution_path}", "solution")
 
     assert hasattr(mod, "Model"), "Missing Model class"
 
     # Try to instantiate
-    model = mod.Model()
+    model = mod.Model(*init_inputs)
     assert hasattr(model, "forward"), "Model missing forward method"
 
     payload = {{"ok": True, "warnings": captured_warnings}}
@@ -513,7 +527,10 @@ try:
     else:
         init_inputs = []
 
+    # Both models must start from the same random weights
+    rng_state = torch.get_rng_state()
     ref_model = ref_mod.Model(*init_inputs).to(device).eval()
+    torch.set_rng_state(rng_state)
     sol_model = sol_mod.Model(*init_inputs).to(device).eval()
 
     if hasattr(ref_mod, "get_inputs"):
@@ -644,7 +661,10 @@ try:
     else:
         init_inputs = []
 
+    # Both models must start from the same random weights
+    rng_state = torch.get_rng_state()
     ref_model = ref_mod.Model(*init_inputs).to(device).eval()
+    torch.set_rng_state(rng_state)
     sol_model = sol_mod.Model(*init_inputs).to(device).eval()
 
     if hasattr(ref_mod, "get_inputs"):
