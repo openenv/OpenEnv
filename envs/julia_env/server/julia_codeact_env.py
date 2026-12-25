@@ -53,14 +53,18 @@ def _detect_infinite_loop(code: str) -> tuple[bool, str]:
         Tuple of (has_infinite_loop: bool, reason: str)
     """
     # Remove comments and strings to avoid false positives
+    # Remove block comments
+    code_without_comments = re.sub(r"#=.*?=#", "", code, flags=re.DOTALL)
     # Remove single-line comments
-    code_without_comments = re.sub(r"#.*", "", code)
+    code_without_comments = re.sub(r"#.*", "", code_without_comments)
     # Remove multi-line strings (triple quotes)
     code_without_comments = re.sub(
         r'""".*?"""', "", code_without_comments, flags=re.DOTALL
     )
     # Remove single-line strings
     code_without_comments = re.sub(r'"[^"]*"', "", code_without_comments)
+    # Remove command literals
+    code_without_comments = re.sub(r"`[^`]*`", "", code_without_comments)
     # Remove bracket characters such as '(', which would look like open brackets
     code_without_comments = re.sub(r"'[()\[\]]'", "", code_without_comments)
 
@@ -73,9 +77,9 @@ def _detect_infinite_loop(code: str) -> tuple[bool, str]:
     if not while_true_matches:
         return False, ""
 
-    # Brackets, and the keywords that open or close a block
+    # Brackets, and the keywords that open or close a block (not symbols such as :end)
     block_token_pattern = (
-        r"[()\[\]]|\b(?:if|for|while|begin|let|try|do|function|macro|quote|struct"
+        r"[()\[\]]|(?<![:@])\b(?:if|for|while|begin|let|try|do|function|macro|quote|struct"
         r"|module|end)\b"
     )
 

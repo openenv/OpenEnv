@@ -132,8 +132,18 @@ class TestInfiniteLoopCheck:
             "x = v[end]\n x < 0 && break",
             "ys = [y for y in v if y > 1]\n isempty(ys) && break",
             "foreach(v) do x\n s += x\n end\n s > 9 && break",
+            "s = :end\n s in v && break",
+            "#= the\n end =#\n n > 3 && break",
         ],
-        ids=["if", "for", "end_index", "comprehension", "do"],
+        ids=[
+            "if",
+            "for",
+            "end_index",
+            "comprehension",
+            "do",
+            "symbol",
+            "block_comment",
+        ],
     )
     def test_exit_after_a_nested_end_is_found(self, body):
         from julia_env.server.julia_codeact_env import _detect_infinite_loop
@@ -148,8 +158,20 @@ class TestInfiniteLoopCheck:
             "s = sum(x for x in v)",
             "s = v[end]",
             "n += v[1] == '('",
+            "c = `echo (`",
+            "#= note\n (see below =#\n n += 1",
+            "s = :if",
         ],
-        ids=["flat", "if", "generator", "end_index", "bracket_char"],
+        ids=[
+            "flat",
+            "if",
+            "generator",
+            "end_index",
+            "bracket_char",
+            "command",
+            "block_comment",
+            "symbol",
+        ],
     )
     def test_exit_after_the_loop_does_not_count(self, body):
         from julia_env.server.julia_codeact_env import _detect_infinite_loop
