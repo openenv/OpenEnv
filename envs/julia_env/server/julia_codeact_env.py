@@ -61,6 +61,8 @@ def _detect_infinite_loop(code: str) -> tuple[bool, str]:
     )
     # Remove single-line strings
     code_without_comments = re.sub(r'"[^"]*"', "", code_without_comments)
+    # Remove bracket characters such as '(', which would look like open brackets
+    code_without_comments = re.sub(r"'[()\[\]]'", "", code_without_comments)
 
     # Find all while true blocks
     while_true_pattern = r"\bwhile\s+true\b"
@@ -71,21 +73,34 @@ def _detect_infinite_loop(code: str) -> tuple[bool, str]:
     if not while_true_matches:
         return False, ""
 
+    # Brackets, and the keywords that open or close a block
+    block_token_pattern = (
+        r"[()\[\]]|\b(?:if|for|while|begin|let|try|do|function|macro|quote|struct"
+        r"|module|end)\b"
+    )
+
     # For each while true, check if there's a break/return/error in the same block
     for match in while_true_matches:
         start_pos = match.end()
 
-        # Find the end of this while block by counting 'while'/'end' pairs
-        # Simplified heuristic: look for break/return/error before the corresponding 'end'
+        # The loop body runs to the `end` that closes this `while`, so count nested
+        # blocks. Keywords inside brackets are skipped: `end` is an index there, and
+        # `for`/`if` belong to comprehensions and generators, which have no `end`.
         remaining_code = code_without_comments[start_pos:]
-
-        # Extract potential loop body (up to next 'end' keyword)
-        # This is a simplified check - doesn't perfectly handle nested blocks
-        end_match = re.search(r"\bend\b", remaining_code)
-        if end_match:
-            loop_body = remaining_code[: end_match.start()]
-        else:
-            loop_body = remaining_code
+        loop_body = remaining_code
+        block_depth = 1
+        bracket_depth = 0
+        for token in re.finditer(block_token_pattern, remaining_code):
+            text = token.group()
+            if text in "([":
+                bracket_depth += 1
+            elif text in ")]":
+                bracket_depth -= 1
+            elif bracket_depth == 0:
+                block_depth += -1 if text == "end" else 1
+                if block_depth == 0:
+                    loop_body = remaining_code[: token.start()]
+                    break
 
         # Check for loop exit mechanisms in this block
         has_break = re.search(r"\bbreak\b", loop_body) is not None
