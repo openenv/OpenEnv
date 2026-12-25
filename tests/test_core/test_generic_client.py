@@ -1759,6 +1759,83 @@ class TestForeignLoopReconnect:
         mock_connect.assert_not_called()
         assert client._ws is original_ws
 
+    @pytest.fixture
+    def reset_sockets(self):
+        first = AsyncMock(state=State.OPEN)
+        replacement = AsyncMock(state=State.OPEN)
+        for ws in (first, replacement):
+            ws.recv.return_value = (
+                '{"type":"observation","data":{"observation":{},"done":false}}'
+            )
+        with patch(
+            "openenv.core.env_client.ws_connect",
+            new_callable=AsyncMock,
+            side_effect=[first, replacement],
+        ):
+            yield first, replacement
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "interruption", [asyncio.CancelledError, asyncio.TimeoutError]
+    )
+    async def test_interrupted_reset_keeps_session_lost_guard(
+        self, reset_sockets, interruption
+    ):
+        from openenv.core.env_client import SessionLostError
+
+        first, replacement = reset_sockets
+        async with GenericEnvClient(base_url="http://localhost:8000") as client:
+            await client.reset()
+            first.recv.side_effect = interruption()
+            with pytest.raises(interruption):
+                await client.reset()
+
+            for _ in range(2):
+                with pytest.raises(SessionLostError):
+                    await client.step({"action": "retry"})
+                with pytest.raises(SessionLostError):
+                    await client.state()
+            replacement.send.assert_not_awaited()
+
+            await client.reset()
+            await client.step({"action": "next"})
+            assert replacement.send.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_rejected_reset_on_new_socket_keeps_session_lost_guard(
+        self, reset_sockets
+    ):
+        from openenv.core.env_client import SessionLostError
+
+        first, replacement = reset_sockets
+        async with GenericEnvClient(base_url="http://localhost:8000") as client:
+            await client.reset()
+            first.state = State.CLOSED
+            observation = replacement.recv.return_value
+            error = '{"type":"error","data":{"message":"reset failed","code":"EXECUTION_ERROR"}}'
+            replacement.recv.side_effect = [error, observation, observation]
+            with pytest.raises(RuntimeError, match="reset failed"):
+                await client.reset()
+            with pytest.raises(SessionLostError):
+                await client.step({"action": "retry"})
+            assert replacement.send.await_count == 1
+            await client.reset()
+            await client.step({"action": "next"})
+
+    @pytest.mark.asyncio
+    async def test_terminal_reset_clears_session_lost_guard(self, reset_sockets):
+        first, replacement = reset_sockets
+        async with GenericEnvClient(base_url="http://localhost:8000") as client:
+            await client.reset()
+            first.recv.return_value = (
+                '{"type":"observation","data":{"observation":{},"done":true}}'
+            )
+            await client.reset()
+            first.state = State.CLOSED
+            replacement.recv.return_value = '{"type":"state","data":{}}'
+            await client.state()
+            assert replacement.send.await_count == 1
+
     @pytest.mark.asyncio
     async def test_receive_timeout_drops_socket_so_next_call_reconnects(self):
         """A response that arrives after we time out must not be read by the

@@ -1019,8 +1019,7 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
             "type": "reset",
             "data": kwargs,
         }
-        # A reset may reconnect: it starts a new episode on whatever session it lands on.
-        self._episode_ws = None
+        # Keep the previous episode guarded if this reset loses its socket.
         response = await self._send_and_receive(message)
         result = self._parse_result(response.get("data", {}))
         self._episode_ws = None if result.done else self._ws
