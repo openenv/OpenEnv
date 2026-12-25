@@ -121,6 +121,66 @@ class TestJuliaServerImport:
         assert callable(transform)
 
 
+class TestInfiniteLoopCheck:
+    """`while true` is penalized only when its own body has no way out."""
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "if iseven(n)\n n = n ÷ 2\n end\n n == 1 && break",
+            "for x in xs\n i += x\n end\n i > 10 && return i",
+            "x = v[end]\n x < 0 && break",
+            "ys = [y for y in v if y > 1]\n isempty(ys) && break",
+            "foreach(v) do x\n s += x\n end\n s > 9 && break",
+            "s = :end\n s in v && break",
+            "#= the\n end =#\n n > 3 && break",
+        ],
+        ids=[
+            "if",
+            "for",
+            "end_index",
+            "comprehension",
+            "do",
+            "symbol",
+            "block_comment",
+        ],
+    )
+    def test_exit_after_a_nested_end_is_found(self, body):
+        from julia_env.server.julia_codeact_env import _detect_infinite_loop
+
+        assert _detect_infinite_loop(f"while true\n {body}\nend") == (False, "")
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "n += 1",
+            "if n > 3\n n = 0\n end",
+            "s = sum(x for x in v)",
+            "s = v[end]",
+            "n += v[1] == '('",
+            "c = `echo (`",
+            "#= note\n (see below =#\n n += 1",
+            "s = :if",
+        ],
+        ids=[
+            "flat",
+            "if",
+            "generator",
+            "end_index",
+            "bracket_char",
+            "command",
+            "block_comment",
+            "symbol",
+        ],
+    )
+    def test_exit_after_the_loop_does_not_count(self, body):
+        from julia_env.server.julia_codeact_env import _detect_infinite_loop
+
+        code = f"function f(v, n)\n while true\n {body}\n end\n return n\nend"
+
+        assert _detect_infinite_loop(code)[0] is True
+
+
 def _transform_code(core_code, test_code=""):
     """Run the safety transform on an observation that already earned the full-pass reward."""
     from julia_env import JuliaObservation
