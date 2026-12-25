@@ -19,8 +19,8 @@ from typing import Optional
 
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
 _TOOL_CALL_BLOCK = re.compile(r"<tool_call>.*?(?:</tool_call>|$)", re.S | re.I)
-_ANSWER_LINE = re.compile(
-    r"(?:^[ \t>#*_-]*(?:final[ \t]+)?answer|\bfinal[ \t]+answer)[ \t*_]*(?:is)?[ \t*_]*[:\uff1a][ \t]*(.*)$",
+_ANSWER_MARKER = re.compile(
+    r"(?:^[ \t>#*_-]*(?:final[ \t]+)?answer|\bfinal[ \t]+answer)[ \t*_]*(?:is)?[ \t*_]*[:\uff1a][ \t]*",
     re.I | re.M,
 )
 _TEXT_WRAPPER = re.compile(r"\\(?:text|textbf|mathrm|mathbf)\{([^{}]*)\}")
@@ -86,13 +86,13 @@ def extract_answer(text: Optional[str]) -> Optional[str]:
     boxed = _boxed(text)
     if boxed is not None and _clean(boxed):
         return _clean(boxed)
-    matches = list(_ANSWER_LINE.finditer(text))
+    # A correction can introduce another "Final answer:" on the same line.
+    matches = list(_ANSWER_MARKER.finditer(text))
     if matches:
-        last = matches[-1]
-        value = _clean(last.group(1))
+        line, _, rest = text[matches[-1].end() :].partition("\n")
+        value = _clean(line)
         if not value:
-            rest = [line for line in text[last.end() :].splitlines() if line.strip()]
-            value = _clean(rest[0]) if rest else ""
+            value = _clean(next((s for s in rest.splitlines() if s.strip()), ""))
         if value:
             return value
     return _clean(text) or None
