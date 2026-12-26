@@ -25,6 +25,31 @@ _ANSWER_LINE = re.compile(
 )
 _TEXT_WRAPPER = re.compile(r"\\(?:text|textbf|mathrm|mathbf)\{([^{}]*)\}")
 
+# A nested __word__ can be emphasis or a literal Python name. Keep common
+# special names stable across Python versions. Backticks preserve any literal.
+_LITERAL_DUNDERS = {
+    "__all__",
+    "__call__",
+    "__class__",
+    "__dict__",
+    "__doc__",
+    "__file__",
+    "__getattr__",
+    "__getitem__",
+    "__init__",
+    "__iter__",
+    "__len__",
+    "__main__",
+    "__module__",
+    "__name__",
+    "__new__",
+    "__package__",
+    "__path__",
+    "__repr__",
+    "__str__",
+    "__version__",
+}
+
 
 def _boxed(text: str) -> Optional[str]:
     """Content of the last \\boxed{...}, braces balanced, or None if there is none or it never closes."""
@@ -48,6 +73,30 @@ def _boxed(text: str) -> Optional[str]:
 
 def _clean(value: str) -> str:
     value = _TEXT_WRAPPER.sub(r"\1", value).strip()
+    if value.endswith("."):
+        # **Answer:** leaves its closing ** before the answer.
+        label = re.sub(r"^[*_]+[ \t]+", "", value[:-1].rstrip())
+        # Peel nested formatting, but keep code spans and quoted lists literal.
+        inner = label
+        for _ in range(3):
+            wrapped = re.fullmatch(r"""(\*\*|__|``|[*_`$"'])(.+)\1""", inner)
+            if not wrapped:
+                break
+            marker, body = wrapped.groups()
+            if marker in body or not body.strip():
+                break
+            if (
+                inner != label
+                and marker == "__"
+                and body.isidentifier()
+                and (inner in _LITERAL_DUNDERS or re.search(r"[_\d]", body))
+            ):
+                break
+            inner = body.strip()
+            if marker.startswith("`"):
+                break
+        if inner != label:
+            return inner
     # Markdown and LaTeX wrapping around a short answer: **42**, `42`, $42$, "yes".
     for _ in range(3):
         stripped = value.strip().strip("*_`").strip()
