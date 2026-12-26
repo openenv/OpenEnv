@@ -53,8 +53,10 @@ def _usable(node: TurnNode) -> bool:
     )
 
 
-def _require_trainable(document: dict[str, Any], *, allow_empty: bool = False) -> None:
-    """Reject eval captures and rollout-level failures before selecting any training rows."""
+def _require_trainable(
+    graph: RolloutGraph, document: dict[str, Any], *, allow_partial: bool = False
+) -> None:
+    """Only the strict training trace requires every captured call to pass validation."""
     if document.get("rollout_type", "train") == "eval":
         level = document.get("capture_level") or "unknown"
         raise ValueError(
@@ -65,9 +67,10 @@ def _require_trainable(document: dict[str, Any], *, allow_empty: bool = False) -
         )
     findings = document.get("validation", [])
     # Polling a fresh session may return [], but a failed first call still has to surface.
-    if allow_empty and not document.get("sequences"):
+    if allow_partial and not document.get("sequences"):
         findings = [f for f in findings if not f.startswith("[FATAL] no_turns:")]
-    if _has_fatal_findings(findings):
+    masked = graph.masked_turn_findings if allow_partial else ()
+    if _has_fatal_findings(findings, masked=masked):
         raise ValueError("cannot train a capture with fatal validation findings")
 
 
@@ -125,9 +128,9 @@ def to_trace_entries(
     turn; a graph can, structurally.
 
     Raises:
-        ValueError: For eval rollouts or fatal capture findings other than an empty session.
+        ValueError: For eval rollouts or session failures. Polling a fresh session returns `[]`.
     """
-    _require_trainable(document, allow_empty=True)
+    _require_trainable(graph, document, allow_partial=True)
     entries = []
     nodes = _agent_nodes(graph, document)
     masks = _completion_masks(graph, document)
@@ -214,7 +217,7 @@ def _completion_masks(
 
 def to_training_trace(graph: RolloutGraph, document: dict[str, Any]) -> TrainingTrace:
     """Return validated agent calls once each, including shared graph prefixes."""
-    _require_trainable(document)
+    _require_trainable(graph, document)
     if any(not _usable(node) for node in _agent_nodes(graph, document)):
         raise ValueError("agent capture has missing or invalid engine tokens/logprobs")
     return TrainingTrace.from_entries(to_trace_entries(graph, document))
@@ -229,9 +232,9 @@ def to_turn_records(
     rather than silently restoring supervision. Use `to_trace_entries` for the mask-aware contract.
 
     Raises:
-        ValueError: For eval rollouts or fatal capture findings other than an empty session.
+        ValueError: For eval rollouts or session failures. Polling a fresh session returns `[]`.
     """
-    _require_trainable(document, allow_empty=True)
+    _require_trainable(graph, document, allow_partial=True)
     nodes = _agent_nodes(graph, document)
     _warn_skipped(nodes)
     masks = _completion_masks(graph, document)

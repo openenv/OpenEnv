@@ -33,7 +33,11 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from openenv.core.harness.capture import to_trace_entries
+from openenv.core.harness.capture import (
+    to_trace_entries,
+    to_training_trace,
+    to_turn_records,
+)
 from openenv.core.harness.capture.export import export_session
 from openenv.core.harness.capture.runner import CaptureServer
 from openenv.core.harness.capture.sessions import Upstream
@@ -160,6 +164,47 @@ def test_entries_carry_the_engines_own_prompt_tokens(server):
         second["prompt_token_ids"]
         == first["prompt_token_ids"] + first["completion_token_ids"]
     )
+
+
+def test_rejected_turn_is_context_for_later_calls(server, monkeypatch):
+    complete = _TokenEngine.completion
+
+    async def missing_logprobs(engine, request):
+        response = await complete(engine, request)
+        if engine.turn == 2:
+            response["choices"][0]["logprobs"] = None
+        return response
+
+    monkeypatch.setattr(_TokenEngine, "completion", missing_logprobs)
+    session = _mint(server)
+    with TestClient(server.app) as client:
+        for _ in range(3):
+            _chat(client, session.session_id)
+        document = client.get(f"/sessions/{session.session_id}/rollout").json()
+        response = client.get(f"/sessions/{session.session_id}/trace_entries")
+
+    assert any(
+        f.startswith("[FATAL] no_logprobs: turn 1:") for f in document["validation"]
+    )
+    assert document["sequences"][0]["loss_mask"] == [0, 0, 0, 1, 1, 0, 0, 1, 1]
+    assert document["trainable"] is True
+    assert response.status_code == 200
+    first, last = response.json()["entries"]
+    assert first["completion_token_ids"] == [101, 201]
+    assert last["prompt_token_ids"] == [1, 2, 3, 101, 201, 102, 202]
+    assert last["completion_token_ids"] == [103, 203]
+    assert [ids for _, ids, _ in to_turn_records(session.graph, document)] == [
+        [101, 201],
+        [103, 203],
+    ]
+    with pytest.raises(ValueError, match="fatal validation"):
+        to_training_trace(session.graph, document)
+
+    session.findings.append("[FATAL] turn_mismatch: turn 1: inconsistent trace")
+    document = export_session(session)
+    assert document["trainable"] is False
+    with pytest.raises(ValueError, match="fatal validation"):
+        to_trace_entries(session.graph, document)
 
 
 def test_deleting_a_session_releases_it(server):

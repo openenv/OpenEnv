@@ -40,8 +40,15 @@ def test_fatal_session_finding_blocks_export_of_earlier_valid_tokens(convert):
         convert(graph, document)
 
 
-def test_warning_still_allows_training():
-    graph, document = capture_with_finding("[WARN] no_top_logprobs: sampled only")
+@pytest.mark.parametrize(
+    "warning",
+    [
+        "[WARN] no_top_logprobs: sampled only",
+        "[WARN] context_budget_exhausted: upstream mentioned [FATAL]",
+    ],
+)
+def test_warning_still_allows_training(warning):
+    graph, document = capture_with_finding(warning)
 
     assert document["trainable"] is True
     assert to_training_trace(graph, document).turns[0].node_id == "first"
