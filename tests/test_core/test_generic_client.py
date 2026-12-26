@@ -1778,14 +1778,25 @@ class TestForeignLoopReconnect:
     @pytest.mark.parametrize(
         "interruption", [asyncio.CancelledError, asyncio.TimeoutError]
     )
+    @pytest.mark.parametrize("terminal", [None, "step", "reset"])
     async def test_interrupted_reset_keeps_session_lost_guard(
-        self, reset_sockets, interruption
+        self, reset_sockets, interruption, terminal
     ):
         from openenv.core.env_client import SessionLostError
 
         first, replacement = reset_sockets
         async with GenericEnvClient(base_url="http://localhost:8000") as client:
             await client.reset()
+            if terminal:
+                first.recv.return_value = (
+                    '{"type":"observation","data":{"observation":{},"done":true}}'
+                )
+                result = (
+                    await client.step({})
+                    if terminal == "step"
+                    else await client.reset()
+                )
+                assert result.done
             first.recv.side_effect = interruption()
             with pytest.raises(interruption):
                 await client.reset()
@@ -1802,15 +1813,23 @@ class TestForeignLoopReconnect:
             assert replacement.send.await_count == 2
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("reconnect_after_done", [False, True])
     async def test_rejected_reset_on_new_socket_keeps_session_lost_guard(
-        self, reset_sockets
+        self, reset_sockets, reconnect_after_done
     ):
         from openenv.core.env_client import SessionLostError
 
         first, replacement = reset_sockets
         async with GenericEnvClient(base_url="http://localhost:8000") as client:
             await client.reset()
+            if reconnect_after_done:
+                first.recv.return_value = (
+                    '{"type":"observation","data":{"observation":{},"done":true}}'
+                )
+                assert (await client.step({})).done
             first.state = State.CLOSED
+            if reconnect_after_done:
+                await client.connect()
             observation = replacement.recv.return_value
             error = '{"type":"error","data":{"message":"reset failed","code":"EXECUTION_ERROR"}}'
             replacement.recv.side_effect = [error, observation, observation]

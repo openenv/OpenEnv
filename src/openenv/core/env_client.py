@@ -397,8 +397,9 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
         # Strong references for fire-and-forget socket closes (see _receive),
         # so the task isn't garbage-collected mid-close. Discarded on done.
         self._pending_close_tasks: set[asyncio.Task] = set()
-        # The socket that carries the episode started by `reset()`, if one is open.
+        # Remember the last successful reset even between episodes.
         self._episode_ws: Optional[ClientConnection] = None
+        self._episode_done = False
         if base_url is not None:
             self._set_base_url(base_url)
 
@@ -1019,10 +1020,12 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
             "type": "reset",
             "data": kwargs,
         }
-        # Keep the previous episode guarded if this reset loses its socket.
+        # A clean end permits reconnects only until the next reset attempt.
+        self._episode_done = False
         response = await self._send_and_receive(message)
         result = self._parse_result(response.get("data", {}))
-        self._episode_ws = None if result.done else self._ws
+        self._episode_ws = self._ws
+        self._episode_done = result.done
         return result
 
     def step(self, action: ActT, **kwargs: Any) -> Any:
@@ -1049,7 +1052,7 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
         response = await self._send_and_receive(message)
         result = self._parse_result(response.get("data", {}))
         if result.done:
-            self._episode_ws = None
+            self._episode_done = True
         return result
 
     def state(self) -> Any:
@@ -1076,7 +1079,7 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
         does not land on the new session either.
         """
         ws = self._episode_ws
-        if ws is None:
+        if ws is None or self._episode_done:
             return
         if (
             self._ws is not ws
