@@ -9,6 +9,7 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
 from openenv.cli.__main__ import app
 from openenv.cli.commands.init import _resolve_template_path
 from openenv.validation.manifest import NormalizedManifestV2
@@ -98,17 +99,18 @@ def test_init_replaces_template_placeholders(tmp_path: Path) -> None:
     assert "__ENV_CLASS_NAME__" not in env_content
 
 
-def test_init_generates_openenv_yaml(tmp_path: Path) -> None:
+@pytest.mark.parametrize("env_name", ["test_env", "off", "null"])
+def test_init_generates_openenv_yaml(
+    tmp_path: Path, env_name: str, monkeypatch
+) -> None:
     """Test that openenv.yaml is generated correctly."""
-    env_name = "test_env"
+    monkeypatch.setattr(
+        "openenv.cli.commands.init._generate_uv_lock", lambda path: True
+    )
     env_dir = tmp_path / env_name
 
-    old_cwd = os.getcwd()
-    try:
-        os.chdir(str(tmp_path))
-        result = runner.invoke(app, ["init", env_name], input="\n")
-    finally:
-        os.chdir(old_cwd)
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["init", env_name], input="\n")
 
     assert result.exit_code == 0
 
@@ -116,7 +118,7 @@ def test_init_generates_openenv_yaml(tmp_path: Path) -> None:
     assert yaml_file.exists()
 
     yaml_content = yaml_file.read_text()
-    assert f"name: {env_name}" in yaml_content
+    assert OpenEnvYamlParser().parse(env_dir).name == env_name
     assert "type: space" in yaml_content
     assert "runtime: fastapi" in yaml_content
     assert "app: server.app:app" in yaml_content
