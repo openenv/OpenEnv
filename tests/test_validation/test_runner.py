@@ -204,12 +204,48 @@ def test_missing_resource_is_reported_as_a_manifest_error(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("field", "value"), [("cpu", "1.0"), ("episode_timeout_s", "60.0")]
+    ("declared", "infinite", "field"),
+    [
+        ("cpu: 1.0", "cpu: .inf", "resources.cpu"),
+        (
+            "episode_timeout_s: 60.0",
+            "episode_timeout_s: .inf",
+            "resources.episode_timeout_s",
+        ),
+        ("range: [0.0, 1.0]", "range: [0.0, .inf]", "reward.range"),
+        ("range: [0.0, 1.0]", "range: [-.inf, 1.0]", "reward.range"),
+        ("oracle_tolerance: 0.0", "oracle_tolerance: .inf", "reward.oracle_tolerance"),
+        ("floor_margin: 0.5", "floor_margin: .inf", "reward.floor_margin"),
+        (
+            "floor_margin: 0.5",
+            "floor_margin: 0.5\n    variance_tolerance: .inf",
+            "reward.variance_tolerance",
+        ),
+    ],
 )
-def test_infinite_resource_produces_valid_failure_report(tmp_path, field, value):
+def test_infinite_declaration_produces_valid_failure_report(
+    tmp_path, declared, infinite, field
+):
     src = (FIXTURES / "served_min_pass" / "openenv.yaml").read_text()
+    assert declared in src
+    (tmp_path / "openenv.yaml").write_text(src.replace(declared, infinite))
+
+    report = run_validation(tmp_path, max_level=Level.STATIC)
+
+    assert report.verdict is Verdict.FAIL
+    assert ValidationReport.model_validate_json(report.model_dump_json()) == report
+    result = next(r for r in report.results if r.check_id == "static.manifest")
+    assert result.evidence == [f"{field} must be finite"]
+
+
+@pytest.mark.parametrize("weights", ["!!set {.inf: null}", "{.nan: 0.25}"])
+def test_nonfinite_judge_set_member_or_mapping_key(tmp_path, weights):
+    src = (FIXTURES / "served_min_pass" / "openenv.yaml").read_text()
+    src = src.replace("  reward:", "  reward:\n    variance_tolerance: 0.1")
+    src = src.replace("  capabilities:", "  capabilities:\n    llm_judged: true")
     (tmp_path / "openenv.yaml").write_text(
-        src.replace(f"{field}: {value}", f"{field}: .inf")
+        src + '  judge:\n    model: local\n    version: "1"\n    params:\n'
+        f"      weights: {weights}\n"
     )
 
     report = run_validation(tmp_path, max_level=Level.STATIC)
@@ -217,7 +253,7 @@ def test_infinite_resource_produces_valid_failure_report(tmp_path, field, value)
     assert report.verdict is Verdict.FAIL
     assert ValidationReport.model_validate_json(report.model_dump_json()) == report
     result = next(r for r in report.results if r.check_id == "static.manifest")
-    assert result.evidence == [f"resources.{field} must be finite"]
+    assert result.evidence == ["judge.params.weights must be finite"]
 
 
 def test_ambiguous_package_raises_signature_error():
