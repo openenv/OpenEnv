@@ -441,6 +441,10 @@ them as an SFT-ready `results.jsonl`. The teacher can be a hosted provider
 (`--provider openai|anthropic`) or any self-hosted OpenAI-compatible server
 such as vLLM, TGI or Ollama via `--llm-endpoint`.
 
+The default scripted teacher picks the first legal OpenSpiel move. For Reasoning
+Gym, pass `--model` with a hosted provider or `--llm-endpoint` so the teacher
+can submit an answer.
+
 ```bash
 # Scripted teacher, no API key needed
 openenv collect openspiel:tic_tac_toe --base-url http://localhost:8001 \
