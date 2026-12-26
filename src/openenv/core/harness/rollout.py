@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import math
 from abc import ABC, abstractmethod
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import (
     Any,
@@ -418,6 +419,11 @@ class StepEnvSessionAdapter(ResourceSession):
         try:
             self._initial_result: StepResult[Any] = self._client.reset(**reset_payload)
             self._last_state = self._read_state()
+        except KeyboardInterrupt:
+            # Preserve the interrupt if closing the unfinished session fails.
+            with suppress(Exception):
+                self.close()
+            raise
         except Exception:
             self.close()
             raise
