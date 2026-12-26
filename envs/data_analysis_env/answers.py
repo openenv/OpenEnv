@@ -60,6 +60,9 @@ def _clean(value: str) -> str:
             marker, body = wrapped.groups()
             if marker in body or not body.strip():
                 break
+            # Inside another wrapper, __name__ is a literal identifier.
+            if inner != label and marker == "__" and body.isidentifier():
+                break
             inner = body.strip()
             if marker.startswith("`"):
                 break
