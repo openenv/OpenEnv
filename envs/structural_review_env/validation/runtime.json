@@ -1,0 +1,8 @@
+{
+  "plan_schema_version": "1",
+  "reset": {"episode_id": "structural_review_env-smoke", "seed": 0},
+  "actions": [
+    {"type": "call_tool", "tool_name": "calculate", "arguments": {"expression": "0.33 * sqrt(30)"}},
+    {"type": "call_tool", "tool_name": "submit_review", "arguments": {"answer": "{}"}}
+  ]
+}

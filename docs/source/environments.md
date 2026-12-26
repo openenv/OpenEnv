@@ -412,5 +412,12 @@ The OpenEnv community has built a catalog of ready-to-run environments that cove
         <a href="https://github.com/KyleClouthier/secondstrike-openenv" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">💻 Code</a>
       </div>
     </div>
+    <div class="border dark:border-gray-700 p-5 rounded-lg shadow">
+      <div class="font-bold mb-2">Structural Review</div>
+      <p class="text-sm">Check structural engineering calculations as an engineer does before signing them: expert tasks and generated punching shear reviews, scored against an answer key with safety verdicts as gates.</p>
+      <div class="flex gap-2 mt-3">
+        <a href="environments/structural_review" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">📄 Docs</a>
+      </div>
+    </div>
   </div>
 </div>
