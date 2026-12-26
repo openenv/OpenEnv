@@ -166,6 +166,10 @@ class _MCPConnection:
 # ---------------------------------------------------------------------------
 # ScenarioProcess
 # ---------------------------------------------------------------------------
+class FailedToolList(list[dict]):
+    """Empty list returned on discovery failure, distinct from a cacheable result."""
+
+
 class ScenarioProcess:
     """Manages a single sub-environment subprocess with persistent MCP connection."""
 
@@ -333,7 +337,7 @@ class ScenarioProcess:
             )
         except Exception as e:
             logger.error(f"Failed to list MCP tools: {e}")
-            return []
+            return FailedToolList()
 
     def call_tool(
         self, tool_name: str, arguments: dict, timeout: float = 30.0

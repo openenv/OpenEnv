@@ -20,7 +20,7 @@ from openenv.core.env_server.types import Action, State
 from ..models import AWMListToolsObservation, AWMObservation
 from .data_loader import AWMDataLoader, normalize_scenario_name
 from .db_manager import cleanup_session_dir, create_database, save_snapshot
-from .scenario_manager import ScenarioProcess
+from .scenario_manager import FailedToolList, ScenarioProcess
 from .session_registry import registry as _registry
 from .verifier import run_llm_judge, run_verifier
 from .config import DEFAULT_REWARD_CONFIG
@@ -275,7 +275,8 @@ class AWMEnvironment(Environment):
         tool_error: str | None = None
         try:
             tools = self._process.list_tools()
-            self._tools_cache = tools
+            if not isinstance(tools, FailedToolList):
+                self._tools_cache = tools
         except Exception as e:
             tool_error = str(e)
             logger.warning(f"Failed to list tools on startup: {e}")
@@ -348,7 +349,7 @@ class AWMEnvironment(Environment):
 
     def _handle_list_tools(self) -> AWMListToolsObservation:
         """Return tools from the sub-environment (cached)."""
-        if not self._process.is_running:
+        if not self._reset_ok or not self._process.is_running:
             obs = AWMListToolsObservation(
                 tools=[],
                 error="Sub-environment is not running. Call reset() first.",
@@ -384,6 +385,8 @@ class AWMEnvironment(Environment):
 
         try:
             raw_tools = self._process.list_tools()
+            if isinstance(raw_tools, FailedToolList):
+                raise RuntimeError("MCP tool discovery failed")
             self._tools_cache = raw_tools
             tools = [
                 Tool(
