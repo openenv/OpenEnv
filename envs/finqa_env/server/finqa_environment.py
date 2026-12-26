@@ -142,7 +142,7 @@ class FinQAEnvironment(MCPEnvironment):
         if not os.path.isfile(csv_path):
             raise FileNotFoundError(f"Benchmark file not found: {csv_path}")
 
-        df = pd.read_csv(csv_path)
+        df = pd.read_csv(csv_path, dtype={"id": str, "answer": str})
 
         questions = []
         for _, row in df.iterrows():
