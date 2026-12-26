@@ -362,6 +362,13 @@ The OpenEnv community has built a catalog of ready-to-run environments that cove
         <a href="environments/sql_optim" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">📄 Docs</a>
       </div>
     </div>
+    <div class="border dark:border-gray-700 p-5 rounded-lg shadow">
+      <div class="font-bold mb-2">SQL Dedupe</div>
+      <p class="text-sm"><code>sql_dedupe_env</code> is a SQL tool-use task: the agent merges duplicate customer accounts in a freshly generated SQLite shop database by written business rules, moves their orders and addresses, and adds a unique email index; it is graded against a reference migration on a copy the agent cannot reach.</p>
+      <div class="flex gap-2 mt-3">
+        <a href="environments/sql_dedupe" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">📄 Docs</a>
+      </div>
+    </div>
   </div>
 </div>
 
