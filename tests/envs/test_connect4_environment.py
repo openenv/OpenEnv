@@ -8,6 +8,21 @@ from connect4_env import Connect4Action
 from connect4_env.server.connect4_environment import Connect4Environment
 
 
+def test_step_async_drops_one_piece_per_turn():
+    env = Connect4Environment()
+    env.reset(episode_id="async-game")
+    action = Connect4Action(column=3)
+
+    first = asyncio.run(env.step_async(action))
+    second = asyncio.run(env.step_async(action, timeout_s=1.0))
+
+    assert first.board[-1][3] == 1
+    assert second.board[-2][3] == -1
+    assert env.state.next_player == 1
+    assert env.state.step_count == 2
+    assert env.state.episode_id == "async-game"
+
+
 class TestResetSeed:
     """reset(seed=..., episode_id=...) must be accepted.
 
