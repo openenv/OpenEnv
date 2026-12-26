@@ -345,7 +345,8 @@ class GitServerClient:
         Fast reset of workspace to base state (optimized for task resets).
 
         This is much faster than re-cloning. It:
-        1. Drops uncommitted changes, untracked files and any unfinished merge or rebase
+        1. Drops uncommitted changes, untracked files and any unfinished merge, rebase,
+           cherry-pick or revert
         2. Checks out the target commit
         3. Resets to that commit (hard), as it is on the server when it is a branch
 
@@ -375,9 +376,16 @@ class GitServerClient:
         )
 
         # Drop what the last episode left behind first: git refuses to check out over
-        # uncommitted changes, untracked files or unresolved conflicts. `rebase --quit`
-        # fails when no rebase is in progress, which is fine.
-        for args in (["rebase", "--quit"], ["reset", "--hard"], ["clean", "-fdx"]):
+        # uncommitted changes, untracked files or unresolved conflicts, and an unfinished
+        # rebase, cherry-pick or revert of several commits outlives `reset --hard`. Each
+        # `--quit` fails when that operation is not in progress, which is fine.
+        for args in (
+            ["rebase", "--quit"],
+            ["cherry-pick", "--quit"],
+            ["revert", "--quit"],
+            ["reset", "--hard"],
+            ["clean", "-fdx"],
+        ):
             subprocess.run(
                 ["git", *args],
                 cwd=str(repo_path),

@@ -227,6 +227,11 @@ def cloned_repo(tmp_path, monkeypatch):
         pytest.param(["rm --cached file.txt"], id="untracked"),
         pytest.param(["merge origin/feature"], id="merge-conflict"),
         pytest.param(["rebase origin/feature"], id="rebase-conflict"),
+        # Picking or reverting several commits leaves .git/sequencer behind on a conflict.
+        pytest.param(
+            ["cherry-pick origin/feature origin/main"], id="cherry-pick-conflict"
+        ),
+        pytest.param(["revert --no-edit HEAD~1 HEAD"], id="revert-conflict"),
         pytest.param(
             ["checkout feature", "rm file.txt", "commit -m agent"], id="other-branch"
         ),
@@ -246,4 +251,4 @@ def test_reset_workspace_drops_the_last_episode(cloned_repo, commands, target):
     _, status, _ = client.execute_git_command("status --porcelain", "cloned")
     assert status == ""
     _, status, _ = client.execute_git_command("status", "cloned")
-    assert "rebase in progress" not in status
+    assert "in progress" not in status
