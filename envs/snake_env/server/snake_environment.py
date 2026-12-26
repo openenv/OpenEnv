@@ -223,6 +223,8 @@ class SnakeEnvironment(Environment):
         # Wrap with our custom SingleAgent wrapper
         self.env = SingleAgentWrapper(self.base_env)
 
+        self._final_observation: Optional[SnakeObservation] = None
+
         # Track episode statistics
         self._episode_score = 0.0
         self._episode_fruits = 0
@@ -297,6 +299,7 @@ class SnakeEnvironment(Environment):
 
         # Reset the marlenv environment
         obs = self.env.reset()
+        self._final_observation = None
 
         # Convert observation to list format
         obs_list = obs.tolist() if isinstance(obs, np.ndarray) else obs
@@ -326,6 +329,9 @@ class SnakeEnvironment(Environment):
         Returns:
             SnakeObservation with the result of the action
         """
+        if self._final_observation is not None:
+            return self._final_observation.model_copy(deep=True)
+
         self._state.step_count += 1
 
         # Execute action in marlenv
@@ -352,7 +358,7 @@ class SnakeEnvironment(Environment):
             else self._episode_kills
         )
 
-        return SnakeObservation(
+        observation = SnakeObservation(
             grid=grid,
             observation=obs_list,
             episode_score=self._episode_score,
@@ -364,6 +370,9 @@ class SnakeEnvironment(Environment):
             reward=float(reward),
             metadata={"info": _json_safe(info)},
         )
+        if done:
+            self._final_observation = observation.model_copy(deep=True)
+        return observation
 
     @property
     def state(self) -> State:
