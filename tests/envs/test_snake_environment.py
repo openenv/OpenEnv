@@ -6,11 +6,35 @@ import asyncio
 
 import numpy as np
 import pytest
+from pydantic import ValidationError
 
 pytest.importorskip("marlenv")
 
 from snake_env.models import SnakeAction
 from snake_env.server.snake_environment import SnakeEnvironment
+
+
+@pytest.mark.parametrize("invalid_action", [-1, 99])
+def test_snake_action_rejects_out_of_range(invalid_action):
+    with pytest.raises(ValidationError):
+        SnakeAction(action=invalid_action)
+
+
+@pytest.mark.parametrize("valid_action", range(5))
+def test_snake_action_accepts_valid_range(valid_action):
+    assert SnakeAction(action=valid_action).action == valid_action
+
+
+def test_snake_noop_does_not_farm_positive_reward():
+    env = SnakeEnvironment(height=10, width=10)
+    env.reset(seed=7)
+    total = 0.0
+    for _ in range(50):
+        obs = env.step(SnakeAction(action=0))
+        total += obs.reward
+        if obs.done:
+            break
+    assert total <= 0.0
 
 
 def test_snake_web_playground():

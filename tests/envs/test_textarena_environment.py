@@ -73,6 +73,32 @@ def test_wordle_reset_clears_accumulated_state():
     assert obs2.prompt == obs3.prompt
 
 
+def test_snapshot_strips_oracle_game_state_keys():
+    env = object.__new__(TextArenaEnvironment)
+    env._last_reward_signals = {}
+    env._ta_env = SimpleNamespace(
+        state=SimpleNamespace(
+            turn=1,
+            game_state={
+                "secret_word": "crane",
+                "ground_truth": {"red": 0.1},
+                "guess_history": [],
+            },
+            logs=[],
+            rewards=None,
+            done=False,
+            role_mapping={},
+            game_info={},
+            step_info={},
+        )
+    )
+    snapshot = env._snapshot_state()
+    assert env._ta_env.state.game_state["secret_word"] == "crane"
+    assert "secret_word" not in snapshot["game_state"]
+    assert "ground_truth" not in snapshot["game_state"]
+    assert snapshot["game_state"]["guess_history"] == []
+
+
 def test_wordle_reset_clears_reward_signals_from_raw_state():
     pytest.importorskip("textarena", reason="textarena not installed")
     env = TextArenaEnvironment(env_id="Wordle-v0", num_players=1)
@@ -144,13 +170,34 @@ def test_reset_without_seed_still_varies():
     assert len(words) > 1, "unseeded resets should not be deterministic"
 
 
+def _dumped_state_has_secret_word(state_dump: dict) -> bool:
+    return "secret_word" in json.dumps(state_dump)
+
+
+def test_wordle_state_never_exposes_secret_word():
+    """Public ``state()`` snapshots must not leak the oracle answer."""
+    pytest.importorskip("textarena", reason="textarena not installed")
+    env = TextArenaEnvironment(env_id="Wordle-v0", num_players=1)
+    env.reset()
+    after_reset = env.state.model_dump()
+    assert "secret_word" not in after_reset.get("raw_state", {}).get("game_state", {})
+    assert not _dumped_state_has_secret_word(after_reset)
+    # Server-side grading still has the real secret.
+    secret = _secret_word(env)
+    obs = env.step(TextArenaAction(message=f"[{secret}]"))
+    assert obs.done and obs.reward == 1.0
+    after_win = env.state.model_dump()
+    assert "secret_word" not in after_win.get("raw_state", {}).get("game_state", {})
+    assert not _dumped_state_has_secret_word(after_win)
+
+
 def test_wordle_reports_how_the_game_ended():
     pytest.importorskip("textarena", reason="textarena not installed")
     env = TextArenaEnvironment(env_id="Wordle-v0", num_players=1)
 
     obs = env.reset()
     previous = obs.messages[0].content
-    secret = env.state.raw_state["game_state"]["secret_word"]
+    secret = _secret_word(env)
     obs = env.step(TextArenaAction(message=f"[{secret}]"))
     assert obs.done and obs.reward == 1.0
     # TRL's Wordle and multi-env clients diff the first cumulative message.
@@ -166,7 +213,7 @@ def test_wordle_reports_how_the_game_ended():
     assert board.count("var(--color-accent);color") == 5
 
     obs = env.reset()
-    secret = env.state.raw_state["game_state"]["secret_word"]
+    secret = _secret_word(env)
     for word in ["crane", "table", "chair", "house", "plant", "stone", "river"]:
         if word == secret:
             continue

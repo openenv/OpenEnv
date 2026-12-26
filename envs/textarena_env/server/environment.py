@@ -63,6 +63,10 @@ _WORDLE_TILES = {
     "-": "",
 }
 
+# TextArena keeps oracle answers in ``game_state`` for grading. Public ``state()``
+# snapshots must not expose them to clients (agents, eval harnesses, WebSocket).
+_GAME_STATE_ORACLE_KEYS = frozenset({"secret_word", "ground_truth"})
+
 
 def _ensure_nltk_data() -> None:
     """Download NLTK data once per process."""
@@ -487,11 +491,22 @@ class TextArenaEnvironment(Environment):
                 return float(rewards[0])
         return 0.0
 
+    def _public_game_state(self, game_state: Dict[str, Any]) -> Dict[str, Any]:
+        """Copy of ``game_state`` without oracle keys used for server-side grading."""
+        if not game_state:
+            return {}
+        return {
+            key: value
+            for key, value in game_state.items()
+            if key not in _GAME_STATE_ORACLE_KEYS
+        }
+
     def _snapshot_state(self) -> Dict[str, Any]:
         state = self._ta_env.state
+        live_game_state = getattr(state, "game_state", {}) or {}
         snapshot: Dict[str, Any] = {
             "turn": getattr(state, "turn", 0),
-            "game_state": getattr(state, "game_state", {}),
+            "game_state": self._public_game_state(live_game_state),
             "logs": list(getattr(state, "logs", [])),
             "rewards": getattr(state, "rewards", None),
             "done": getattr(state, "done", False),

@@ -14,7 +14,7 @@ based on marlenv's Snake-v1. Multiple snakes battle on a fixed size grid map.
 from typing import Any, Dict, List, Optional
 
 from openenv.core.env_server.types import Action, Observation
-from pydantic import Field
+from pydantic import Field, field_validator
 
 
 class SnakeAction(Action):
@@ -36,11 +36,13 @@ class SnakeAction(Action):
             4 = up
     """
 
-    action: int
+    action: int = Field(ge=0, le=4)
 
-    def __post_init__(self):
-        """Ensure action is converted to int (handles string inputs from web interface)."""
-        self.action = int(self.action)
+    @field_validator("action", mode="before")
+    @classmethod
+    def _coerce_action(cls, value: object) -> int:
+        """Coerce web form values to int before range validation."""
+        return int(value)  # type: ignore[arg-type]
 
 
 class SnakeObservation(Observation):
