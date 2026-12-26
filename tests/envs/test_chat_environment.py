@@ -71,3 +71,20 @@ def test_chat_reset_and_step_track_episode_id_and_step_count() -> None:
     asyncio.run(env.reset_async(seed=1))
     assert env.state.step_count == 0
     assert env.state.episode_id != episode_id
+
+
+async def test_chat_async_step_appends_each_turn_once() -> None:
+    env = ChatEnvironment(tokenizer=SimpleTokenizer())
+    await env.reset_async(episode_id="conversation")
+
+    first = await env.step_async(ChatAction(tokens=[72, 105]))
+    second = await env.step_async(ChatAction(tokens=[33]), timeout_s=1.0)
+
+    assert first.tokens == [72, 105]
+    assert second.tokens == [72, 105, 33]
+    assert second.messages == [
+        {"role": "assistant", "content": "Hi"},
+        {"role": "assistant", "content": "!"},
+    ]
+    assert env.state.episode_id == "conversation"
+    assert env.state.step_count == 2
