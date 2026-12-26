@@ -52,8 +52,9 @@ def _rows(db: sqlite3.Connection, sql: str):
 
 def _has_unique_email_index(db: sqlite3.Connection) -> bool:
     try:
-        idx = {r[1]: r[2] for r in db.execute("PRAGMA index_list(users)")}
-        if idx.get("users_email_unique") != 1:
+        # PRAGMA index_list returns (seq, name, unique, origin, partial)
+        idx = {r[1]: (r[2], r[4]) for r in db.execute("PRAGMA index_list(users)")}
+        if idx.get("users_email_unique") != (1, 0):
             return False
         cols = [r[2] for r in db.execute("PRAGMA index_info(users_email_unique)")]
         return cols == ["email"]

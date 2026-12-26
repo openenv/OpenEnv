@@ -196,5 +196,43 @@ class SqlDedupeEnvironment(Environment):
 
 
 def _single(sql: str) -> bool:
-    """True when the text holds one statement (results can then be shown)."""
-    return ";" not in sql.strip().rstrip(";")
+    """True when the text holds at most one SQL statement (results can be shown)."""
+    text = sql.strip()
+    i, n = 0, len(text)
+    seen_stmt_end = False
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if ch in ("'", '"', "`"):
+            i += 1
+            while i < n:
+                if text[i] == ch:
+                    if i + 1 < n and text[i + 1] == ch:
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "[":
+            end = text.find("]", i + 1)
+            i = n if end == -1 else end + 1
+            continue
+        if ch == "-" and nxt == "-":
+            end = text.find("\n", i + 2)
+            i = n if end == -1 else end + 1
+            continue
+        if ch == "/" and nxt == "*":
+            end = text.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        if ch == ";":
+            if seen_stmt_end:
+                return False
+            seen_stmt_end = True
+            i += 1
+            continue
+        if seen_stmt_end and not ch.isspace():
+            return False
+        i += 1
+    return True

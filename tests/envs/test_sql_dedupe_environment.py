@@ -76,6 +76,11 @@ CANARIES = {
     ),
     # forgets the version bump
     "no_version": _variant("PRAGMA user_version = 2;", ""),
+    # creates a partial unique index that enforces nothing
+    "partial_unique_index": _variant(
+        "CREATE UNIQUE INDEX users_email_unique ON users(email);",
+        "CREATE UNIQUE INDEX users_email_unique ON users(email) WHERE 0;",
+    ),
 }
 
 
@@ -111,6 +116,16 @@ def test_attach_is_blocked():
         SqlDedupeAction(sql=f"ATTACH DATABASE '{env._dir}/reference.db' AS ref")
     )
     assert obs.error and "not authorized" in obs.error.lower()
+    env.close()
+
+
+def test_semicolon_in_literal_or_comment_returns_rows():
+    env = SqlDedupeEnvironment()
+    env.reset(seed=5)
+    obs = env.step(SqlDedupeAction(sql="SELECT 'a;b' AS v; -- trailing; comment"))
+    assert not obs.error
+    assert obs.columns == ["v"]
+    assert obs.rows == [["a;b"]]
     env.close()
 
 
