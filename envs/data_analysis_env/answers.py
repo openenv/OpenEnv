@@ -48,6 +48,15 @@ def _boxed(text: str) -> Optional[str]:
 
 def _clean(value: str) -> str:
     value = _TEXT_WRAPPER.sub(r"\1", value).strip()
+    if value.endswith("."):
+        # **Answer:** leaves its closing ** before the answer.
+        label = re.sub(r"^[*_]+[ \t]+", "", value[:-1].rstrip())
+        # Unwrap one pair only. Keep `__name__` literal and leave "a", "b" intact.
+        wrapped = re.fullmatch(r"""(\*\*|__|``|[*_`$"'])(.+)\1""", label)
+        if wrapped:
+            marker, body = wrapped.groups()
+            if marker not in body and body.strip():
+                return body.strip()
     # Markdown and LaTeX wrapping around a short answer: **42**, `42`, $42$, "yes".
     for _ in range(3):
         stripped = value.strip().strip("*_`").strip()

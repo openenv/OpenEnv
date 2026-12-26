@@ -99,6 +99,21 @@ def test_grade_answer_edge_cases():
     assert grading.grade_answer(row(atol=float("nan")), GOLD)[0] == 1.0
 
 
+@pytest.mark.parametrize(
+    "text,gold,wrong",
+    [
+        ("Final answer: **Paris**.", "Paris", "Paris**"),
+        ("Answer: region_.", "region_", "region"),
+        ("Answer: `__name__`.", "__name__", "name"),
+        ('Answer: "North", "South".', '"North", "South"', 'North", "South'),
+    ],
+)
+def test_grade_answer_with_trailing_period(text, gold, wrong):
+    candidate = extract_answer(text)
+    assert grading.grade_answer(row(answer=gold), candidate) == (1.0, "exact")
+    assert grading.grade_answer(row(answer=wrong), candidate)[0] == 0.0
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux prctl")
 def test_grader_helper_is_not_dumpable():
     """It holds gold answers: another process of the same uid must not read its memory."""
@@ -129,6 +144,15 @@ def test_model_text_is_never_executed(tmp_path):
         ("<think>Answer: 1</think>Answer: 2", "2"),
         ("<think>never closed Answer: 1", None),
         ("Answer:\n\n  `north, south`", "north, south"),
+        ('Answer: "yes".', "yes"),
+        ('"U.S.".', "U.S."),
+        ("**Answer:** **Paris**.", "Paris"),
+        ("**Answer:** A**.", "A**"),
+        ("Answer: A*.", "A*"),
+        ("Answer: **A***.", "A*"),
+        ("Answer: `region_`.", "region_"),
+        ("Answer: 'North', 'South'.", "'North', 'South'"),
+        ('Answer: "".\nParis', '""'),
         ("42", "42"),
         ("", None),
     ],
