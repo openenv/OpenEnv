@@ -564,6 +564,40 @@ class TestCollectRunner:
 
         assert all(session.closed for session in factory.sessions)
 
+    def test_episode_survives_session_buffer_cleanup(self, tmp_path):
+        class BufferedSession(_FakeSession):
+            def __init__(self):
+                super().__init__()
+                self.moves = ["e4"]
+
+            def call_tool(self, name, arguments):
+                return ToolResult(data={"moves": self.moves}, done=True)
+
+            def verify(self, transcript, final_state=None):
+                return VerifyResult(env_reward=1.0, artifacts={"moves": self.moves})
+
+            def close(self):
+                self.moves.clear()
+                super().close()
+
+        session = BufferedSession()
+        factory = MagicMock(spec=ResourceSessionFactory)
+        factory.create.return_value = session
+        serializer = RolloutSerializer(tmp_path)
+        runner = CollectRunner(
+            session_factory=factory,
+            harness_adapter=_FakeAdapter(),
+            serializer=serializer,
+        )
+
+        result = runner.run(model_step=_noop_model_step, num_episodes=1)
+
+        assert session.closed and not session.moves
+        assert result.num_collected == 1
+        row = json.loads(serializer.results_path.read_text())
+        assert row["tool_trace"][0]["result"]["data"]["moves"] == ["e4"]
+        assert row["artifacts"]["moves"] == ["e4"]
+
     def test_should_keep_filter_drops_episodes(self, tmp_path: Path):
         factory = _FakeFactory(reward_map={0: 1.0, 1: 0.0, 2: 1.0})
         runner = CollectRunner(

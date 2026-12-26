@@ -16,6 +16,7 @@ The serialized schema is designed to be consumed directly by TRL's
 from __future__ import annotations
 
 import asyncio
+import copy
 import functools
 import json
 import threading
@@ -93,18 +94,20 @@ class EpisodeRecord:
         ``verify()`` raises — preserving the "rewards in env" invariant.
         """
         reward = _resolve_env_reward(rollout, verify)
-        return cls(
+        record = cls(
             episode_id=episode_id,
-            messages=[dict(m) for m in rollout.messages],
+            messages=rollout.messages,
             reward=reward,
             done=bool(rollout.done or verify.done),
             tool_trace=_tool_trace_to_plain(rollout),
-            metrics=dict(rollout.metrics),
-            verify_metrics=dict(verify.metrics),
-            artifacts=dict(verify.artifacts),
+            metrics=rollout.metrics,
+            verify_metrics=verify.metrics,
+            artifacts=verify.artifacts,
             task=task,
-            extra=dict(extra or {}),
+            extra=extra or {},
         )
+        # The session may clear nested buffers on close, before filtering and JSONL output.
+        return copy.deepcopy(record)
 
     def to_dict(self) -> dict[str, Any]:
         return json.loads(json.dumps(asdict(self), default=str))
