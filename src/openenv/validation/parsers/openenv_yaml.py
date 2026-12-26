@@ -106,8 +106,9 @@ class OpenEnvYamlParser:
                 ) from exc
 
         try:
-            model = NormalizedManifestV2 if has_execution else NormalizedManifest
-            manifest = model.model_validate(data)
+            if has_execution:
+                return NormalizedManifestV2.model_validate(data)
+            manifest = NormalizedManifest.model_validate(data)
         except ValidationError as exc:
             raise ManifestError(
                 _format_validation_error(exc),
@@ -119,11 +120,12 @@ class OpenEnvYamlParser:
         while pending:
             path, value = pending.pop()
             if isinstance(value, dict):
-                pending.extend(
-                    (f"{path}.{key}" if path else str(key), child)
-                    for key, child in value.items()
-                )
-            elif isinstance(value, (list, tuple)):
+                for key, child in value.items():
+                    # YAML judge parameters can contain numeric keys and sets.
+                    if isinstance(key, float):
+                        pending.append((path, key))
+                    pending.append((f"{path}.{key}" if path else str(key), child))
+            elif isinstance(value, (list, tuple, set)):
                 pending.extend((path, child) for child in value)
             elif isinstance(value, float) and not math.isfinite(value):
                 errors.add(f"{path} must be finite")

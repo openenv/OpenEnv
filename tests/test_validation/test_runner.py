@@ -238,6 +238,24 @@ def test_infinite_declaration_produces_valid_failure_report(
     assert result.evidence == [f"{field} must be finite"]
 
 
+@pytest.mark.parametrize("weights", ["!!set {.inf: null}", "{.nan: 0.25}"])
+def test_nonfinite_judge_set_member_or_mapping_key(tmp_path, weights):
+    src = (FIXTURES / "served_min_pass" / "openenv.yaml").read_text()
+    src = src.replace("  reward:", "  reward:\n    variance_tolerance: 0.1")
+    src = src.replace("  capabilities:", "  capabilities:\n    llm_judged: true")
+    (tmp_path / "openenv.yaml").write_text(
+        src + '  judge:\n    model: local\n    version: "1"\n    params:\n'
+        f"      weights: {weights}\n"
+    )
+
+    report = run_validation(tmp_path, max_level=Level.STATIC)
+
+    assert report.verdict is Verdict.FAIL
+    assert ValidationReport.model_validate_json(report.model_dump_json()) == report
+    result = next(r for r in report.results if r.check_id == "static.manifest")
+    assert result.evidence == ["judge.params.weights must be finite"]
+
+
 def test_ambiguous_package_raises_signature_error():
     with pytest.raises(SignatureError, match="ambiguous"):
         run_validation(FIXTURES / "ambiguous_package", max_level=Level.STATIC)
