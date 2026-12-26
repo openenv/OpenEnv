@@ -446,6 +446,30 @@ class TestEvaluation:
         api.finish(job["job_id"])
         return job
 
+    def test_arithmetic_exact_match(self, monkeypatch, capsys):
+        import runpy
+        from unittest.mock import MagicMock
+
+        task = TASKS["t0_arithmetic_format"]
+        monkeypatch.setenv("POSTTRAIN_SPLIT", "dev")
+        monkeypatch.setenv("POSTTRAIN_SEED", str(task.dev_seed))
+        transformers = MagicMock()
+        monkeypatch.setitem(sys.modules, "transformers", transformers)
+        monkeypatch.setitem(sys.modules, "torch", MagicMock())
+        transformers.AutoModelForCausalLM.from_pretrained.return_value = (
+            MagicMock(),
+            {"missing_keys": [], "unexpected_keys": [], "mismatched_keys": []},
+        )
+        tokenizer = transformers.AutoTokenizer.from_pretrained.return_value
+        # The first three dev sums are 155, 14 and 85. Only the first reply
+        # matches the requested text after stripping whitespace.
+        tokenizer.decode.side_effect = [" #### 155\n", "#### 014", "#### ８５"] + [
+            "no answer"
+        ] * 47
+        runpy.run_path(str(task.eval_script_path))
+        result = json.loads(capsys.readouterr().out.removeprefix(SCORE_MARKER))
+        assert result["score"] == result["metrics"]["accuracy"] == 1 / 50
+
     def test_dev_evaluate_mounts_the_artifact_read_only_and_reads_the_score(
         self, env, api
     ):
