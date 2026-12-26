@@ -348,7 +348,17 @@ class WeightedSum(Rubric):
                 for task in async_tasks:
                     task.cancel()
                 # Observe the group exception as well as draining the children.
-                await asyncio.gather(group, *async_tasks, return_exceptions=True)
+                drain = asyncio.gather(group, *async_tasks, return_exceptions=True)
+                # A later cancellation must not interrupt child cleanup or let
+                # the caller reset the rubrics while that cleanup is running.
+                cancelled = None
+                while not drain.done():
+                    try:
+                        await asyncio.shield(drain)
+                    except asyncio.CancelledError as exc:
+                        cancelled = exc
+                if cancelled is not None:
+                    raise cancelled
                 raise
             for i, score in zip(async_indices, async_scores):
                 scores[i] = score

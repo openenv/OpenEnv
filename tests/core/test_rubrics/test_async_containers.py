@@ -216,10 +216,15 @@ class TestAsyncWeightedSum:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("failure", ["exception", "child_cancel", "parent_cancel"])
-    async def test_weighted_sum_drains_siblings_on_failure(self, failure):
+    @pytest.mark.parametrize("cancel_during_cleanup", [False, True])
+    async def test_weighted_sum_drains_siblings_on_failure(
+        self, failure, cancel_during_cleanup
+    ):
         """A failed evaluation must finish cleanup before the next reset."""
         started = asyncio.Event()
         release = asyncio.Event()
+        cleaning = asyncio.Event()
+        finish_cleanup = asyncio.Event()
         cleaned_up = asyncio.Event()
 
         class Slow(Rubric):
@@ -230,9 +235,8 @@ class TestAsyncWeightedSum:
                         await release.wait()
                         return 0.2
                     finally:
-                        # A second cancellation would interrupt async cleanup.
-                        await asyncio.sleep(0)
-                        await asyncio.sleep(0)
+                        cleaning.set()
+                        await finish_cleanup.wait()
                         cleaned_up.set()
                 return 0.8
 
@@ -254,7 +258,18 @@ class TestAsyncWeightedSum:
             if failure == "parent_cancel":
                 await asyncio.wait_for(started.wait(), timeout=5)
                 task.cancel()
-            error = LookupError if failure == "exception" else asyncio.CancelledError
+            await asyncio.wait_for(cleaning.wait(), timeout=5)
+            if cancel_during_cleanup:
+                for _ in range(2):
+                    task.cancel()
+                    await asyncio.sleep(0)
+                    assert not task.done()
+            finish_cleanup.set()
+            error = (
+                LookupError
+                if failure == "exception" and not cancel_during_cleanup
+                else asyncio.CancelledError
+            )
             with pytest.raises(error):
                 await asyncio.wait_for(task, timeout=5)
             assert cleaned_up.is_set()
@@ -262,6 +277,7 @@ class TestAsyncWeightedSum:
             assert await rubric("second", None) == pytest.approx(0.8)
             assert slow.last_score == pytest.approx(0.8)
         finally:
+            finish_cleanup.set()
             release.set()
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
