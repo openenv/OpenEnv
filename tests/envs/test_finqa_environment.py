@@ -552,6 +552,31 @@ class TestMultiValueThousandsSeparators:
         assert compute_reward("250,300,450", gt) == 0.0
 
 
+class TestMultiBoxYearKeyMatching:
+    r"""Multi-box year-labeled keys match by year, not by position (#1971)."""
+
+    def test_reordered_reply_matches(self):
+        gt = r"2024: \boxed{0.632}, 2023: \boxed{1.074}"
+        assert compute_reward("2023: 1.074, 2024: 0.632", gt) == 1.0
+        assert compute_reward("2024: 0.632, 2023: 1.074", gt) == 1.0
+        assert compute_reward(r"2023: \boxed{1.074}, 2024: \boxed{0.632}", gt) == 1.0
+
+    def test_wrong_year_labels_fail(self):
+        gt = r"2024: \boxed{0.632}, 2023: \boxed{1.074}"
+        assert compute_reward("2023: 0.632, 2024: 1.074", gt) == 0.0
+        assert compute_reward("2022: 0.632, 2023: 1.074", gt) == 0.0
+
+    def test_unlabeled_reply_falls_back_to_position(self):
+        gt = r"2024: \boxed{0.632}, 2023: \boxed{1.074}"
+        assert compute_reward("0.632, 1.074", gt) == 1.0
+        assert compute_reward("1.074, 0.632", gt) == 0.0
+
+    def test_reordered_reply_with_thousands_separators(self):
+        gt = r"2022: \boxed{-3514}, 2023: \boxed{1424}, 2024: \boxed{7425}"
+        assert compute_reward("2024: 7,425, 2022: -3,514, 2023: 1,424", gt) == 1.0
+        assert compute_reward("2024: -3,514, 2022: 7,425, 2023: 1,424", gt) == 0.0
+
+
 # ---------------------------------------------------------------------------
 # Integration tests (require downloaded data)
 # ---------------------------------------------------------------------------

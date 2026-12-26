@@ -216,7 +216,11 @@ def _values_match(
     tolerance: float,
     max_absolute_diff: float,
 ) -> bool:
-    """Compare predicted values with ground truth values pairwise, in order."""
+    """Compare predicted values with ground truth values pairwise, in order.
+
+    Year-labeled multi-box keys are matched by year in ``compute_reward`` before
+    falling back to this positional comparison.
+    """
     if len(pred_values) != len(truth_values):
         return False
 
@@ -275,10 +279,43 @@ def compute_reward(
     truth_boxed = extract_all_boxed_answers(ground_truth)
 
     if len(truth_boxed) > 1:
-        # Multiple ground truth values. Split the prediction by comma/semicolon,
-        # then retry with thousands separators kept inside their numbers
-        # ("-3,514, 1,424") and with the prediction's own \boxed{} values.
+        # Multiple ground truth values. When both key and reply attach a year
+        # label to every value, match strictly by year (order-independent) so
+        # reordered replies pass and swapped years fail.
         pred_text = predicted.strip()
+        truth_unboxed = re.sub(
+            r"\\boxed\{((?:[^{}]|\{[^{}]*\})+)\}", r"\1", ground_truth
+        )
+        pred_unboxed = re.sub(r"\\boxed\{((?:[^{}]|\{[^{}]*\})+)\}", r"\1", pred_text)
+        truth_pairs = _split_multi_value(_strip_thousands_separators(truth_unboxed))
+        pred_pairs = _split_multi_value(_strip_thousands_separators(pred_unboxed))
+        if (
+            len(truth_pairs) == len(truth_boxed)
+            and all(k is not None for k, _ in truth_pairs)
+            and len(pred_pairs) == len(truth_boxed)
+            and all(k is not None for k, _ in pred_pairs)
+        ):
+            truth_keys = [k for k, _ in truth_pairs]
+            pred_keys = [k for k, _ in pred_pairs]
+            if (
+                len(set(truth_keys)) == len(truth_keys)
+                and len(set(pred_keys)) == len(pred_keys)
+                and set(truth_keys) == set(pred_keys)
+            ):
+                truth_map = {k: v for k, v in truth_pairs}
+                pred_map = {k: v for k, v in pred_pairs}
+                for key in truth_map:
+                    p, t = pred_map[key], truth_map[key]
+                    if not compare_single_values(
+                        p, t, "", "", tolerance, max_absolute_diff
+                    ):
+                        return 0.0
+                return 1.0
+            return 0.0
+
+        # Otherwise fall back to positional matching. Retry with thousands
+        # separators kept inside their numbers ("-3,514, 1,424") and with the
+        # prediction's own \boxed{} values.
         candidates = [
             re.split(r"[,;]\s*", pred_text),
             re.split(r"[,;]\s*", _strip_thousands_separators(pred_text)),
