@@ -64,7 +64,8 @@ _WORDLE_TILES = {
 }
 
 # TextArena keeps oracle answers in ``game_state`` for grading. Public ``state()``
-# snapshots must not expose them to clients (agents, eval harnesses, WebSocket).
+# snapshots hide them while the episode is active; once ``done`` they are included
+# so eval harnesses can record the answer (Wordle reveals it at game end anyway).
 _GAME_STATE_ORACLE_KEYS = frozenset({"secret_word", "ground_truth"})
 
 
@@ -491,10 +492,14 @@ class TextArenaEnvironment(Environment):
                 return float(rewards[0])
         return 0.0
 
-    def _public_game_state(self, game_state: Dict[str, Any]) -> Dict[str, Any]:
-        """Copy of ``game_state`` without oracle keys used for server-side grading."""
+    def _public_game_state(
+        self, game_state: Dict[str, Any], *, done: bool
+    ) -> Dict[str, Any]:
+        """Snapshot of ``game_state`` for clients; oracle keys hidden until ``done``."""
         if not game_state:
             return {}
+        if done:
+            return dict(game_state)
         return {
             key: value
             for key, value in game_state.items()
@@ -504,12 +509,13 @@ class TextArenaEnvironment(Environment):
     def _snapshot_state(self) -> Dict[str, Any]:
         state = self._ta_env.state
         live_game_state = getattr(state, "game_state", {}) or {}
+        done = bool(getattr(state, "done", False))
         snapshot: Dict[str, Any] = {
             "turn": getattr(state, "turn", 0),
-            "game_state": self._public_game_state(live_game_state),
+            "game_state": self._public_game_state(live_game_state, done=done),
             "logs": list(getattr(state, "logs", [])),
             "rewards": getattr(state, "rewards", None),
-            "done": getattr(state, "done", False),
+            "done": done,
             "role_mapping": getattr(state, "role_mapping", {}),
             "game_info": getattr(state, "game_info", {}),
             "step_info": getattr(state, "step_info", {}),
