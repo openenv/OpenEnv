@@ -25,6 +25,31 @@ _ANSWER_LINE = re.compile(
 )
 _TEXT_WRAPPER = re.compile(r"\\(?:text|textbf|mathrm|mathbf)\{([^{}]*)\}")
 
+# A nested __word__ can be emphasis or a literal Python name. Keep common
+# special names stable across Python versions. Backticks preserve any literal.
+_LITERAL_DUNDERS = {
+    "__all__",
+    "__call__",
+    "__class__",
+    "__dict__",
+    "__doc__",
+    "__file__",
+    "__getattr__",
+    "__getitem__",
+    "__init__",
+    "__iter__",
+    "__len__",
+    "__main__",
+    "__module__",
+    "__name__",
+    "__new__",
+    "__package__",
+    "__path__",
+    "__repr__",
+    "__str__",
+    "__version__",
+}
+
 
 def _boxed(text: str) -> Optional[str]:
     """Content of the last \\boxed{...}, braces balanced, or None if there is none or it never closes."""
@@ -60,8 +85,12 @@ def _clean(value: str) -> str:
             marker, body = wrapped.groups()
             if marker in body or not body.strip():
                 break
-            # Inside another wrapper, __name__ is a literal identifier.
-            if inner != label and marker == "__" and body.isidentifier():
+            if (
+                inner != label
+                and marker == "__"
+                and body.isidentifier()
+                and (inner in _LITERAL_DUNDERS or re.search(r"[_\d]", body))
+            ):
                 break
             inner = body.strip()
             if marker.startswith("`"):
