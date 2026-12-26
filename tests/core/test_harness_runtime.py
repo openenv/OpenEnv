@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from openenv.core.client_types import StepResult
@@ -134,6 +135,26 @@ class TestStepEnvSessionAdapter:
 
         session.close()
         assert env.closed is True
+
+    @pytest.mark.parametrize("stage", ["reset", "state"])
+    @pytest.mark.parametrize("close_fails", [False, True])
+    def test_interrupted_initialization_closes_client(self, stage, close_fails):
+        env = Mock(spec=FakeSyncEnv)
+        interrupt = KeyboardInterrupt()
+        getattr(env, stage).side_effect = interrupt
+        if close_fails:
+            env.close.side_effect = RuntimeError("cleanup failed")
+
+        with pytest.raises(KeyboardInterrupt) as exc:
+            StepEnvSessionAdapter(
+                client=env,
+                tool_specs=[],
+                action_builder=lambda name, arguments: None,
+                initial_messages_builder=lambda result, task: [],
+            )
+
+        assert exc.value is interrupt
+        env.close.assert_called_once_with()
 
     def test_session_uses_custom_verify_builder(self):
         env = FakeSyncEnv()
