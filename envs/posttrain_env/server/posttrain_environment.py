@@ -206,8 +206,11 @@ class PostTrainEnvironment(MCPEnvironment):
             Args:
                 job_id: Id returned by `jobs_submit` or `dev_evaluate`.
             """
+            broker = self._episode()[0]
             return self._call(
-                lambda: self._job_view(self._broker.refresh(self._broker.get(job_id)))
+                lambda: self._job_view(
+                    broker.refresh(broker.get(job_id)), broker=broker
+                )
             )
 
         @mcp.tool
@@ -220,9 +223,10 @@ class PostTrainEnvironment(MCPEnvironment):
                 timeout_s: Seconds to wait before returning the current state.
             """
             wait_s = min(max(timeout_s, 0), self._max_wait_s)
+            broker = self._episode()[0]
             return self._call(
                 lambda: self._job_view(
-                    self._broker.wait(self._broker.get(job_id), wait_s, self._poll_s)
+                    broker.wait(broker.get(job_id), wait_s, self._poll_s), broker=broker
                 )
             )
 
@@ -245,9 +249,11 @@ class PostTrainEnvironment(MCPEnvironment):
             Args:
                 job_id: Id returned by `jobs_submit` or `dev_evaluate`.
             """
+            broker = self._episode()[0]
             return self._call(
                 lambda: self._job_view(
-                    self._broker.cancel(self._broker.get(job_id), "cancelled by agent")
+                    broker.cancel(broker.get(job_id), "cancelled by agent"),
+                    broker=broker,
                 )
             )
 
@@ -549,24 +555,23 @@ class PostTrainEnvironment(MCPEnvironment):
             ).as_dict()
 
     def _budget(self) -> dict:
-        broker = self._broker
+        broker, task, _, _ = self._episode()
         return {
             "remaining_usd": broker.remaining_micro_usd() / 1e6,
-            "budget_usd": self._task.budget_usd,
+            "budget_usd": task.budget_usd,
             "flavors": {
                 f: {"usd_per_hour": broker.rate_micro_usd_per_minute(f) * 60 / 1e6}
-                for f in self._task.flavors
+                for f in task.flavors
             },
-            "max_timeout_minutes": self._task.max_timeout_minutes,
-            "jobs_left": self._task.max_jobs - broker.count("agent"),
-            "dev_evals_left": self._task.max_dev_evals - broker.count("dev_eval"),
-            "dev_evaluate_usd": broker.rate_micro_usd_per_minute(self._task.eval_flavor)
-            * self._task.eval_timeout_minutes
+            "max_timeout_minutes": task.max_timeout_minutes,
+            "jobs_left": task.max_jobs - broker.count("agent"),
+            "dev_evals_left": task.max_dev_evals - broker.count("dev_eval"),
+            "dev_evaluate_usd": broker.rate_micro_usd_per_minute(task.eval_flavor)
+            * task.eval_timeout_minutes
             / 1e6,
         }
 
-    def _job_view(self, job, *, broker=None) -> dict:
-        broker = broker if broker is not None else self._broker
+    def _job_view(self, job, *, broker) -> dict:
         view = job.view()
         if job.role == "agent" and job.state == "succeeded":
             view["artifact"] = {
@@ -577,11 +582,12 @@ class PostTrainEnvironment(MCPEnvironment):
         return view
 
     def _logs(self, job_id: str, tail: int) -> dict:
-        job = self._broker.get(job_id)
+        broker = self._episode()[0]
+        job = broker.get(job_id)
         if job.role != "agent":
             raise BrokerError("not_allowed", "Only your own jobs' logs are readable")
         lines = self._api.fetch_job_logs(
-            job_id=job.job_id, namespace=self._namespace, tail=min(max(tail, 1), 500)
+            job_id=job.job_id, namespace=broker.namespace, tail=min(max(tail, 1), 500)
         )
         return {"job_id": job_id, "logs": "\n".join(lines)[-MAX_LOG_CHARS:]}
 
