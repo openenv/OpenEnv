@@ -1,6 +1,7 @@
 """Parser for the served OpenEnv format (`openenv.yaml`)."""
 
 import math
+from collections.abc import Hashable
 from pathlib import Path
 
 import yaml
@@ -43,7 +44,20 @@ class _ManifestLoader(yaml.SafeLoader):
         for key, _ in node.value:
             if not isinstance(key, yaml.ScalarNode):
                 continue
-            identity = (key.tag, key.value)
+            # SafeLoader handles << and = during merge flattening, not construction.
+            if key.tag == "tag:yaml.org,2002:merge":
+                identity = (key.tag, key.value)
+            elif key.tag == "tag:yaml.org,2002:value":
+                identity = key.value
+            else:
+                identity = self.construct_object(key)
+                if not isinstance(identity, Hashable):
+                    raise yaml.constructor.ConstructorError(
+                        "while constructing a mapping",
+                        node.start_mark,
+                        "found unhashable key",
+                        key.start_mark,
+                    )
             if identity in seen:
                 raise ManifestError(
                     [
