@@ -576,6 +576,27 @@ class TestMultiBoxYearKeyMatching:
         assert compute_reward("2024: 7,425, 2022: -3,514, 2023: 1,424", gt) == 1.0
         assert compute_reward("2024: -3,514, 2022: 7,425, 2023: 1,424", gt) == 0.0
 
+    def test_equivalent_year_range_labels_match(self):
+        gt = r"2022 to 2023: \boxed{0.10}, 2023 to 2024: \boxed{0.25}"
+        assert compute_reward("2022-2023: 0.10, 2023 -> 2024: 0.25", gt) == 1.0
+        assert compute_reward("2023->2024: 0.25, 2022-2023: 0.10", gt) == 1.0
+        assert compute_reward("2023-2024: 0.10, 2022-2023: 0.25", gt) == 0.0
+
+    def test_percentage_points_fallback_with_year_labels(self):
+        gt = r"2023: \boxed{4.5}, 2024: \boxed{6.0}"
+        assert compute_reward("2024: 6.0%, 2023: 4.5%", gt) == 1.0
+        assert compute_reward("2024: 0.06, 2023: 0.045", gt) == 0.0
+
+    def test_unlabeled_year_values_stay_positional(self):
+        gt = r"\boxed{2020}, \boxed{2025}"
+        assert compute_reward("2020, 2025", gt) == 1.0
+        assert compute_reward("2025, 2020", gt) == 0.0
+
+    def test_shared_year_labels_fall_back_to_position(self):
+        gt = r"Q1 2023: \boxed{1.0}, Q2 2023: \boxed{2.0}"
+        assert compute_reward("Q1 2023: 1.0, Q2 2023: 2.0", gt) == 1.0
+        assert compute_reward("Q1 2023: 2.0, Q2 2023: 1.0", gt) == 0.0
+
 
 # ---------------------------------------------------------------------------
 # Integration tests (require downloaded data)

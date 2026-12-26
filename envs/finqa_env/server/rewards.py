@@ -210,6 +210,61 @@ def compare_single_values(
     return pred_str == truth_str
 
 
+def _extract_year_key(label: str) -> Optional[str]:
+    """Extract and normalize a year or year-range key from an explicit label prefix."""
+    normalized = re.sub(r"\\rightarrow|→|->|−>|[–—-]", " to ", label)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    match = re.search(r"(20\d{2}(?:\s+to\s+20\d{2})?)", normalized)
+    return match.group(1) if match else None
+
+
+def _split_labeled_values(text: str) -> Optional[dict]:
+    """Parse ``label: value`` entries into ``{year_key: raw_value}``.
+
+    Returns None unless every entry has an explicit ``:`` label containing a
+    unique year/year-range key, so unlabeled numeric values and shared-year
+    labels (e.g. ``Q1 2023`` / ``Q2 2023``) fall back to positional matching.
+    """
+    unboxed = re.sub(r"\\boxed\{((?:[^{}]|\{[^{}]*\})+)\}", r"\1", text)
+    cleaned = _strip_thousands_separators(unboxed)
+    parts = [
+        re.sub(r"\\[;, ]", " ", p).strip()
+        for p in re.split(r"[,;]\s*|\\[;,]\s*", cleaned)
+    ]
+    parts = [p for p in parts if p]
+    if not parts:
+        return None
+    mapping: dict = {}
+    for part in parts:
+        if ":" not in part:
+            return None
+        label, value = part.split(":", 1)
+        key = _extract_year_key(label)
+        if key is None or key in mapping:
+            return None
+        mapping[key] = value.strip()
+    return mapping
+
+
+def _single_pair_matches(
+    pred_val: str,
+    truth_val: str,
+    tolerance: float,
+    max_absolute_diff: float,
+) -> bool:
+    """Compare one predicted value with one truth value (with % point fallback)."""
+    pred_num, pred_str = normalize_answer(pred_val)
+    truth_num, truth_str = normalize_answer(truth_val)
+    if compare_single_values(
+        pred_num, truth_num, pred_str, truth_str, tolerance, max_absolute_diff
+    ):
+        return True
+    pred_num_no_pct, _ = normalize_answer(pred_val, convert_percent=False)
+    return compare_single_values(
+        pred_num_no_pct, truth_num, pred_str, truth_str, tolerance, max_absolute_diff
+    )
+
+
 def _values_match(
     pred_values: list,
     truth_values: list,
@@ -229,25 +284,10 @@ def _values_match(
         pred_val_cleaned = (
             re.sub(r"^[^:]*:\s*", "", pred_val) if ":" in pred_val else pred_val
         )
-        pred_num, pred_str = normalize_answer(pred_val_cleaned)
-        truth_num, truth_str = normalize_answer(truth_val)
-
-        if not compare_single_values(
-            pred_num, truth_num, pred_str, truth_str, tolerance, max_absolute_diff
+        if not _single_pair_matches(
+            pred_val_cleaned, truth_val, tolerance, max_absolute_diff
         ):
-            # Fallback: try without % conversion (for percentage points like "4.5%" vs "4.5")
-            pred_num_no_pct, _ = normalize_answer(
-                pred_val_cleaned, convert_percent=False
-            )
-            if not compare_single_values(
-                pred_num_no_pct,
-                truth_num,
-                pred_str,
-                truth_str,
-                tolerance,
-                max_absolute_diff,
-            ):
-                return False
+            return False
 
     return True
 
@@ -279,37 +319,26 @@ def compute_reward(
     truth_boxed = extract_all_boxed_answers(ground_truth)
 
     if len(truth_boxed) > 1:
-        # Multiple ground truth values. When both key and reply attach a year
-        # label to every value, match strictly by year (order-independent) so
-        # reordered replies pass and swapped years fail.
+        # Multiple ground truth values. When both key and reply have explicit
+        # ``year: value`` labels with unique year keys, match strictly by year
+        # (order-independent) so reordered replies pass and swapped years fail.
         pred_text = predicted.strip()
-        truth_unboxed = re.sub(
-            r"\\boxed\{((?:[^{}]|\{[^{}]*\})+)\}", r"\1", ground_truth
-        )
-        pred_unboxed = re.sub(r"\\boxed\{((?:[^{}]|\{[^{}]*\})+)\}", r"\1", pred_text)
-        truth_pairs = _split_multi_value(_strip_thousands_separators(truth_unboxed))
-        pred_pairs = _split_multi_value(_strip_thousands_separators(pred_unboxed))
+        truth_map = _split_labeled_values(ground_truth)
+        pred_map = _split_labeled_values(pred_text)
         if (
-            len(truth_pairs) == len(truth_boxed)
-            and all(k is not None for k, _ in truth_pairs)
-            and len(pred_pairs) == len(truth_boxed)
-            and all(k is not None for k, _ in pred_pairs)
+            truth_map is not None
+            and pred_map is not None
+            and len(truth_map) == len(truth_boxed)
+            and len(pred_map) == len(truth_boxed)
         ):
-            truth_keys = [k for k, _ in truth_pairs]
-            pred_keys = [k for k, _ in pred_pairs]
-            if (
-                len(set(truth_keys)) == len(truth_keys)
-                and len(set(pred_keys)) == len(pred_keys)
-                and set(truth_keys) == set(pred_keys)
+            if set(truth_map) != set(pred_map):
+                return 0.0
+            if all(
+                _single_pair_matches(
+                    pred_map[key], truth_map[key], tolerance, max_absolute_diff
+                )
+                for key in truth_map
             ):
-                truth_map = {k: v for k, v in truth_pairs}
-                pred_map = {k: v for k, v in pred_pairs}
-                for key in truth_map:
-                    p, t = pred_map[key], truth_map[key]
-                    if not compare_single_values(
-                        p, t, "", "", tolerance, max_absolute_diff
-                    ):
-                        return 0.0
                 return 1.0
             return 0.0
 
