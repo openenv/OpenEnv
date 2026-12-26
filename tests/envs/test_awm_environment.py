@@ -1014,6 +1014,97 @@ class TestAWMEnvironmentUnit:
         assert obs.reward_type == "reset_error"
         assert "out of range" in obs.error
 
+    @pytest.fixture
+    def discovery_env(self, mock_data_dir, monkeypatch):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        from envs.agent_world_model_env.server.awm_environment import AWMEnvironment
+
+        env = AWMEnvironment(data_loader=AWMDataLoader(cache_dir=mock_data_dir))
+        process = env._process
+        mcp = AsyncMock()
+
+        def start(*args):
+            process._loop = asyncio.new_event_loop()
+            process._mcp = mcp
+
+        monkeypatch.setattr(process, "start", start)
+        monkeypatch.setattr(type(process), "is_running", True)
+        try:
+            yield env, mcp.list_tools
+        finally:
+            env.close()
+
+    def test_discovery_retry(self, discovery_env):
+        from openenv.core.env_server.mcp_types import ListToolsAction
+
+        env, discover = discovery_env
+        discover.side_effect = [
+            TimeoutError(),
+            RuntimeError("internal details"),
+            [{"name": "search"}],
+        ]
+        reset = env.reset(scenario="test_shop")
+        assert reset.reward_type == "reset_warning" and reset.num_tools == 0
+        assert discover.await_count == 1
+
+        failed = env.step(ListToolsAction())
+        assert discover.await_count == 2
+        assert failed.tools == [] and failed.error
+        assert "internal details" not in failed.error
+        assert not env._trajectory[-1]["success"]
+
+        for _ in range(2):
+            obs = env.step(ListToolsAction())
+            assert [tool.name for tool in obs.tools] == ["search"]
+            assert obs.error is None
+        assert discover.await_count == 3
+
+    @pytest.mark.parametrize("fail_first", [False, True])
+    def test_discovery_empty(self, discovery_env, fail_first):
+        from openenv.core.env_server.mcp_types import ListToolsAction
+
+        env, discover = discovery_env
+        discover.side_effect = ([TimeoutError()] if fail_first else []) + [
+            [],
+            [{"name": "checkout"}],
+        ]
+        assert env.reset(scenario="test_shop").reward_type == "reset_warning"
+        for _ in range(2):
+            obs = env.step(ListToolsAction())
+            assert obs.tools == [] and obs.error is None
+        assert discover.await_count == (2 if fail_first else 1)
+
+        reset = env.reset(scenario="test_shop")
+        assert reset.reward_type == "reset_ok" and reset.num_tools == 1
+        assert env.state.step_count == 0
+        assert [t.name for t in env.step(ListToolsAction()).tools] == ["checkout"]
+        assert discover.await_count == (3 if fail_first else 2)
+
+    @pytest.mark.parametrize("first", [[{"name": "search"}], TimeoutError()])
+    def test_discovery_rejected_reset(self, discovery_env, first):
+        from openenv.core.env_server.mcp_types import ListToolsAction
+
+        env, discover = discovery_env
+        discover.side_effect = [first, [{"name": "checkout"}]]
+        env.reset(scenario="test_shop")
+        assert env.reset().reward_type == "reset_error"
+        obs = env.step(ListToolsAction())
+        assert obs.tools == [] and obs.error
+        assert discover.await_count == 1
+        assert env.reset(scenario="test_shop").reward_type == "reset_ok"
+        assert [t.name for t in env.step(ListToolsAction()).tools] == ["checkout"]
+
+    def test_discovery_process_contract(self, discovery_env):
+        env, discover = discovery_env
+        with pytest.raises(RuntimeError, match="MCP connection not established"):
+            env._process.list_tools()
+        discover.side_effect = [[], TimeoutError(), [{"name": "search"}]]
+        env.reset(scenario="test_shop")
+        assert env._process.list_tools(timeout=1.0) == []
+        assert env._process.list_tools() == [{"name": "search"}]
+
     def test_list_scenarios_tool(self, mock_data_dir):
         from envs.agent_world_model_env.server.awm_environment import AWMEnvironment
         from openenv.core.env_server.mcp_types import CallToolAction
