@@ -89,6 +89,48 @@ def test_failing_manifest_exits_one():
     assert "static.manifest" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("original", "replacement", "key"),
+    [
+        ("name: served-min-pass", "name: first\nname: served-min-pass", "name"),
+        (
+            "    episode_timeout_s: 60.0",
+            '    episode_timeout_s: 7200\n    "episode_timeout_s": 60.0',
+            "episode_timeout_s",
+        ),
+    ],
+    ids=["top_level", "nested"],
+)
+def test_duplicate_yaml_keys_fail_static_manifest(tmp_path, original, replacement, key):
+    source = (FIXTURES / "served_min_pass/openenv.yaml").read_text()
+    (tmp_path / "openenv.yaml").write_text(source.replace(original, replacement))
+
+    result = _validate(str(tmp_path), "--level", "static", "--json")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    report = ValidationReport.model_validate_json(result.stdout)
+    assert report.manifest is None
+    check = next(r for r in report.results if r.check_id == "static.manifest")
+    assert check.status.value == "fail"
+    assert any("duplicate" in line and key in line for line in check.evidence)
+
+
+def test_explicit_yaml_key_can_override_a_merged_default(tmp_path):
+    source = (FIXTURES / "served_min_pass/openenv.yaml").read_text()
+    (tmp_path / "openenv.yaml").write_text(
+        source.replace(
+            "    episode_timeout_s: 60.0",
+            "    <<: {episode_timeout_s: 7200}\n    episode_timeout_s: 60.0",
+        )
+    )
+
+    result = _validate(str(tmp_path), "--level", "static", "--json")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = ValidationReport.model_validate_json(result.stdout)
+    assert report.manifest.resources.episode_timeout_s == 60.0
+
+
 def test_ambiguous_package_exits_two():
     result = _validate(
         str(FIXTURES / "ambiguous_package"), "--level", "static", "--skip-build"

@@ -27,6 +27,39 @@ def test_unpinned_judge_raises_manifest_error_on_the_judge_pin():
     assert any("judge pin" in error for error in exc_info.value.errors)
 
 
+def _parse_judge_choices(tmp_path, choices):
+    source = (FIXTURES / "unpinned_judge" / "openenv.yaml").read_text()
+    source = source.replace("  reward:\n", "  reward:\n    variance_tolerance: 0.1\n")
+    (tmp_path / "openenv.yaml").write_text(
+        source
+        + "  judge:\n    model: test\n    version: v1\n    params:\n"
+        + f"      choices: {choices}\n"
+    )
+    return OpenEnvYamlParser().parse(tmp_path).judge.params["choices"]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("true", "True"), ("null", "~"), ("1", "01"), ("1", "1.0"), ("true", "1")],
+)
+def test_duplicate_resolved_yaml_keys_in_judge_params(tmp_path, first, second):
+    with pytest.raises(ManifestError) as exc_info:
+        _parse_judge_choices(tmp_path, f"{{{first}: a, {second}: b}}")
+    assert f"duplicate key {second!r}" in exc_info.value.errors[0]
+
+
+def test_quoted_yaml_keys_are_distinct_from_typed_keys_and_merges(tmp_path):
+    choices = _parse_judge_choices(
+        tmp_path, '{<<: {True: a}, true: b, "true": c, "<<": d, =: e}'
+    )
+    assert choices == {True: "b", "true": "c", "<<": "d", "=": "e"}
+
+
+def test_invalid_collection_tag_on_scalar_key_reports_yaml_error(tmp_path):
+    with pytest.raises(ManifestError, match="found unhashable key"):
+        _parse_judge_choices(tmp_path, "{!!seq invalid: a}")
+
+
 def test_missing_validation_block_has_remediation(tmp_path):
     (tmp_path / "openenv.yaml").write_text("spec_version: 1\nname: bare\n")
     with pytest.raises(ManifestError) as exc_info:
