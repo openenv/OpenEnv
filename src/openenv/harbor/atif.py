@@ -67,7 +67,8 @@ def _pi_session_as_atif(trial_dir: Path) -> dict[str, Any] | None:
     if not sessions:
         return None
     steps: list[dict[str, Any]] = []
-    for raw in sessions[-1].read_text().splitlines():
+    # splitlines() would also split on Unicode separators inside valid JSON strings.
+    for raw in sessions[-1].read_text(encoding="utf-8").split("\n"):
         try:
             record = json.loads(raw)
         except Exception:  # noqa: BLE001 - a malformed line must not lose the whole trace
