@@ -35,6 +35,26 @@ def _format_validation_error(exc: ValidationError) -> list[str]:
     return lines
 
 
+class _ManifestLoader(yaml.SafeLoader):
+    def compose_mapping_node(self, anchor):
+        # Inspect explicit keys before YAML merges add overridable defaults.
+        node = super().compose_mapping_node(anchor)
+        seen = set()
+        for key, _ in node.value:
+            if not isinstance(key, yaml.ScalarNode):
+                continue
+            identity = (key.tag, key.value)
+            if identity in seen:
+                raise ManifestError(
+                    [
+                        f"openenv.yaml:{key.start_mark.line + 1}: duplicate key {key.value!r}"
+                    ],
+                    remediation="declare each key only once per YAML mapping",
+                )
+            seen.add(identity)
+        return node
+
+
 class OpenEnvYamlParser:
     """
     Parses `openenv.yaml` into the normalized manifest.
@@ -60,7 +80,7 @@ class OpenEnvYamlParser:
         """
         source = Path(package_root) / "openenv.yaml"
         try:
-            raw = yaml.safe_load(source.read_text(encoding="utf-8"))
+            raw = yaml.load(source.read_text(encoding="utf-8"), Loader=_ManifestLoader)
         except yaml.YAMLError as exc:
             raise ManifestError([f"openenv.yaml is not valid YAML: {exc}"]) from exc
         if not isinstance(raw, dict):
