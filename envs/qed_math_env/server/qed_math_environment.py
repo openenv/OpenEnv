@@ -1382,10 +1382,15 @@ class QEDMathEnvironment(MCPEnvironment):
         is_multi_step = problem_type == "multi_step"
 
         if not proof.strip():
+            reward = 0.0
+            if self._current_problem.get("evaluation_mode") == "answer":
+                reward = answer_reward_for_status(
+                    "no_answer", self._config.answer_reward_preset
+                )
             result = GradingResult(
                 score=0,
                 feedback="Empty proof submission.",
-                reward=0.0,
+                reward=reward,
                 metrics={
                     "verifier/rollouts/failure": 1,
                     "verifier/failures/no_input": 1,
