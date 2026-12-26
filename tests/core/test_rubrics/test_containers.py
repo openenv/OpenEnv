@@ -322,6 +322,19 @@ class TestRubricDict:
         assert "game1" in rubric
         assert "game2" not in rubric
 
+    @pytest.mark.parametrize(
+        "key", ["game1", "_container_child_names", "_register_container_child"]
+    )
+    def test_key_assignment_replaces_container_child(self, key):
+        rubric = RubricDict({key: FixedRubric(0.5)})
+        replacement = FixedRubric(0.9)
+
+        rubric[key] = replacement
+        rubric["second"] = FixedRubric(0.8)
+
+        assert rubric[key] is rubric.get_rubric(key) is replacement
+        assert rubric.get_rubric("second") is rubric["second"]
+
     def test_keys_values_items(self):
         """keys(), values(), items() work."""
         r1 = FixedRubric(0.5)
@@ -366,6 +379,34 @@ class TestRubricDict:
 
         with pytest.raises(NotImplementedError):
             rubric("action", "obs")
+
+
+@pytest.mark.parametrize(
+    ("make_container", "name", "index"),
+    [
+        (lambda child: Sequential(child), "rubric_0", 0),
+        (lambda child: WeightedSum([child], [1.0]), "rubric_0", None),
+        (lambda child: RubricList([child]), "rubric_0", 0),
+        (lambda child: RubricDict({"child": child}), "child", "child"),
+    ],
+    ids=["sequential", "weighted-sum", "list", "dict"],
+)
+def test_container_child_alias_cannot_diverge(make_container, name, index):
+    child = FixedRubric(0.5)
+    container = make_container(child)
+
+    with pytest.raises(AttributeError, match=name):
+        setattr(container, name, None)
+    with pytest.raises(AttributeError, match=name):
+        setattr(container, name, FixedRubric(0.9))
+    with pytest.raises(AttributeError, match=name):
+        delattr(container, name)
+
+    assert getattr(container, name) is container.get_rubric(name) is child
+    if index is not None:
+        assert container[index] is child
+    else:
+        assert container(None, None) == 0.5
 
 
 class TestContainerComposition:
