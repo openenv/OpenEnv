@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import json
 import threading
+from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -92,6 +94,19 @@ def _fake_verify(reward: float = 1.0) -> VerifyResult:
 
 
 class TestEpisodeRecord:
+    def test_mapping_subclasses_are_serializable_snapshots(self):
+        rollout = _fake_rollout()
+        rollout.messages[0] = MappingProxyType(rollout.messages[0])
+        moves = ["e4"]
+        extra = defaultdict(list, moves=moves)
+
+        record = EpisodeRecord.from_rollout("ep1", rollout, _fake_verify(), extra=extra)
+        moves.clear()
+
+        row = record.to_dict()
+        assert row["messages"][0] == {"role": "user", "content": "play"}
+        assert row["extra"] == {"moves": ["e4"]}
+
     def test_from_rollout_populates_core_fields(self):
         rollout = _fake_rollout(reward=1.0)
         verify = _fake_verify(reward=1.0)

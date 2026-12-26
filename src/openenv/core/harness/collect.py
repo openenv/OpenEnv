@@ -96,15 +96,15 @@ class EpisodeRecord:
         reward = _resolve_env_reward(rollout, verify)
         record = cls(
             episode_id=episode_id,
-            messages=rollout.messages,
+            messages=[dict(m) for m in rollout.messages],
             reward=reward,
             done=bool(rollout.done or verify.done),
             tool_trace=_tool_trace_to_plain(rollout),
-            metrics=rollout.metrics,
-            verify_metrics=verify.metrics,
-            artifacts=verify.artifacts,
+            metrics=dict(rollout.metrics),
+            verify_metrics=dict(verify.metrics),
+            artifacts=dict(verify.artifacts),
             task=task,
-            extra=extra or {},
+            extra=dict(extra or {}),
         )
         # The session may clear nested buffers on close, before filtering and JSONL output.
         return copy.deepcopy(record)
