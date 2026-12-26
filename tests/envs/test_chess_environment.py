@@ -223,6 +223,18 @@ class TestResetSeed:
         # Different seeds still give different games
         assert len({tuple(self._play(env, seed)) for seed in range(10)}) > 1
 
+    def test_invalid_fen_does_not_reseed_the_current_opponent(self):
+        env = ChessEnvironment(opponent="random", agent_color="white")
+        expected = self._play(env, 7)
+
+        env.reset(seed=7)
+        env.step(ChessAction(move="e2e4"))
+        with pytest.raises(ValueError):
+            env.reset(fen="invalid", seed=0)
+        env.step(ChessAction(move="g1f3"))
+
+        assert env.state.move_history == expected
+
     def test_same_seed_same_agent_color(self):
         """With agent_color=None the color is random, and the seed fixes it.
 
