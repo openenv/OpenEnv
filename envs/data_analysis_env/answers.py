@@ -51,12 +51,20 @@ def _clean(value: str) -> str:
     if value.endswith("."):
         # **Answer:** leaves its closing ** before the answer.
         label = re.sub(r"^[*_]+[ \t]+", "", value[:-1].rstrip())
-        # Unwrap one pair only. Keep `__name__` literal and leave "a", "b" intact.
-        wrapped = re.fullmatch(r"""(\*\*|__|``|[*_`$"'])(.+)\1""", label)
-        if wrapped:
+        # Peel nested formatting, but keep code spans and quoted lists literal.
+        inner = label
+        for _ in range(3):
+            wrapped = re.fullmatch(r"""(\*\*|__|``|[*_`$"'])(.+)\1""", inner)
+            if not wrapped:
+                break
             marker, body = wrapped.groups()
-            if marker not in body and body.strip():
-                return body.strip()
+            if marker in body or not body.strip():
+                break
+            inner = body.strip()
+            if marker.startswith("`"):
+                break
+        if inner != label:
+            return inner
     # Markdown and LaTeX wrapping around a short answer: **42**, `42`, $42$, "yes".
     for _ in range(3):
         stripped = value.strip().strip("*_`").strip()
