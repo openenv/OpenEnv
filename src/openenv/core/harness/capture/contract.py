@@ -22,6 +22,7 @@ import logging
 from typing import Any
 
 from ..training import TrainingTrace
+from .export import _has_fatal_findings
 from .graph import RolloutGraph, TurnNode
 from .validate import check_turn, validate_training_turn
 
@@ -52,17 +53,10 @@ def _usable(node: TurnNode) -> bool:
     )
 
 
-def _require_trainable(document: dict[str, Any]) -> None:
-    """Refuse to build a training contract out of an eval rollout.
-
-    An eval document has an empty `sequences` list, so every converter here would return `[]` and the
-    caller would receive a well-formed, empty contract — the exact silent-nothing failure this whole
-    layer exists to prevent. Raising is the only honest answer: the data a trainer is asking for was
-    never captured, and no amount of downstream care can reconstruct it.
-
-    Raises:
-        ValueError: If the document came from an endpoint that could not return token ids.
-    """
+def _require_trainable(
+    graph: RolloutGraph, document: dict[str, Any], *, allow_partial: bool = False
+) -> None:
+    """Only the strict training trace requires every captured call to pass validation."""
     if document.get("rollout_type", "train") == "eval":
         level = document.get("capture_level") or "unknown"
         raise ValueError(
@@ -71,6 +65,13 @@ def _require_trainable(document: dict[str, Any]) -> None:
             "the capture proxy at vLLM (--return-tokens-as-token-ids --logprobs-mode "
             "processed_logprobs) or SGLang built from main to get trainable rollouts."
         )
+    findings = document.get("validation", [])
+    # Polling a fresh session may return [], but a failed first call still has to surface.
+    if allow_partial and not document.get("sequences"):
+        findings = [f for f in findings if not f.startswith("[FATAL] no_turns:")]
+    masked = graph.masked_turn_findings if allow_partial else ()
+    if _has_fatal_findings(findings, masked=masked):
+        raise ValueError("cannot train a capture with fatal validation findings")
 
 
 def _warn_skipped(nodes: list[TurnNode]) -> None:
@@ -127,9 +128,9 @@ def to_trace_entries(
     turn; a graph can, structurally.
 
     Raises:
-        ValueError: If `document` is an eval rollout. See `_require_trainable`.
+        ValueError: For eval rollouts or session failures. Polling a fresh session returns `[]`.
     """
-    _require_trainable(document)
+    _require_trainable(graph, document, allow_partial=True)
     entries = []
     nodes = _agent_nodes(graph, document)
     masks = _completion_masks(graph, document)
@@ -216,9 +217,7 @@ def _completion_masks(
 
 def to_training_trace(graph: RolloutGraph, document: dict[str, Any]) -> TrainingTrace:
     """Return validated agent calls once each, including shared graph prefixes."""
-    if any("[FATAL" in finding for finding in document.get("validation", [])):
-        raise ValueError("cannot train a capture with fatal validation findings")
-    _require_trainable(document)
+    _require_trainable(graph, document)
     if any(not _usable(node) for node in _agent_nodes(graph, document)):
         raise ValueError("agent capture has missing or invalid engine tokens/logprobs")
     return TrainingTrace.from_entries(to_trace_entries(graph, document))
@@ -233,9 +232,9 @@ def to_turn_records(
     rather than silently restoring supervision. Use `to_trace_entries` for the mask-aware contract.
 
     Raises:
-        ValueError: If `document` is an eval rollout. See `_require_trainable`.
+        ValueError: For eval rollouts or session failures. Polling a fresh session returns `[]`.
     """
-    _require_trainable(document)
+    _require_trainable(graph, document, allow_partial=True)
     nodes = _agent_nodes(graph, document)
     _warn_skipped(nodes)
     masks = _completion_masks(graph, document)

@@ -1491,6 +1491,8 @@ def create_app(
                     response_message=choice.get("message") or {},
                 )
             )
+            if capture_level == "tokens" and not report.ok:
+                session.graph.masked_turn_findings.update(str(f) for f in report.fatal)
             session.last_turn_at = __import__("time").time()
             session.metadata.setdefault("api_type", api_type.value)
         except Exception:  # noqa: BLE001
