@@ -35,6 +35,10 @@ from .validate import check_rollout, check_sequence
 AGENT, AUXILIARY, DISCARDED = "agent", "auxiliary", "discarded"
 
 
+def _has_fatal_findings(findings: list[str]) -> bool:
+    return any("[FATAL" in finding for finding in findings)
+
+
 def _assign_roles(graph, sequences, *, trainable_capture: bool = True) -> list[str]:
     """Label each flattened path. Purely structural.
 
@@ -203,6 +207,8 @@ def export_session(
     ]
 
     trainable_rows = [r for r in rows if r["trainable"]]
+    # A failed call may never reach the graph, leaving earlier rows individually valid.
+    validation = [str(f) for f in rollout_report.findings] + session.findings
     return {
         "session_id": session.session_id,
         "metadata": session.metadata,
@@ -215,8 +221,8 @@ def export_session(
             "n_trainable_tokens": sum(r["n_trainable"] for r in trainable_rows),
         },
         "sequences": rows,
-        "validation": [str(f) for f in rollout_report.findings] + session.findings,
-        "trainable": bool(trainable_rows) and rollout_report.ok,
+        "validation": validation,
+        "trainable": bool(trainable_rows) and not _has_fatal_findings(validation),
         # Why this rollout is or is not trainable, travelling with the data rather than living only
         # in the server's log. A consumer that reads `trainable` alone is safe; one that wants to
         # explain an empty `sequences` list to a human needs these two.
