@@ -30,6 +30,43 @@ def test_snake_web_playground():
     assert env.render_web({}) is None
 
 
+def test_step_after_time_limit_keeps_the_final_score_and_board():
+    env = SnakeEnvironment(height=10, width=10, max_episode_steps=1)
+    env.reset(seed=11)
+    straight = SnakeAction(action=0)
+    final = env.step(straight)
+    assert final.done and final.reward >= 0  # Timed out before hitting the wall
+
+    repeated = env.step(straight)
+
+    assert repeated.episode_score == final.episode_score
+    assert repeated == final
+    assert env.state.step_count == 1
+
+
+def test_step_after_collision_returns_independent_copies_until_reset():
+    env = SnakeEnvironment(height=10, width=10)
+    env.reset(seed=11)
+    straight = SnakeAction(action=0)
+    for _ in range(10):
+        final = env.step(straight)
+        if final.done:
+            break
+    assert final.done and final.reward == -1.0
+
+    expected = final.model_dump()
+    final.grid.clear()
+    repeated = env.step(straight)
+    assert repeated.model_dump() == expected
+    repeated.metadata.clear()
+    assert env.step(straight).model_dump() == expected
+    assert env.state.step_count == final.episode_steps
+
+    env.reset(seed=11)
+    assert not env.step(straight).done
+    assert env.state.step_count == 1
+
+
 def _play(env, seed=None, steps=40):
     """Reset (seeded if given), play a fixed action cycle, return what was seen."""
     obs = env.reset() if seed is None else env.reset(seed=seed)
