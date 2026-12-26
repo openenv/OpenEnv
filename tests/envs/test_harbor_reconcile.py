@@ -201,10 +201,22 @@ def pi_session(tmp_path, replies):
         records.append(
             {"type": "message", "message": {"role": "toolResult", "content": "ok"}}
         )
-    (sessions / "s.jsonl").write_text("\n".join(json.dumps(r) for r in records))
+    (sessions / "s.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in records), encoding="utf-8"
+    )
     trace, source = atif.load_trace(tmp_path)
     assert source == "pi_session"
     return trace
+
+
+@pytest.mark.parametrize("separator", ["\u0085", "\u2028", "\u2029"])
+def test_pi_session_keeps_unicode_separators_in_reply_text(tmp_path, separator):
+    text = f"first{separator}paragraph"
+    native = pi_session(tmp_path, [(text, 5), ("Done.", 6)])
+
+    assert native["steps"][0]["message"] == text
+    # Dropping the first reply would make its mismatched count look like an auxiliary call.
+    assert "turn_mismatch" in fatal_codes(reconcile(document([4, 6]), native))
 
 
 def test_pi_rollout_ended_by_the_proxy_budget_stop_reconciles(tmp_path):
