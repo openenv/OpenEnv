@@ -7,7 +7,7 @@
 """
 Websearch Env Environment Implementation.
 
-A web search environment that uses the google search API (via Serper API) to search the web.
+Web search with a server-selected provider.
 """
 
 from __future__ import annotations
@@ -25,14 +25,14 @@ try:
 except ImportError:
     from models import WebSearchAction, WebSearchObservation
 
-from .web_search_tool import WebSearchTool
+from .web_search_tool import PROVIDER_KEYS, WebSearchTool
 
 logger = logging.getLogger(__name__)
 
 
 class WebSearchEnvironment(Environment):
     """
-    A web search environment that uses the google search API (via Serper API) to search the web.
+    Search through Serper by default, or select Keenable or Context.dev.
 
     This environment is designed for testing the HTTP server infrastructure.
     It maintains minimal state and simply returns the search results.
@@ -51,15 +51,11 @@ class WebSearchEnvironment(Environment):
         self._state = State(episode_id=str(uuid4()), step_count=0)
         self._reset_count = 0
 
-        # Serper is the default provider; WEBSEARCH_PROVIDER=keenable opts into Keenable.
         provider = (os.environ.get("WEBSEARCH_PROVIDER") or "serper").strip().lower()
-        key_name = "KEENABLE_API_KEY" if provider == "keenable" else "SERPER_API_KEY"
-        api_key = os.environ.get(key_name)
+        key_name = PROVIDER_KEYS.get(provider)
+        api_key = os.environ.get(key_name) if key_name else None
 
-        # Log API key status for debugging (without exposing the full key)
-        if api_key:
-            logger.info(f"{key_name} found (ends with: {api_key[-3:]}...)")
-        else:
+        if key_name and not api_key:
             logger.warning(f"{key_name} not found in environment variables!")
             logger.warning(
                 f"Please set {key_name} in Hugging Face Spaces secrets or as an environment variable"
@@ -72,6 +68,7 @@ class WebSearchEnvironment(Environment):
             snippet_only=False,
             proxy=None,
             provider=provider,
+            contextdev_domains=os.environ.get("CONTEXT_DEV_DOMAINS", ""),
         )
 
     def reset(self) -> WebSearchObservation:

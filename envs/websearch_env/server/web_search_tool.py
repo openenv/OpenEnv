@@ -16,6 +16,8 @@
 from __future__ import annotations
 
 import random
+import re
+from urllib.parse import urlsplit
 
 import chardet
 import requests
@@ -29,14 +31,20 @@ except ImportError:
 
 SERPER_SEARCH_URL = "https://google.serper.dev/search"
 KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
-SUPPORTED_PROVIDERS = ("serper", "keenable")
+CONTEXTDEV_SEARCH_URL = "https://api.context.dev/v1/search"
+PROVIDER_KEYS = {
+    "serper": "SERPER_API_KEY",
+    "keenable": "KEENABLE_API_KEY",
+    "contextdev": "CONTEXT_DEV_API_KEY",
+}
+SUPPORTED_PROVIDERS = tuple(PROVIDER_KEYS)
 
 
 class WebSearchTool:
     """A tool for searching the web.
 
-    Uses Google Search via Serper.dev by default. Set ``provider="keenable"``
-    to search with Keenable (https://docs.keenable.ai) instead.
+    Uses Serper by default. Keenable also supports page expansion; Context.dev
+    uses only the descriptions returned by search, with optional source domains.
     """
 
     def __init__(
@@ -47,6 +55,7 @@ class WebSearchTool:
         snippet_only: bool = False,
         proxy: str | None = None,
         provider: str = "serper",
+        contextdev_domains: str = "",
     ):
         if provider not in SUPPORTED_PROVIDERS:
             raise ValueError(
@@ -59,6 +68,18 @@ class WebSearchTool:
         self.timeout = timeout
         self.snippet_only = snippet_only
         self.proxy = proxy
+        self.contextdev_domains: list[str] = []
+        if provider == "contextdev" and contextdev_domains.strip():
+            domains = [d.strip().lower() for d in contextdev_domains.split(",")]
+            if len(domains) > 100:
+                raise ValueError("CONTEXT_DEV_DOMAINS accepts at most 100 hostnames")
+            if any(
+                not re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z0-9-]+", d) for d in domains
+            ):
+                raise ValueError(
+                    "CONTEXT_DEV_DOMAINS requires bare hostnames like example.org"
+                )
+            self.contextdev_domains = domains
 
     def execute(self, web_search_action: WebSearchAction) -> WebSearchObservation:
         """
@@ -66,17 +87,39 @@ class WebSearchTool:
         """
         query = web_search_action.query.strip()
         api_key = web_search_action.temp_api_key or self.api_key
-        search = (
-            self.keenable_search if self.provider == "keenable" else self.google_search
-        )
-        try:
-            web_contents = search(
-                api_key=api_key,
-                query=query,
-                top_k=self.top_k,
-                timeout=self.timeout,
-                snippet_only=self.snippet_only,
+
+        def search_error(message: str) -> WebSearchObservation:
+            return WebSearchObservation(
+                content=f"[ERROR] {message}",
+                web_contents=[],
+                done=False,
+                metadata={"query": query, "error": message},
             )
+
+        try:
+            if self.provider == "contextdev":
+                if not api_key or not api_key.strip():
+                    return search_error("Missing CONTEXT_DEV_API_KEY")
+                if not 1 <= len(query) <= 500:
+                    return search_error(
+                        "Context.dev requires a query of 1–500 characters"
+                    )
+                if not 1 <= self.top_k <= 100:
+                    return search_error("Context.dev requires top_k between 1 and 100")
+                web_contents = self._contextdev_search(api_key.strip(), query)
+            else:
+                search = (
+                    self.keenable_search
+                    if self.provider == "keenable"
+                    else self.google_search
+                )
+                web_contents = search(
+                    api_key=api_key,
+                    query=query,
+                    top_k=self.top_k,
+                    timeout=self.timeout,
+                    snippet_only=self.snippet_only,
+                )
             if web_contents:
                 return WebSearchObservation(
                     content=self.format_web_contents(web_contents, query),
@@ -93,6 +136,9 @@ class WebSearchTool:
                 )
 
         except Exception as e:
+            if self.provider == "contextdev":
+                # Transport exceptions can contain the Authorization header.
+                return search_error("Context.dev search failed")
             import traceback
 
             tb_str = traceback.format_exc()
@@ -102,6 +148,58 @@ class WebSearchTool:
                 done=False,
                 metadata={"query": query, "error": str(e), "traceback": tb_str},
             )
+
+    def _contextdev_search(self, api_key: str, query: str) -> list[WebContent]:
+        """Return descriptions directly, without visiting result URLs."""
+        index: dict = {"id": "web"}
+        if self.contextdev_domains:
+            index["includeDomains"] = self.contextdev_domains
+        resp = requests.post(
+            CONTEXTDEV_SEARCH_URL,
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={"query": query, "limit": self.top_k, "index": index},
+            timeout=self.timeout,
+            proxies={"http": self.proxy, "https": self.proxy} if self.proxy else None,
+            allow_redirects=False,
+        )
+        if resp.status_code != 200:
+            raise ValueError("Unexpected search status")
+        results = resp.json()["results"]
+        if not isinstance(results, list):
+            raise ValueError("Invalid Context.dev search response")
+
+        contents = []
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            url = item.get("url")
+            if not isinstance(url, str):
+                continue
+            try:
+                parsed = urlsplit(url)
+            except ValueError:
+                continue
+            host = parsed.hostname
+            if (
+                parsed.scheme not in ("https", "http")
+                or not host
+                or parsed.username is not None
+            ):
+                continue
+            if self.contextdev_domains and not any(
+                host == d or host.endswith("." + d) for d in self.contextdev_domains
+            ):
+                continue
+            title = item.get("title") or "No title."
+            text = item.get("description") or "No snippet available."
+            if not all(
+                isinstance(s, str) and api_key not in s for s in (title, text, url)
+            ):
+                continue
+            contents.append(WebContent(title=title, content=text, url=url))
+            if len(contents) == self.top_k:
+                break
+        return contents
 
     def google_search(
         self,
