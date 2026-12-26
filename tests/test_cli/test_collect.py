@@ -24,6 +24,8 @@ def mock_pipeline():
     with (
         patch("openenv.cli.commands.collect.OpenSpielEnv") as env_cls,
         patch("openenv.cli.commands.collect.OpenSpielSessionFactory") as factory_cls,
+        patch("openenv.cli.commands.collect.ReasoningGymEnv"),
+        patch("openenv.cli.commands.collect.ReasoningGymSessionFactory"),
         patch("openenv.cli.commands.collect.CollectRunner") as runner_cls,
         patch("openenv.cli.commands.collect.RolloutSerializer") as serializer_cls,
         patch("openenv.cli.commands.collect.MCPHarnessAdapter") as adapter_cls,
@@ -74,6 +76,31 @@ def test_scripted_provider_requires_no_llm_client(tmp_path: Path, mock_pipeline)
     mock_pipeline["runner_instance"].run.assert_called_once()
 
 
+@pytest.mark.parametrize("provider_args", [[], ["--provider", "scripted"]])
+def test_reasoning_gym_rejects_scripted_teacher_before_collecting(
+    tmp_path: Path, mock_pipeline, provider_args
+):
+    result = runner.invoke(
+        app,
+        [
+            "collect",
+            "reasoning_gym:chain_sum",
+            "--base-url",
+            "http://localhost:8001",
+            "--output-dir",
+            str(tmp_path),
+            *provider_args,
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    output = _ANSI_ESCAPE.sub("", result.output)
+    assert "--provider" in output
+    assert "--llm-endpoint" in output
+    mock_pipeline["serializer_cls"].assert_not_called()
+    mock_pipeline["runner_instance"].run.assert_not_called()
+
+
 def test_openai_provider_builds_llm_client(tmp_path: Path, mock_pipeline):
     llm_client = MagicMock()
     with (
@@ -108,8 +135,9 @@ def test_openai_provider_builds_llm_client(tmp_path: Path, mock_pipeline):
     assert kwargs["api_key"] == "sk-test"
 
 
+@pytest.mark.parametrize("env", ["openspiel:tic_tac_toe", "reasoning_gym:chain_sum"])
 def test_llm_endpoint_uses_llm_teacher_with_default_provider(
-    tmp_path: Path, mock_pipeline
+    tmp_path: Path, mock_pipeline, env
 ):
     llm_step = MagicMock(name="llm_step")
     scripted_step = MagicMock(name="scripted_step")
@@ -128,7 +156,7 @@ def test_llm_endpoint_uses_llm_teacher_with_default_provider(
             app,
             [
                 "collect",
-                "openspiel:tic_tac_toe",
+                env,
                 "--base-url",
                 "https://example.hf.space",
                 "--output-dir",

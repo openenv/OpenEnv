@@ -270,14 +270,14 @@ def collect(
         str,
         typer.Option(
             "--provider",
-            help="Teacher provider: scripted | openai | anthropic.",
+            help="Teacher provider: scripted (OpenSpiel only) | openai | anthropic.",
         ),
     ] = "scripted",
     model: Annotated[
         str | None,
         typer.Option(
             "--model",
-            help="Model id (required when provider != scripted).",
+            help="Model id (required for hosted providers and --llm-endpoint).",
         ),
     ] = None,
     llm_endpoint: Annotated[
@@ -388,6 +388,12 @@ def collect(
             temperature=temperature,
             max_tokens=max_tokens,
             system_prompt=system_prompt,
+        )
+    elif env.startswith("reasoning_gym:"):
+        raise typer.BadParameter(
+            "The scripted teacher plays OpenSpiel moves. For Reasoning Gym, use "
+            "--model with --provider openai, --provider anthropic or --llm-endpoint.",
+            param_hint="--provider",
         )
     else:
         model_step = _build_scripted_model_step()
