@@ -30,6 +30,7 @@ def rollout(calls):
         [{"function": None}],
         [{"function": {"arguments": "{}"}}],
         [{"function": {"name": "count", "arguments": "null"}}],
+        [{"function": {"name": "count", "arguments": None}}],
         {"function": {"name": "count", "arguments": "{}"}},
         42,
         0,
@@ -51,10 +52,14 @@ def test_malformed_history_skips_only_its_own_sft_row(calls):
     assert call["function"] == {"name": "count", "arguments": {"limit": None}}
 
 
-def test_flat_reply_rejects_json_null_but_keeps_a_no_argument_call():
+@pytest.mark.parametrize("arguments", ["null", None])
+@pytest.mark.parametrize(
+    "valid", [{"name": "count"}, {"name": "count", "arguments": ""}]
+)
+def test_flat_reply_rejects_null_but_keeps_a_no_argument_call(arguments, valid):
     bad, good = rollout([]), rollout([])
-    bad["turns"][0]["tool_calls"] = [{"name": "count", "arguments": "null"}]
-    good["turns"][0]["tool_calls"] = [{"name": "count", "arguments": ""}]
+    bad["turns"][0]["tool_calls"] = [{"name": "count", "arguments": arguments}]
+    good["turns"][0]["tool_calls"] = [valid]
 
     rows, stats = export_sft([bad, good])
 

@@ -117,14 +117,12 @@ def _normalize_tool_calls(calls: Any) -> list[dict[str, Any]] | None:
         name = fn.get("name")
         if not isinstance(name, str) or not name.strip():
             return None
-        args = fn.get("arguments")
+        args = fn.get("arguments", {})
         if isinstance(args, str):
             try:
                 args = json.loads(args) if args.strip() else {}
             except json.JSONDecodeError:
                 return None
-        elif args is None:
-            args = {}
         if not isinstance(args, dict):
             return None
         normalized = {
