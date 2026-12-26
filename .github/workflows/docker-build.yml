@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    tags:
+      - 'v*'
     paths:
       - 'envs/**/Dockerfile'
       - 'envs/**/*.py'
@@ -13,11 +15,20 @@ on:
 env:
   REGISTRY: ghcr.io
   IMAGE_PREFIX: ${{ github.repository_owner }}/openenv
+  # Mirror of every image on the Hugging Face Container Registry (cr.hf.co).
+  # Off until the `openenv` Hub org has the container repos and their trusted
+  # publishers set up and the repo variable HF_CONTAINERS_ENABLED is "true".
+  HF_REGISTRY: cr.hf.co
+  HF_NAMESPACE: openenv
+  PUSH_TO_HF: ${{ github.repository_owner == 'openenv' && vars.HF_CONTAINERS_ENABLED == 'true' }}
 
 jobs:
   # Job 1: Build base image first
   build-base:
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      tags: ${{ steps.meta.outputs.tags }}
     permissions:
       contents: read
       packages: write
@@ -43,9 +54,13 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-base
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
             type=sha
+          # semver would also add `latest` on tag runs, keep it for main only
+          flavor: latest=false
 
       - name: Build and push base image
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -56,6 +71,48 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=base
           cache-to: type=gha,mode=max,scope=base
+
+  # Separate job so a Hub failure never blocks the GHCR env builds
+  mirror-base:
+    runs-on: ubuntu-latest
+    needs: build-base
+    if: github.repository_owner == 'openenv' && vars.HF_CONTAINERS_ENABLED == 'true'
+    permissions:
+      contents: read
+      packages: read
+      id-token: write  # OIDC token for the cr.hf.co trusted publisher
+
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install the hf CLI
+        run: pipx install "huggingface_hub>=1.19.0,<2"
+
+      - name: Log in to cr.hf.co
+        env:
+          HF_OIDC_RESOURCE: containers/${{ env.HF_NAMESPACE }}/openenv-base
+        run: hf auth token | docker login ${{ env.HF_REGISTRY }} -u oauth2 --password-stdin
+
+      - name: Mirror image to cr.hf.co
+        env:
+          SOURCE: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-base@${{ needs.build-base.outputs.digest }}
+          TARGET: ${{ env.HF_REGISTRY }}/${{ env.HF_NAMESPACE }}/openenv-base
+          TAGS: ${{ needs.build-base.outputs.tags }}
+        run: |
+          args=()
+          for tag in $TAGS; do
+            args+=(--tag "$TARGET:${tag##*:}")
+          done
+          docker buildx imagetools create "${args[@]}" "$SOURCE"
+
   # Job 2: Build environment images (depends on base)
   build-envs:
     runs-on: ubuntu-latest
@@ -63,6 +120,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write  # OIDC token for the cr.hf.co trusted publisher
 
     strategy:
       fail-fast: false
@@ -137,9 +195,37 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-${{ matrix.image.name }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
             type=sha
+          # semver would also add `latest` on tag runs, keep it for main only
+          flavor: latest=false
+
+      # Some env images install openenv from PyPI. On a release tag, wait
+      # until publish-pypi has uploaded that version so the image gets it.
+      - name: Wait for the release on PyPI
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          # publish-pypi only releases vX.Y.Z tags
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "$VERSION is not a PyPI release tag, not waiting"
+            exit 0
+          fi
+          version="${VERSION#v}"
+          # pip reads the same simple index as the image builds
+          for _ in $(seq 1 60); do
+            if python3 -m pip download --quiet --no-deps --no-cache-dir \
+                "openenv==$version" -d "$RUNNER_TEMP/pypi-check"; then
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "openenv $version is not on PyPI after 30 minutes" >&2
+          exit 1
 
       - name: Build and push environment image
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.image.context || '.' }}
@@ -151,4 +237,27 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.image.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}
           build-args: |
-            BASE_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-base:latest
+            BASE_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-base@${{ needs.build-base.outputs.digest }}
+
+      - name: Install the hf CLI
+        if: env.PUSH_TO_HF == 'true'
+        run: pipx install "huggingface_hub>=1.19.0,<2"
+
+      - name: Log in to cr.hf.co
+        if: env.PUSH_TO_HF == 'true'
+        env:
+          HF_OIDC_RESOURCE: containers/${{ env.HF_NAMESPACE }}/openenv-${{ matrix.image.name }}
+        run: hf auth token | docker login ${{ env.HF_REGISTRY }} -u oauth2 --password-stdin
+
+      - name: Mirror image to cr.hf.co
+        if: env.PUSH_TO_HF == 'true'
+        env:
+          SOURCE: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-${{ matrix.image.name }}@${{ steps.build.outputs.digest }}
+          TARGET: ${{ env.HF_REGISTRY }}/${{ env.HF_NAMESPACE }}/openenv-${{ matrix.image.name }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          args=()
+          for tag in $TAGS; do
+            args+=(--tag "$TARGET:${tag##*:}")
+          done
+          docker buildx imagetools create "${args[@]}" "$SOURCE"
