@@ -25,6 +25,16 @@ def test_snake_action_accepts_valid_range(valid_action):
     assert SnakeAction(action=valid_action).action == valid_action
 
 
+def test_snake_action_coerces_numeric_string():
+    assert SnakeAction(action="2").action == 2
+
+
+@pytest.mark.parametrize("invalid_action", [None, "abc", 1.9])
+def test_snake_action_rejects_invalid_types_and_values(invalid_action):
+    with pytest.raises(ValidationError):
+        SnakeAction(action=invalid_action)  # type: ignore[arg-type]
+
+
 def test_snake_noop_does_not_farm_positive_reward():
     env = SnakeEnvironment(height=10, width=10)
     env.reset(seed=7)
