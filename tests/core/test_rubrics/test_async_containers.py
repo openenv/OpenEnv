@@ -214,6 +214,58 @@ class TestAsyncWeightedSum:
         assert r1.call_count == 1
         assert r2.call_count == 1
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", ["exception", "child_cancel", "parent_cancel"])
+    async def test_weighted_sum_drains_siblings_on_failure(self, failure):
+        """A failed evaluation must finish cleanup before the next reset."""
+        started = asyncio.Event()
+        release = asyncio.Event()
+        cleaned_up = asyncio.Event()
+
+        class Slow(Rubric):
+            async def forward(self, action, obs):
+                if action == "first":
+                    started.set()
+                    try:
+                        await release.wait()
+                        return 0.2
+                    finally:
+                        # A second cancellation would interrupt async cleanup.
+                        await asyncio.sleep(0)
+                        await asyncio.sleep(0)
+                        cleaned_up.set()
+                return 0.8
+
+        class Peer(Rubric):
+            async def forward(self, action, obs):
+                if action == "first":
+                    await started.wait()
+                    if failure == "exception":
+                        raise LookupError("peer failed")
+                    if failure == "child_cancel":
+                        raise asyncio.CancelledError
+                    await release.wait()
+                return 0.8
+
+        slow = Slow()
+        rubric = WeightedSum([Peer(), slow], [0.5, 0.5])
+        task = asyncio.create_task(rubric("first", None))
+        try:
+            if failure == "parent_cancel":
+                await asyncio.wait_for(started.wait(), timeout=5)
+                task.cancel()
+            error = LookupError if failure == "exception" else asyncio.CancelledError
+            with pytest.raises(error):
+                await asyncio.wait_for(task, timeout=5)
+            assert cleaned_up.is_set()
+            rubric.reset()
+            assert await rubric("second", None) == pytest.approx(0.8)
+            assert slow.last_score == pytest.approx(0.8)
+        finally:
+            release.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
 
 class TestAsyncContainerComposition:
     """Test composing async containers together."""

@@ -332,14 +332,24 @@ class WeightedSum(Rubric):
 
         for i, result in enumerate(results):
             if inspect.iscoroutine(result):
-                async_tasks.append(result)
+                async_tasks.append(asyncio.create_task(result))
                 async_indices.append(i)
             else:
                 scores[i] = result
 
         # Await all async tasks in parallel
         if async_tasks:
-            async_scores = await asyncio.gather(*async_tasks)
+            group = asyncio.gather(*async_tasks)
+            try:
+                # Cancel children in one place. Letting gather cancel them too
+                # could interrupt a sibling's asynchronous cleanup.
+                async_scores = await asyncio.shield(group)
+            except BaseException:
+                for task in async_tasks:
+                    task.cancel()
+                # Observe the group exception as well as draining the children.
+                await asyncio.gather(group, *async_tasks, return_exceptions=True)
+                raise
             for i, score in zip(async_indices, async_scores):
                 scores[i] = score
 
