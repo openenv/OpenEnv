@@ -195,12 +195,22 @@ def compare_single_values(
         if truth_num == 0:
             return abs(pred_num) < 0.001
 
-        # Calculate both errors
-        abs_diff = abs(pred_num - truth_num)
-        relative_error = abs_diff / abs(truth_num)
+        def within_tolerance(value: float) -> bool:
+            diff = abs(value - truth_num)
+            return diff / abs(truth_num) <= tolerance and diff <= max_absolute_diff
 
-        # BOTH conditions must pass
-        return relative_error <= tolerance and abs_diff <= max_absolute_diff
+        if within_tolerance(pred_num):
+            return True
+
+        # "4.5%" may mean 4.5 percentage points, but never rescale just
+        # the prediction when the reference was also converted from percent.
+        if (
+            "%" not in pred_str
+            or parse_number(truth_str, convert_percent=False) != truth_num
+        ):
+            return False
+        points = parse_number(pred_str, convert_percent=False)
+        return points is not None and within_tolerance(points)
 
     # If one is a number and other isn't, not equal
     if (pred_num is None) != (truth_num is None):
@@ -231,19 +241,7 @@ def _values_match(
         if not compare_single_values(
             pred_num, truth_num, pred_str, truth_str, tolerance, max_absolute_diff
         ):
-            # Fallback: try without % conversion (for percentage points like "4.5%" vs "4.5")
-            pred_num_no_pct, _ = normalize_answer(
-                pred_val_cleaned, convert_percent=False
-            )
-            if not compare_single_values(
-                pred_num_no_pct,
-                truth_num,
-                pred_str,
-                truth_str,
-                tolerance,
-                max_absolute_diff,
-            ):
-                return False
+            return False
 
     return True
 
@@ -297,12 +295,6 @@ def compute_reward(
 
     if compare_single_values(
         pred_num, truth_num, pred_str, truth_str, tolerance, max_absolute_diff
-    ):
-        return 1.0
-
-    pred_num_no_pct, _ = normalize_answer(predicted, convert_percent=False)
-    if compare_single_values(
-        pred_num_no_pct, truth_num, pred_str, truth_str, tolerance, max_absolute_diff
     ):
         return 1.0
 
