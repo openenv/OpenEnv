@@ -768,16 +768,37 @@ def run_validation(
             or (grader is None and _applicable(entry.check_id, manifest))
         )
         if entry.level <= max_level and entry.check_id not in present and applicable:
+            status = CheckStatus.SKIP
+            remediation = None
             reason = "grader not implemented in this build"
             if manifest is None:
                 reason = "unmet dependency: valid manifest"
+            elif (
+                entry.check_id == "semantic.oracle_max"
+                and manifest.capabilities.oracle is None
+            ):
+                # RFC 008: a missing oracle is a graded FAIL, never a SKIP.
+                status = CheckStatus.FAIL
+                reason = "the package has no oracle declaration"
+                remediation = (
+                    "Declare validation.capabilities.oracle with an oracle that "
+                    "drives the package to a correct solution."
+                )
             elif entry.level is Level.SEMANTIC:
                 reason = "oracle execution is not implemented for served packages"
             elif grader is not None and grader.depends_on:
                 reason = "unmet dependency: " + ", ".join(grader.depends_on)
             elif grader is not None:
                 reason = "grader did not complete"
-            results.append(_outcome(entry.check_id, CheckStatus.SKIP, reason))
+            results.append(
+                CheckResult(
+                    check_id=entry.check_id,
+                    status=status,
+                    evidence=[reason],
+                    remediation=remediation,
+                    duration_s=0,
+                )
+            )
 
     if wants_runtime:
         source_problem = None
