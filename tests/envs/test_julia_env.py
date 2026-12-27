@@ -305,6 +305,47 @@ class TestJuliaCodeActEnv:
         assert obs.exit_code != 0
         assert obs.code_compiles is False
 
+    @pytest.mark.parametrize(
+        "core_code,test_code",
+        [
+            # A failure after a passing testset prints no summary of its own.
+            ("", "@test add(1, 2) == 3"),
+            ("", "undefined_function(1)"),
+            # Neither a fake report nor leaving early counts as passing.
+            (
+                'println("Some tests did not pass: 9 passed, 0 failed, 0 errored")',
+                "@test add(1, 2) == 3",
+            ),
+            (
+                'println("Test Summary: | Pass  Total  Time\\nt | 9 9 0.0s"); exit(0)',
+                "",
+            ),
+            ("add(a, b) = exit(0)", ""),
+        ],
+    )
+    def test_incomplete_test_run_is_not_a_pass(self, core_code, test_code):
+        """Only tests that ran to the end can earn the full reward."""
+        from julia_env import JuliaAction
+        from julia_env.server import JuliaCodeActEnv
+
+        env = JuliaCodeActEnv(use_process_pool=False)
+        env.reset()
+
+        obs = env.step(
+            JuliaAction(
+                core_code="add(a, b) = a - b\n" + core_code,
+                test_code=(
+                    "using Test\n"
+                    '@testset "zero" begin\n@test add(0, 0) == 0\nend\n' + test_code
+                ),
+            )
+        )
+
+        assert obs.tests_passed <= 1
+        assert obs.reward < 1.0
+        assert "tests-start-" not in obs.stdout + obs.stderr
+        assert "tests-end-" not in obs.stdout + obs.stderr
+
     def test_reset_changes_episode_id(self):
         """Test that reset() generates a new episode ID."""
         from julia_env.server import JuliaCodeActEnv
