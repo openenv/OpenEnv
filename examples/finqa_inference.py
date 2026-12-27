@@ -8,7 +8,7 @@ Prerequisites
 -------------
 1. Build the FinQA Docker image::
 
-       docker build -f envs/finqa_env/server/Dockerfile -t finqa-env:latest .
+       docker build -f envs/finqa_env/server/Dockerfile -t finqa-env:latest envs/finqa_env
 
 2. Set your API key::
 

@@ -163,6 +163,11 @@ class TurnNode:
     prompt_ids: list[int]
     sampled_ids: list[int]
     sampled_logprobs: list[float] | None = None
+    # Per sampled token, the sampler's most likely tokens and their logprobs, keyed by token id.
+    # Recorded only when the session asks for top logprobs.
+    sampled_top_logprobs: list[dict[int, float]] | None = field(
+        default=None, kw_only=True
+    )
     parent_id: str | None = None
 
     # Provenance, for attribution and for the per-harness notes. Never used in token math.

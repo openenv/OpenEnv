@@ -439,7 +439,7 @@ def test_client_serializes_sampling_in_the_mcp_rollout_arguments():
     assert sent["tool"] == "run_rollout"
     assert sent["sampling"] == {"temperature": 0.8}
     assert sent["agent_step_limit"] == 17
-    assert not {"provider", "purpose", "eval_sampling"} & sent.keys()
+    assert not {"provider", "purpose", "eval_sampling", "top_logprobs"} & sent.keys()
 
 
 def test_client_never_drops_explicit_new_provider_semantics():
@@ -451,7 +451,10 @@ def test_client_never_drops_explicit_new_provider_semantics():
         return HarborRolloutResult().model_dump()
 
     client._call = call
-    client.run_rollout(provider="anthropic", purpose="eval", eval_sampling={})
+    client.run_rollout(
+        provider="anthropic", purpose="eval", eval_sampling={}, top_logprobs=8
+    )
     assert sent["provider"] == "anthropic"
     assert sent["purpose"] == "eval"
     assert sent["eval_sampling"] == {}
+    assert sent["top_logprobs"] == 8

@@ -37,6 +37,7 @@ import inspect
 import ipaddress
 import json
 import os
+import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Coroutine
@@ -64,6 +65,7 @@ EnvClientT = TypeVar("EnvClientT", bound="EnvClient")
 ResultT = TypeVar("ResultT")
 
 _VALID_CLIENT_MODES = ("simulation", "production")
+_SYNC_CLIENT_INIT_LOCK = threading.Lock()
 
 
 class _AutoAsyncResult(Generic[ResultT]):
@@ -537,11 +539,9 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
             self._claim_execution_mode("sync")
         if self._sync_client is None:
             self._sync_client = self.sync()
-        try:
-            return self._sync_client._run(coro_factory())
-        finally:
-            if stop_loop:
-                self._sync_client._stop_loop()
+        if stop_loop:
+            return self._sync_client.close()
+        return self._sync_client._run(coro_factory())
 
     def _dispatch(
         self, coro_factory: Callable[[], Any], *, stop_loop: bool = False
@@ -1245,6 +1245,7 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
         """
         from .sync_client import SyncEnvClient
 
-        if self._sync_client is None:
-            self._sync_client = SyncEnvClient(self)
-        return self._sync_client
+        with _SYNC_CLIENT_INIT_LOCK:
+            if self._sync_client is None:
+                self._sync_client = SyncEnvClient(self)
+            return self._sync_client

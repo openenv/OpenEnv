@@ -61,7 +61,7 @@ Installing the package runs code from the internet, so `AutoEnv` asks for confir
 
 ## How it works
 
-`AutoEnv` finds installed `openenv-*` packages with `importlib.metadata`, reads each package's `openenv.yaml` and imports classes only when they are used. Client, action and observation classes are found by naming convention (`coding_env` → `CodingEnv`, `CodingAction`, `CodingObservation`). When an environment's classes don't follow it, the manifest names them:
+`AutoEnv` finds installed `openenv-*` packages with `importlib.metadata`, reads each package's `openenv.yaml` and imports classes only when they are used. Client, action and observation classes are found by naming convention (`coding_env` → `CodingEnv`, `CodingAction`, `CodingObservation`), ignoring case, so `openspiel_env` finds `OpenSpielEnv`. When an environment's classes don't follow it, the manifest names them:
 
 ```yaml
 name: coding_env

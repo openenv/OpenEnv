@@ -29,6 +29,8 @@ A server-side session may set a positive integer `metadata["max_output_tokens"]`
 
 `openenv.harbor.contract.to_trace_entries` is the authoritative Harbor reader. The environment wrapper imports it, and the UI download uses `export_training_contract`, schema version 1. Each eligible entry contains engine `prompt_token_ids`, sampled `completion_token_ids`, aligned `per_token_logps`, and a `loss_mask` spanning prompt plus completion. Prompt positions are zero; partial completion masks survive export. Token IDs are nonnegative integers and supervised log probabilities are finite and nonpositive. Missing sampled probabilities are never filled with zeros.
 
+Token-level sessions can request the sampler's top candidates with `top_logprobs` (default `0`). When available, `per_token_top_logps` carries one mapping from engine token IDs to log probabilities per completion token. Exporters omit the field when the session has no top-candidate data.
+
 Evaluation and fatal capture findings reject training export. Auxiliary calls, discarded retries and ineligible turns cannot gain supervision in the downloadable audit. A zero verifier reward remains a valid grade; missing or failed grading remains distinguishable from zero. The trainer owns advantages, weighting, batching, staleness and weight synchronization. More captured rows do not imply fair rollout weighting or a memory-safe batch.
 
 ### Streaming and session ownership

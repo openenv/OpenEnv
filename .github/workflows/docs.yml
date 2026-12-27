@@ -38,7 +38,7 @@ concurrency:
 env:
   # doc-builder commit used for the build. docs_builder_update.yml opens an issue
   # when huggingface/doc-builder moves ahead of it.
-  DOC_BUILDER_SHA: 07d98817a2624c1fe067d4268e1f80d1988cfe71
+  DOC_BUILDER_SHA: c49e3adebffc6db303a92fd90ff7158106a1a23f
   # Set the DOCS_SITE_URL repository variable when moving to a custom domain.
   ROOT_URL: ${{ vars.DOCS_SITE_URL || 'https://openenv.github.io/OpenEnv' }}
 
@@ -107,11 +107,11 @@ jobs:
           path: doc-builder
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "20"
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Install doc-builder and OpenEnv
         run: |

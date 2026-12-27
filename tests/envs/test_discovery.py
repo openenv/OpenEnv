@@ -78,6 +78,37 @@ class TestEnvironmentInfo:
         assert env_info.client_class_name == "EchoEnv"
         assert env_info.default_image == "echo-env:latest"
 
+    def test_class_lookup_ignores_acronym_casing(self):
+        """Inferred names lose acronyms (`OpenspielEnv`); the classes keep them."""
+        from openspiel_env import OpenSpielAction, OpenSpielEnv, OpenSpielObservation
+
+        env_info = _create_env_info_from_package(
+            "openenv-openspiel-env", "openspiel_env", "0.1.0"
+        )
+
+        assert env_info.client_class_name == "OpenspielEnv"
+        assert env_info.get_client_class() is OpenSpielEnv
+        assert env_info.get_action_class() is OpenSpielAction
+        assert env_info.get_observation_class() is OpenSpielObservation
+
+    def test_class_lookup_still_fails_for_a_missing_class(self):
+        """Only the casing is relaxed; an unknown class is still an error."""
+        env_info = EnvironmentInfo(
+            env_key="openspiel",
+            name="openspiel_env",
+            package_name="openenv-openspiel-env",
+            version="0.1.0",
+            description="OpenSpiel environment",
+            client_module_path="openspiel_env.client",
+            client_class_name="ChessEnv",
+            action_class_name="ChessAction",
+            observation_class_name="ChessObservation",
+            default_image="openspiel-env:latest",
+        )
+
+        with pytest.raises(ImportError, match="ChessEnv"):
+            env_info.get_client_class()
+
 
 class TestHelperFunctions:
     """Test helper functions."""
