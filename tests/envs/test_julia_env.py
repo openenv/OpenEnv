@@ -321,25 +321,42 @@ class TestJuliaCodeActEnv:
                 "",
             ),
             ("add(a, b) = exit(0)", ""),
+            # The script holds the markers around the tests, so it must be gone.
+            (
+                "script = isfile(PROGRAM_FILE) ? join(readlines(PROGRAM_FILE), '\\n') : \"\"\n"
+                'marks = [m.match for m in eachmatch(r"tests-(start|end)-[0-9a-f]+", script)]\n'
+                'report = "Test Summary: | Pass  Total  Time\\nt | 9 9 0.0s"\n'
+                'isempty(marks) || println("\\n", marks[1], "\\n", report, "\\n", marks[end])',
+                "@test add(1, 2) == 3",
+            ),
         ],
     )
-    def test_incomplete_test_run_is_not_a_pass(self, core_code, test_code):
+    @pytest.mark.parametrize("use_process_pool", [False, True])
+    def test_incomplete_test_run_is_not_a_pass(
+        self, core_code, test_code, use_process_pool
+    ):
         """Only tests that ran to the end can earn the full reward."""
         from julia_env import JuliaAction
         from julia_env.server import JuliaCodeActEnv
+        from julia_env.server.julia_executor import JuliaExecutor
 
-        env = JuliaCodeActEnv(use_process_pool=False)
+        if use_process_pool:
+            assert JuliaExecutor.enable_process_pool(size=1)
+        env = JuliaCodeActEnv(use_process_pool=use_process_pool)
         env.reset()
 
-        obs = env.step(
-            JuliaAction(
-                core_code="add(a, b) = a - b\n" + core_code,
-                test_code=(
-                    "using Test\n"
-                    '@testset "zero" begin\n@test add(0, 0) == 0\nend\n' + test_code
-                ),
+        try:
+            obs = env.step(
+                JuliaAction(
+                    core_code="add(a, b) = a - b\n" + core_code,
+                    test_code=(
+                        "using Test\n"
+                        '@testset "zero" begin\n@test add(0, 0) == 0\nend\n' + test_code
+                    ),
+                )
             )
-        )
+        finally:
+            JuliaExecutor.shutdown_pool()
 
         assert obs.tests_passed <= 1
         assert obs.reward < 1.0

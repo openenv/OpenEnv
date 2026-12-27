@@ -209,8 +209,8 @@ class JuliaCodeActEnv(Environment):
         start_time = time.time()
 
         # Single execution: Run core_code + test_code together (if test_code provided).
-        # The markers are unknown to core_code, so it cannot print a test report that
-        # counts, or pass by ending the process before the tests are done.
+        # The markers keep core_code from printing a test report that counts, or passing
+        # by ending the process before the tests are done.
         tests_start = f"tests-start-{uuid.uuid4().hex}"
         tests_end = f"tests-end-{uuid.uuid4().hex}"
         if action.test_code:
