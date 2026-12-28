@@ -179,6 +179,8 @@
     title: Harvest Rush
   - local: environments/sql_optim
     title: SQL Query Optimization
+  - local: environments/dimbench_rfq
+    title: DimBench-RFQ
   title: Environments
 - isExpanded: false
   sections:

@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=45", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openenv-dimbench-rfq-env"
+version = "0.1.0"
+description = "DimBench-RFQ environment for OpenEnv: reading machining drawings for quotation"
+requires-python = ">=3.10"
+dependencies = [
+    "openenv>=0.2.2",
+    "fastapi>=0.115.0",
+    "pydantic>=2.0.0",
+    "uvicorn[standard]>=0.24.0",
+    # Loads the dataset from the Hugging Face Hub. Images stay as PNG bytes
+    # and are never decoded on the server.
+    "datasets>=3.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-cov>=4.0.0",
+]
+
+[project.scripts]
+server = "dimbench_rfq_env.server.app:main"
+
+[tool.setuptools]
+packages = ["dimbench_rfq_env", "dimbench_rfq_env.server"]
+package-dir = { "dimbench_rfq_env" = ".", "dimbench_rfq_env.server" = "server" }

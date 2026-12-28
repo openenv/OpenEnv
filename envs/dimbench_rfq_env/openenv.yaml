@@ -1,0 +1,45 @@
+spec_version: 1
+name: dimbench_rfq_env
+version: 0.1.0
+type: space
+runtime: fastapi
+app: server.app:app
+port: 8000
+
+description: >
+  Reading 2D machining drawings the way a quotation engineer does. Each episode
+  is one drawing and one question (title block, printed dimensions, hole and
+  thread callouts, hole table, stock envelope or turned profile), answered as
+  JSON inside <answer></answer>. Drawings are generated from CAD solids, so the
+  answer keys are exact and the reward is a partial-credit score against them.
+
+# Defaults, overridable through the constructor or these variables:
+#   DIMBENCH_RFQ_SOURCE  Hugging Face dataset id or local directory
+#   DIMBENCH_RFQ_CONFIG  rfq2 (default) or rfq1
+#   DIMBENCH_RFQ_SPLIT   train (default), test or hard
+environment:
+  source: deep1024/dimbench-rfq
+  config: rfq2
+  split: train
+  return_image: true
+
+validation:
+  execution:
+    kind: openenv_ws
+    probe_path: validation/runtime.json
+    dockerfile: server/Dockerfile
+    context: .
+  reward:
+    range: [0.0, 1.0]
+    oracle_tolerance: 0.0
+    floor_margin: 0.1
+  resources:
+    cpu: 1.0
+    memory_mb: 2048
+    disk_mb: 2048
+    episode_timeout_s: 60.0
+  capabilities:
+    verifier:
+      kind: reward_channel
+  types:
+    tags: [vision, documents, manufacturing, single-step]

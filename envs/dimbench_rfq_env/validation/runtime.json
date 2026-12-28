@@ -1,0 +1,7 @@
+{
+  "plan_schema_version": "1",
+  "reset": {"episode_id": "dimbench_rfq_env-smoke", "seed": 0, "split": "test", "index": 0},
+  "actions": [
+    {"response": "<answer>{}</answer>"}
+  ]
+}
