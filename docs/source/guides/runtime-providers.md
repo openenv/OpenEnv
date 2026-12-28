@@ -60,6 +60,7 @@ is a one-line change.
 | `ACASandboxProvider` | Azure Container Apps Sandboxes | `pip install openenv[aca]` | ✅ |
 | `ModalProvider` | Modal sandboxes | `pip install openenv[modal]` | ✅ |
 | `NovitaSandboxProvider` | Novita AI sandboxes | `pip install openenv[novita]` | ✅ |
+| `GroundboxProvider` | Groundbox sandboxes (microVMs) | `pip install openenv[groundbox]` | ✅ |
 | `HFSandboxProvider` | Hugging Face sandboxes (billed as HF Jobs) | core | ✅ |
 | `KubernetesProvider` | Kubernetes cluster | `pip install openenv[kubernetes]` | ✅ |
 
@@ -91,8 +92,8 @@ async with MyEnv(provider=provider) as env:
     ...
 ```
 
-`ModalProvider`, `DaytonaProvider`, `ACASandboxProvider`, and `HFSandboxProvider`
-support this provider-owned flow. Providers that require an explicit image at
+`ModalProvider`, `DaytonaProvider`, `ACASandboxProvider`, `GroundboxProvider`, and
+`HFSandboxProvider` support this provider-owned flow. Providers that require an explicit image at
 `start_container()` time, such as `LocalDockerProvider` and
 `DockerSwarmProvider`, should still be started manually and passed in with the
 returned `base_url`:
@@ -204,6 +205,47 @@ from openenv.core.containers.runtime import DockerSwarmProvider
 
 provider = DockerSwarmProvider()
 ```
+
+### GroundboxProvider
+
+Runs the server in a [Groundbox](https://groundbox.dev) sandbox, a Linux microVM
+of its own. Install with `pip install openenv[groundbox]`. Sign in once in the
+browser, which saves an API key (a new account gets free credit):
+
+```bash
+openenv groundbox login
+```
+
+The key is kept where the Groundbox CLI keeps it
+(`~/.config/groundbox/credentials.json`). `GROUNDBOX_API_KEY` or `api_key=` take
+precedence, for CI and other machines without a browser.
+
+The sandbox starts from a Docker image, such as an environment's Space image, or
+from a Groundbox template. The first sandbox from an image waits while the image
+is turned into a disk; later ones start in about a second.
+
+```python
+from echo_env import EchoEnv
+from openenv.core.containers.runtime.groundbox_provider import GroundboxProvider
+
+provider = GroundboxProvider(image="registry.hf.space/openenv-echo-env:latest")
+base_url = provider.start_container()
+try:
+    provider.wait_for_ready(base_url)
+    with EchoEnv(base_url=base_url).sync() as env:
+        env.reset()
+finally:
+    provider.stop_container()
+```
+
+Images must be `linux/amd64` and public, or pushed to your Groundbox registry.
+Groundbox does not run the image's `CMD`: the server command comes from the
+image's `openenv.yaml` (as for Daytona), or from `cmd=`. `cpus` and `memory_gb`
+size the sandbox, and `timeout_minutes` (default 60) deletes it even if
+`stop_container()` is never called. The server's port gets a public HTTPS URL
+with an unguessable host name, which ends with the sandbox.
+
+Full example: [`examples/groundbox_echo_env.py`](https://github.com/openenv/OpenEnv/blob/main/examples/groundbox_echo_env.py).
 
 ### HFSandboxProvider
 
