@@ -1082,6 +1082,62 @@ class TestMultiStepProblems:
         assert payload["is_correct"] is True
 
 
+class TestSubmissionsAfterEpisodeEnds:
+    @pytest.mark.asyncio
+    async def test_single_step_resubmission_is_not_graded(self):
+        env = _make_env_with_problem(BOOTSTRAP_PROBLEM)
+        env.reset()
+
+        wrong = GradingResult(score=0, feedback="Wrong.", reward=0.0)
+        right = GradingResult(score=7, feedback="Correct.", reward=1.0)
+        grade = AsyncMock(side_effect=[wrong, right])
+        with patch.object(env._rubric, "grade", new=grade):
+            first = await env.submit_proof_payload("wrong proof")
+            second = await env.submit_proof_payload("better proof")
+
+        assert first["done"] is True
+        assert grade.await_count == 1
+        assert second == first
+        assert second["reward"] == 0.0
+        assert second["is_correct"] is False
+
+    @pytest.mark.asyncio
+    async def test_multi_step_submission_after_last_attempt_is_not_graded(self):
+        env = _make_env_with_problem(MULTI_STEP_PROBLEM)
+        env.reset()
+
+        partial = GradingResult(score=1, feedback="Not enough.", reward=1 / 7)
+        right = GradingResult(score=7, feedback="Correct.", reward=1.0)
+        grade = AsyncMock(side_effect=[partial, partial, partial, right])
+        with patch.object(env._rubric, "grade", new=grade):
+            for i in range(3):
+                last = await env.submit_proof_payload(f"attempt {i + 1}")
+            extra = await env.submit_proof_payload("attempt 4")
+
+        assert last["done"] is True
+        assert grade.await_count == 3
+        assert extra == last
+        assert extra["attempt_number"] == 3
+        assert extra["is_correct"] is False
+
+    @pytest.mark.asyncio
+    async def test_reset_starts_grading_again(self):
+        env = _make_env_with_problem(BOOTSTRAP_PROBLEM)
+        env.reset()
+
+        wrong = GradingResult(score=0, feedback="Wrong.", reward=0.0)
+        right = GradingResult(score=7, feedback="Correct.", reward=1.0)
+        with patch.object(
+            env._rubric, "grade", new=AsyncMock(side_effect=[wrong, right])
+        ):
+            await env.submit_proof_payload("wrong proof")
+            env.reset()
+            payload = await env.submit_proof_payload("better proof")
+
+        assert payload["reward"] == pytest.approx(1.0)
+        assert payload["attempt_number"] == 1
+
+
 # Original problem field (QED-Nano RC stream compatibility)
 
 
