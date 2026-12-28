@@ -1,4 +1,4 @@
-"""Verifier sanity over oracle, do-nothing and canary rewards (#778 tests #25, #28).
+"""Verifier sanity over oracle, do-nothing and canary rewards (#778 tests #25, #28, #39).
 
 The execution binding measures the rewards; these graders only compare them with the
 manifest's declared range, tolerance and margin. Comparisons use exact rationals so a
@@ -142,4 +142,34 @@ class CanaryFloorGrader(_SemanticGrader):
             "canary_rewards": {
                 name: float(reward) for name, reward in evidence.canaries
             },
+        }
+
+
+class VerifierDeterminismGrader(_SemanticGrader):
+    """
+    Every verifier call on one final oracle state returns the same reward map. The
+    maps must be equal as exact rationals because the verifier is a script, not an
+    LLM judge.
+    """
+
+    check_id = "semantic.verifier_determinism"
+    passed = "every verifier call on one final state returned the same rewards"
+    remediation = (
+        "Make the tests depend only on the final state, without clocks, randomness "
+        "or network calls."
+    )
+
+    def check(self, evidence, *, maximum, width, tolerance, margin):
+        calls = evidence.verifier_rewards
+        problems = [
+            f"verifier call {call} returned different rewards from verifier call "
+            f"{len(calls)}"
+            for call, rewards in enumerate(calls[:-1], start=1)
+            if rewards != calls[-1]
+        ]
+        return problems, {
+            "verifier_rewards": [
+                {key: float(value) for key, value in rewards.items()}
+                for rewards in calls
+            ]
         }
