@@ -397,6 +397,14 @@ The OpenEnv community has built a catalog of ready-to-run environments that cove
       </div>
     </div>
     <div class="border dark:border-gray-700 p-5 rounded-lg shadow">
+      <div class="font-bold mb-2">Workgrade · Changing instructions</div>
+      <p class="text-sm">Resolve 15 simulated work orders in one reply. Five seeds vary the records, dates and approvals. A decision earns credit only when the record, amount and action all match.</p>
+      <div class="flex gap-2 mt-3">
+        <a href="https://openenv.workgrade.org/#connect" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">📄 Docs</a>
+        <a href="https://huggingface.co/spaces/Cryptojim/workgrade_orders" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">🤗 HF</a>
+      </div>
+    </div>
+    <div class="border dark:border-gray-700 p-5 rounded-lg shadow">
       <div class="font-bold mb-2">FineEnvs</div>
       <p class="text-sm">End-to-end environment projects (LaTeX OCR, watercolour painting, GeoGuessr, multilingual, simulation) with their datasets, models and training runs.</p>
       <div class="flex gap-2 mt-3">
