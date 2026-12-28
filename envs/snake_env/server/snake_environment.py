@@ -340,26 +340,23 @@ class SnakeEnvironment(Environment):
         # Get the grid from the environment (access base env directly)
         grid = self.base_env.grid.tolist() if hasattr(self.base_env, "grid") else []
 
-        # Extract episode statistics from info if available
-        episode_fruits = (
-            info.get("episode_fruits", [self._episode_fruits])[0]
-            if "episode_fruits" in info
-            else self._episode_fruits
-        )
-        episode_kills = (
-            info.get("episode_kills", [self._episode_kills])[0]
-            if "episode_kills" in info
-            else self._episode_kills
-        )
+        # marlenv moves its running episode counters into info on the last step
+        if "episode_fruits" in info:
+            fruits, kills = info["episode_fruits"], info["episode_kills"]
+        else:
+            fruits, kills = self.base_env.epi_fruits, self.base_env.epi_kills
+        self._episode_fruits = int(fruits[0])
+        self._episode_kills = int(kills[0])
 
         return SnakeObservation(
             grid=grid,
             observation=obs_list,
             episode_score=self._episode_score,
             episode_steps=self._state.step_count,
-            episode_fruits=int(episode_fruits),
-            episode_kills=int(episode_kills),
-            alive=not done,
+            episode_fruits=self._episode_fruits,
+            episode_kills=self._episode_kills,
+            # The step limit also ends the episode, with the snake still alive
+            alive=self.base_env.snakes[0].alive,
             done=done,
             reward=float(reward),
             metadata={"info": _json_safe(info)},

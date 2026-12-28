@@ -9,6 +9,7 @@ import pytest
 
 pytest.importorskip("marlenv")
 
+from marlenv.core.snake import Cell, Snake
 from snake_env.models import SnakeAction
 from snake_env.server.snake_environment import SnakeEnvironment
 
@@ -98,3 +99,59 @@ class TestResetSeed:
         obs = asyncio.run(env.reset_async(seed=3, episode_id="async-1"))
         assert env.state.episode_id == "async-1"
         assert obs.grid == expected
+
+
+class TestEpisodeStatus:
+    """The fruit count and `alive` describe the snake at every step."""
+
+    @staticmethod
+    def _fruit_ahead(env):
+        """Reset, then move the fruit to the cell in front of the snake's head."""
+        env.reset(seed=11)
+        game = env.base_env
+        # A straight snake in the middle of the board, heading right
+        game.grid[1:-1, 1:-1] = Cell.EMPTY.value
+        game.snakes = [Snake(0, [(5, 5), (5, 4), (5, 3)])]
+        game.grid[5, 3:7] = [
+            Cell.TAIL.value,
+            Cell.BODY.value,
+            Cell.HEAD.value,
+            Cell.FRUIT.value,
+        ]
+
+    def test_fruits_are_counted_while_the_episode_runs(self):
+        env = SnakeEnvironment(height=12, width=12)
+        self._fruit_ahead(env)
+        obs = env.step(SnakeAction(action=0))
+        assert not obs.done
+        assert obs.reward >= 1.0
+        assert obs.episode_fruits == 1
+        obs = env.step(SnakeAction(action=1))
+        assert obs.episode_fruits == 1 + (obs.reward >= 1.0)
+        assert env.reset().episode_fruits == 0
+
+    def test_fruits_are_kept_on_the_last_step(self):
+        env = SnakeEnvironment(height=12, width=12, max_episode_steps=2)
+        self._fruit_ahead(env)
+        env.step(SnakeAction(action=0))
+        obs = env.step(SnakeAction(action=1))
+        assert obs.done
+        assert obs.episode_fruits >= 1
+
+    def test_snake_is_alive_when_the_step_limit_ends_the_episode(self):
+        env = SnakeEnvironment(height=12, width=12, max_episode_steps=1)
+        self._fruit_ahead(env)
+        obs = env.step(SnakeAction(action=0))
+        assert obs.done
+        assert obs.alive
+
+    def test_snake_is_not_alive_after_hitting_a_wall(self):
+        env = SnakeEnvironment(height=12, width=12)
+        self._fruit_ahead(env)
+        for _ in range(12):
+            obs = env.step(SnakeAction(action=0))
+            if obs.done:
+                break
+        assert obs.done
+        assert not obs.alive
+        assert obs.episode_fruits >= 1
