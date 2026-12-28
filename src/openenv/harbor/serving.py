@@ -270,7 +270,14 @@ def serve_harbor(
 
     app = build_app(datasets=datasets, llm_url=llm_url, model=model, llm=caps.llm)
     try:
-        uvicorn.run(app, host=host, port=port, log_level="info")
+        uvicorn.run(
+            app,
+            host=host,
+            port=port,
+            log_level="info",
+            ws_ping_interval=60.0,
+            ws_ping_timeout=600.0,
+        )
     finally:
         service.stop()
 
