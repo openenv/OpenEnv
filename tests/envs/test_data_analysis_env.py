@@ -92,6 +92,34 @@ def test_grade_answer(task, candidate, reward):
     assert grading.grade_answer(task, candidate)[0] == reward
 
 
+@pytest.mark.parametrize(
+    "task,candidate,reward",
+    [
+        # Issue #2014: swapped or wrong labels in list answers.
+        (
+            row(answer="1 for deceased, 0 for survivors"),
+            "1 for survivors, 0 for deceased",
+            0.0,
+        ),
+        (row(answer="hot=80, cold=320"), "cold=80, hot=320", 0.0),
+        (row(answer="3 bedrooms, 1 bathroom"), "1 bedroom, 3 bathrooms", 0.0),
+        (row(answer="Phase 1, 45.48"), "Group 1, 45.48", 0.0),
+        # Issue #2014: atol wider than the gold accepts 0.
+        (row(answer="7.101150e-116", reward_mode="numeric"), "0", 0.0),
+        (row(answer="0.04", reward_mode="numeric", atol=0.05), "-0.01", 0.0),
+        (row(answer="0.04, 2", reward_mode="list", atol=0.05), "-0.01, 2", 0.0),
+        # Still accepted: same labels, reordered, within tolerance, or a zero gold.
+        (row(answer="hot=80, cold=320"), "cold=320, hot=80", 1.0),
+        (row(answer="Phase 1, 45.48"), "phase 1, 45.4801", 1.0),
+        (row(answer="7.101150e-116", reward_mode="numeric"), "7.1012e-116", 1.0),
+        (row(answer="0.04", reward_mode="numeric", atol=0.05), "0.04", 1.0),
+        (row(answer="0", reward_mode="numeric"), "0.0004", 1.0),
+    ],
+)
+def test_grade_answer_rejects_wrong_labels_and_tiny_gold(task, candidate, reward):
+    assert grading.grade_answer(task, candidate)[0] == reward
+
+
 def test_grade_answer_edge_cases():
     assert grading.grade_answer(row(), None) == (0.0, "no_submission")
     assert grading.grade_answer(row(), "   ") == (0.0, "empty")

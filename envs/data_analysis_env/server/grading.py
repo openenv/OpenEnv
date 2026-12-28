@@ -22,6 +22,7 @@ import json
 import logging
 import math
 import os
+import re
 import selectors
 import subprocess
 import sys
@@ -49,6 +50,54 @@ def _tolerance(value) -> float:
     return 1e-3 if math.isnan(number) else number  # NaN from the dataset: default
 
 
+def _words(text: str, grader) -> list:
+    """The text of a list item with its numbers and punctuation removed."""
+    return re.sub(r"[\W_]+", " ", grader._NUMERIC_RE.sub(" ", text.lower())).split()
+
+
+def _close(gold: float, cand: float, atol: float, rtol: float, grader) -> bool:
+    # An atol wider than a nonzero gold would accept 0, so use rtol alone there.
+    if 0 < abs(gold) < atol:
+        return abs(gold - cand) <= rtol * abs(gold)
+    return grader._num_close(gold, cand, atol, rtol)
+
+
+def _item_match(gold: str, cand: str, atol: float, rtol: float, grader) -> bool:
+    if grader._normalize(gold) == grader._normalize(cand):
+        return True
+    if _words(gold, grader) != _words(cand, grader):
+        return False
+    gn = [float(x) for x in grader._NUMERIC_RE.findall(gold.replace(",", ""))]
+    cn = [float(x) for x in grader._NUMERIC_RE.findall(cand.replace(",", ""))]
+    return (
+        bool(gn)
+        and len(gn) == len(cn)
+        and all(_close(g, c, atol, rtol, grader) for g, c in zip(gn, cn))
+    )
+
+
+def _strict_grade(grader, r: dict):
+    """Run the vendored grader, then re-check its numeric and list passes (#2014)."""
+    gold, cand, atol, rtol = r["gold"], r["candidate"], r["atol"], r["rtol"]
+    result = grader.grade(
+        gold, cand, reward_mode=r["reward_mode"], abs_tol=atol, rel_tol=rtol
+    )
+    if result.method in ("numeric", "numeric_scaled"):
+        g, c = grader._to_float(gold), grader._to_float(cand)
+        if 0 < abs(g) < atol and not _close(g, c, atol, rtol, grader):
+            result = grader.GradeResult(0.0, "miss")
+    if result.method == "list":
+        gl = [x.strip() for x in gold.split(",") if x.strip()]
+        cl = [x.strip() for x in cand.split(",") if x.strip()]
+        pairings = ((gl, cl), (sorted(gl, key=str.lower), sorted(cl, key=str.lower)))
+        if not any(
+            all(_item_match(g, c, atol, rtol, grader) for g, c in zip(gs, cs))
+            for gs, cs in pairings
+        ):
+            result = grader.GradeResult(0.0, "miss")
+    return result
+
+
 def _grader_main() -> None:
     """Helper process: one JSON request per line on stdin, one JSON reply per line on stdout."""
     from importlib import import_module
@@ -58,13 +107,7 @@ def _grader_main() -> None:
     for line in sys.stdin:
         try:
             r = json.loads(line)
-            result = grader.grade(
-                r["gold"],
-                r["candidate"],
-                reward_mode=r["reward_mode"],
-                abs_tol=r["atol"],
-                rel_tol=r["rtol"],
-            )
+            result = _strict_grade(grader, r)
             reply = {"reward": float(result.reward), "method": str(result.method)}
         except Exception as e:  # a grader bug must not take the helper down
             reply = {"reward": 0.0, "method": f"grader_error: {type(e).__name__}"}
