@@ -42,7 +42,7 @@ print(rubric.last_score)              # latest score is cached on the rubric
 
 ### Optional hooks for observability
 
-You can attach hooks without subclassing — useful for logging every component's score without polluting `forward`. Post-hooks run after `forward` completes and see the returned score; pre-hooks run before `forward` and are handy for input validation or instrumentation. When a rubric is async, hooks are awaited transparently.
+You can attach hooks without subclassing to log each component's score outside `forward`. Pre-hooks run before `forward` and are handy for input validation or instrumentation. Post-hooks run after `forward` completes and receive the score. For a `Rubric` subclass that uses the base `__call__`, await `rubric(action, observation)` if `forward` or any registered hook is asynchronous.
 
 ```python
 def log_score(rubric, action, obs, result):

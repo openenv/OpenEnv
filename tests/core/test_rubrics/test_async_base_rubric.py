@@ -261,6 +261,40 @@ class FixedSyncRubric(Rubric):
         return self.score
 
 
+class TestAsyncHooksWithSyncForward:
+    @pytest.mark.asyncio
+    async def test_async_pre_hook_prepares_sync_forward(self):
+        rubric = FixedSyncRubric(0.0)
+        observed_scores = []
+
+        async def prepare(r, action, observation):
+            await asyncio.sleep(0)
+            r.score = 0.8
+
+        rubric.register_forward_pre_hook(prepare)
+        rubric.register_forward_pre_hook(
+            lambda r, action, observation: observed_scores.append(r.score)
+        )
+
+        assert await rubric(None, None) == 0.8
+        assert observed_scores == [0.8]
+        assert rubric.last_score == 0.8
+
+    @pytest.mark.asyncio
+    async def test_async_post_hook_is_awaited_after_sync_forward(self):
+        rubric = FixedSyncRubric(0.7)
+        observed_scores = []
+
+        async def record(r, action, observation, score):
+            await asyncio.sleep(0)
+            observed_scores.append((score, r.last_score))
+
+        rubric.register_forward_hook(record)
+
+        assert await rubric(None, None) == 0.7
+        assert observed_scores == [(0.7, 0.7)]
+
+
 class DispatchRubric(Rubric):
     """Sync forward() that hands off to an async child, as in the RubricDict
     dispatch pattern of the rubrics tutorial."""
