@@ -237,6 +237,17 @@ Server configuration is in `server/config.py`, overridable via environment varia
 | `MAX_IDLE_TIME` | 600s | `OPENENV_AWM_MAX_IDLE_TIME` | Idle session cleanup threshold |
 | `ALLOWED_IDLE_SESSIONS` | 3000 | `OPENENV_AWM_ALLOWED_IDLE_SESSIONS` | Session count before idle cleanup triggers |
 | `CLEANUP_INTERVAL` | 5s | `OPENENV_AWM_CLEANUP_INTERVAL` | Cleanup daemon scan interval |
+| `SCENARIO_PYTHON` | server's interpreter | `OPENENV_AWM_SCENARIO_PYTHON` | Interpreter that runs the scenario servers |
+
+### Scenario interpreter
+
+Each scenario is a generated FastAPI app that the server starts as a subprocess and exposes over MCP with `fastapi-mcp` 0.4.0. That release needs `mcp` 1.x, while the environment server runs on `mcp` 2. The Docker image therefore installs a second virtual environment for the scenario servers (`/opt/awm-scenario`) and points `OPENENV_AWM_SCENARIO_PYTHON` at it. Outside Docker, create one the same way:
+
+```bash
+uv venv .awm-scenario
+uv pip install --python .awm-scenario/bin/python "fastapi-mcp==0.4.0" "mcp>=1.12,<2" fastapi sqlalchemy uvicorn
+export OPENENV_AWM_SCENARIO_PYTHON=$PWD/.awm-scenario/bin/python
+```
 
 ## Warning
 

@@ -5,6 +5,7 @@ Can be overridden via environment variables
 """
 
 import os
+import sys
 
 # -- Server capacity --
 MAX_CONCURRENT_ENVS: int = 10000
@@ -18,6 +19,11 @@ MAX_PORT_RETRIES: int = int(
 RETRY_READY_TIMEOUT: float = float(
     os.environ.get("OPENENV_AWM_RETRY_READY_TIMEOUT", "30.0")
 )  # shorter timeout for retry attempts
+
+# -- Scenario subprocess --
+# Scenario servers expose MCP through fastapi-mcp 0.4.0, which needs mcp 1.x.
+# The environment server runs on mcp 2, so the image gives them their own venv.
+SCENARIO_PYTHON: str = os.environ.get("OPENENV_AWM_SCENARIO_PYTHON", sys.executable)
 
 # -- Idle cleanup --
 MAX_IDLE_TIME: float = float(os.environ.get("OPENENV_AWM_MAX_IDLE_TIME", "600"))

@@ -55,6 +55,14 @@ COPY --from=builder /app/env /app/env
 
 ENV PATH="/app/.venv/bin:$PATH"
 
+# Scenario servers need fastapi-mcp 0.4.0 with mcp 1.x; the environment server
+# above runs on mcp 2. Give them their own interpreter.
+RUN uv venv /opt/awm-scenario --python /app/.venv/bin/python && \
+    uv pip install --python /opt/awm-scenario/bin/python \
+        "fastapi-mcp==0.4.0" "mcp>=1.12,<2" "fastapi>=0.115.0" \
+        "sqlalchemy>=2.0.41" "uvicorn>=0.24.0"
+ENV OPENENV_AWM_SCENARIO_PYTHON=/opt/awm-scenario/bin/python
+
 # Where the HuggingFace dataset is cached at runtime
 ENV AWM_DATA_DIR=/data/awm
 RUN mkdir -p /data/awm
