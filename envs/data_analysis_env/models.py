@@ -8,10 +8,33 @@
 
 from typing import List, Optional
 
-from openenv.core.env_server.types import State
+from openenv.core.env_server.types import ResetRequest, State
+from pydantic import Field
 
 # The agent's tools. Defined here so the client and docs don't import the server.
 AVAILABLE_TOOLS = ["run_python", "submit_answer"]
+
+
+class DataAnalysisResetRequest(ResetRequest):
+    """
+    Reset parameters that select a task, published on `/schema`.
+
+    A hint for clients: requests are not validated against it.
+    """
+
+    split: Optional[str] = Field(
+        default=None, description="Task split (the server's default when omitted)"
+    )
+    index: Optional[int] = Field(
+        default=None,
+        description="Position in the split's Task API list; random when neither this nor task_id is given",
+    )
+    task_id: Optional[str] = Field(
+        default=None, description="The dataset's task id, instead of index"
+    )
+    max_python_calls: Optional[int] = Field(
+        default=None, description="run_python calls allowed in the episode"
+    )
 
 
 class DataAnalysisState(State):

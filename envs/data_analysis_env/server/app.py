@@ -29,7 +29,7 @@ from openenv.core.env_server.http_server import create_app
 from openenv.core.env_server.mcp_types import CallToolAction, CallToolObservation
 from openenv.core.env_server.types import Observation
 
-from ..models import DataAnalysisState
+from ..models import DataAnalysisResetRequest, DataAnalysisState
 from .data_analysis_environment import DataAnalysisEnvironment
 from .sandbox import set_non_dumpable
 
@@ -45,6 +45,7 @@ app = create_app(
     max_concurrent_envs=int(os.getenv("MAX_CONCURRENT_ENVS", "64")),
     reset_observation_cls=Observation,
     state_cls=DataAnalysisState,
+    reset_cls=DataAnalysisResetRequest,
 )
 
 

@@ -99,6 +99,7 @@ class DataAnalysisEnvironment(MCPEnvironment):
         split: Optional[str] = None,
         task_id: Optional[str] = None,
         max_python_calls: Optional[int] = None,
+        index: Optional[int] = None,
     ) -> Observation:
         """
         Start an episode on one task and return its prompt.
@@ -112,6 +113,8 @@ class DataAnalysisEnvironment(MCPEnvironment):
             task_id: A specific task of that split. Random (among tasks with CSV/TSV/JSON files
                 under the size cap) if omitted.
             max_python_calls: `run_python` calls allowed (default 30, at most 200).
+            index: A specific task of that split by its position in the Task API's list
+                (`get_task(split, index)`). Give `task_id` or `index`, not both.
 
         Returns:
             An observation whose metadata holds `prompt`, `task_id`, `split`, `question`,
@@ -133,6 +136,10 @@ class DataAnalysisEnvironment(MCPEnvironment):
         # The new task is fetched before the current episode is touched, so a failed reset
         # leaves that episode as it was.
         rows = tasks.load_split(split)
+        if index is not None:
+            if task_id is not None:
+                raise ValueError("give task_id or index, not both")
+            task_id = tasks.task_at(rows, int(index))["task_id"]
         attempts = 1 if task_id is not None else RANDOM_PICK_ATTEMPTS
         for attempt in range(attempts):
             row = tasks.pick_task(rows, self._rng, task_id)
@@ -176,6 +183,101 @@ class DataAnalysisEnvironment(MCPEnvironment):
                 "tools": list(AVAILABLE_TOOLS),
             },
         )
+
+    # --- Task API: discovery only. No episode is started and nothing is downloaded but the
+    # split's own list of rows, which the server keeps for resets anyway. ---
+
+    def list_splits(self) -> list[dict[str, str]]:
+        """
+        List the task splits.
+
+        Returns:
+            `list[dict[str, str]]`: One `{"name", "type"}` entry per SmolDataEnvs split. The
+            `*_verified` splits are the reviewed subsets of `eval` and `test` and carry
+            their type.
+        """
+        return [
+            {"name": name, "type": tasks.SPLIT_TYPES[name]} for name in tasks.SPLITS
+        ]
+
+    def num_tasks(self, split: str) -> int:
+        """
+        Return the number of tasks of a split that this environment can serve.
+
+        Args:
+            split (`str`):
+                Split name.
+
+        Returns:
+            `int`: Number of tasks whose files are all CSV, TSV or JSON.
+
+        Raises:
+            `TaskError`: If the split is unknown.
+        """
+        return len(tasks.servable(tasks.load_split(str(split))))
+
+    def get_task(self, split: str, index: int) -> dict[str, Any]:
+        """
+        Describe a task without starting it.
+
+        Args:
+            split (`str`):
+                Split name.
+            index (`int`):
+                Zero-based position among the split's servable tasks, in dataset order.
+
+        Returns:
+            `dict[str, Any]`: The task's `id` (the dataset's `task_id`), `split`, `index`
+            and `difficulty_tier`. Never the question or the answer.
+
+        Raises:
+            `TaskError`: If the split is unknown.
+            `IndexError`: If the index is outside the split.
+        """
+        row = tasks.task_at(tasks.load_split(str(split)), int(index))
+        return tasks.task_spec(row, str(split), int(index))
+
+    def get_task_range(
+        self, split: str, start: Optional[int] = None, stop: Optional[int] = None
+    ) -> list[dict[str, Any]]:
+        """
+        Describe a slice of a split, with Python slice semantics.
+
+        Args:
+            split (`str`):
+                Split name.
+            start (`int`, *optional*):
+                Inclusive start. Defaults to the beginning of the split.
+            stop (`int`, *optional*):
+                Exclusive stop. Defaults to the end of the split.
+
+        Returns:
+            `list[dict[str, Any]]`: Task specs in dataset order.
+
+        Raises:
+            `TaskError`: If the split is unknown.
+        """
+        rows = tasks.servable(tasks.load_split(str(split)))
+        return [
+            tasks.task_spec(rows[i], str(split), i)
+            for i in range(len(rows))[slice(start, stop)]
+        ]
+
+    def list_tasks(self, split: str) -> list[dict[str, Any]]:
+        """
+        Describe every task of a split.
+
+        Args:
+            split (`str`):
+                Split name.
+
+        Returns:
+            `list[dict[str, Any]]`: Task specs in dataset order.
+
+        Raises:
+            `TaskError`: If the split is unknown.
+        """
+        return self.get_task_range(split)
 
     def _run_python(self, code: str) -> str:
         with self._lock:
