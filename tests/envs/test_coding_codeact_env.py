@@ -71,3 +71,25 @@ def test_explicit_transform_survives_reset(make_env):
     env.reset()
 
     assert env.transform is transform
+
+
+def test_failed_execution_does_not_receive_concise_bonus():
+    from coding_env.models import CodeObservation
+    from coding_env.server.transforms import CodeQualityTransform
+
+    transform = CodeQualityTransform(concise_bonus=0.1)
+
+    ok_obs = transform(
+        CodeObservation(stdout="4\n", stderr="", exit_code=0, metadata={"last_code": "print(2 + 2)"})
+    )
+    assert ok_obs.reward == pytest.approx(0.1)
+
+    err_obs = transform(
+        CodeObservation(
+            stdout="",
+            stderr="NameError: name 'x' is not defined",
+            exit_code=1,
+            metadata={"last_code": "print(x)"},
+        )
+    )
+    assert err_obs.reward == pytest.approx(0.0)
