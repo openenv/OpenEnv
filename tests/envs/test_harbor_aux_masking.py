@@ -52,7 +52,7 @@ def document(graph):
 
     session = Session()
     session.graph = graph
-    return export_mod.export_session(session)
+    return export_mod.export_session(session, include_messages=True)
 
 
 def span(doc, node_id):
@@ -140,6 +140,11 @@ def test_training_summary_after_auxiliary_reconciliation(shape, tmp_path, monkey
     if shape == "only_aux_targets":
         # A turn without logprobs is context only, even before masking.
         graph.get("n0").sampled_logprobs = None
+    if shape in ("mixed", "only_aux_targets"):
+        for node_id, reply in (("n0", "Done"), ("n1", "Session title")):
+            node = graph.get(node_id)
+            node.request_messages = [{"role": "user", "content": "Task"}]
+            node.response_message = {"role": "assistant", "content": reply}
     doc = document(graph)
     assert doc["trainable"]
     if shape == "rejected":
@@ -187,6 +192,15 @@ def test_training_summary_after_auxiliary_reconciliation(shape, tmp_path, monkey
     assert doc["trainable"] is trainable
     assert doc["stats"]["n_trainable_sequences"] == int(has_targets)
     assert doc["stats"]["n_trainable_tokens"] == result.n_trainable_tokens
+    if shape in ("mixed", "only_aux_targets"):
+        from openenv.harbor.sft import export_sft
+
+        # Text export accepts genuine replies without logprobs, but must
+        # never credit an auxiliary call with the task's reward.
+        rows, _ = export_sft([result], min_reward=1.0)
+        assert len(rows) == 1
+        assert rows[0]["messages"][-1]["content"] == "Done"
+        assert [turn.role for turn in result.turns] == ["agent", "auxiliary"]
     if shape == "separate":
         aux = next(row for row in doc["sequences"] if row["role"] == "auxiliary")
         assert not aux["trainable"]

@@ -535,6 +535,17 @@ def reconcile(document: dict[str, Any], atif: dict[str, Any] | None) -> Report:
         return report
 
     if aux_idx is not None:
+        # A forward match uses the earliest possible call for each step, a
+        # backward match the latest. Only if they agree is the alignment unique.
+        reverse_gap = _subsequence_gap(theirs[::-1], ours_all[::-1])
+        if reverse_gap != [len(ours_all) - 1 - i for i in reversed(aux_idx)]:
+            report.add(
+                FATAL,
+                "atif_ambiguous_aux_calls",
+                "Multiple sets of captured calls match the ATIF completion counts. "
+                "Cannot tell which calls should receive the rollout reward.",
+            )
+            return report
         aux_nodes = [turns[i]["node_id"] for i in aux_idx]
         report.add(
             WARN,

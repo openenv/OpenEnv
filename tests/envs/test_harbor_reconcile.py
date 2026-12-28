@@ -235,6 +235,24 @@ def test_extra_captured_calls_embed_as_auxiliary_when_coverage_is_high():
     assert report.aux_node_ids, "the aux call must be identified so it can be demoted"
 
 
+@pytest.mark.parametrize(
+    ("captured", "logged"),
+    [([4, 4], [4]), ([6, 4, 4], [6, 4]), ([7, 4, 9, 4, 6], [7, 4, 6])],
+)
+def test_ambiguous_auxiliary_call_does_not_assign_credit_by_position(captured, logged):
+    """Two captures fit the same agent step. Either could be the auxiliary call."""
+    report = reconcile(document(captured), trace(logged))
+    assert not report.ok
+    assert "atif_ambiguous_aux_calls" in codes(report)
+    assert not report.aux_node_ids
+
+
+def test_repeated_counts_can_still_identify_a_unique_auxiliary_call():
+    report = reconcile(document([4, 5, 4]), trace([4, 4]))
+    assert report.ok
+    assert report.aux_node_ids == ["n1"]
+
+
 def test_low_coverage_refuses_rather_than_discarding_most_of_a_rollout():
     """The mimo case: 49 captured calls, ATIF logged 5, and a subsequence match would have demoted 44
     to auxiliary under a warning. Below the floor that inference is as likely coincidence as signal."""
