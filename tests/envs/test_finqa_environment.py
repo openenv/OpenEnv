@@ -471,6 +471,22 @@ class TestPercentagePointsNotation:
 class TestMultiValueYearKeyMatching:
     """Test year-keyed order-independent matching and LaTeX whitespace handling."""
 
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            "2023: 0.225, 2022: 0.313",
+            "2024: 0.225, 2024: 0.313",
+            "2023: 0.225, 0.313",
+        ],
+    )
+    def test_correct_values_with_conflicting_years(self, answer):
+        gt = r"\boxed{2024: 0.225, 2023: 0.313}"
+        assert compute_reward(answer, gt) == 0.0
+
+    def test_unlabeled_amounts_are_not_years(self):
+        gt = r"\boxed{2025: 2020, 2020: 2025}"
+        assert compute_reward("2020, 2025", gt) == 1.0
+
     def test_year_key_order_independence(self):
         """Year-labeled values match regardless of order; wrong values still fail."""
         gt = r"\boxed{2022: 0.100, 2023: 0.500, 2024: 0.900}"
@@ -494,6 +510,9 @@ class TestMultiValueYearKeyMatching:
         assert compute_reward("2023 to 2024: 0.046, 2022 to 2023: -0.002", gt) == 1.0
         assert compute_reward("2022 -> 2023: -0.002, 2023 -> 2024: 0.046", gt) == 1.0
         assert compute_reward("2022-2023: -0.002, 2023-2024: 0.046", gt) == 1.0
+        assert compute_reward("2023-2024: 0.046, 2022→2023: -0.002", gt) == 1.0
+        assert compute_reward(r"2023\to2024: 0.046, 2022 \to 2023: -0.002", gt) == 1.0
+        assert compute_reward("2022-2024: -0.002, 2023-2024: 0.046", gt) == 0.0
 
     def test_latex_whitespace_in_multi_value(self):
         r"""LaTeX whitespace (\  and \;) in multi-value answers parses correctly."""
