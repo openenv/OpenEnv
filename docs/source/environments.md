@@ -412,5 +412,13 @@ The OpenEnv community has built a catalog of ready-to-run environments that cove
         <a href="https://github.com/KyleClouthier/secondstrike-openenv" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">💻 Code</a>
       </div>
     </div>
+    <div class="border dark:border-gray-700 p-5 rounded-lg shadow">
+      <div class="font-bold mb-2">MotorAssistEnv</div>
+      <p class="text-sm">Research simulator for comparing closed-loop deep brain stimulation controllers on Parkinson's-inspired motor tasks, with scripted baselines and seeded evaluation. Not clinically validated for treatment decisions.</p>
+      <div class="flex gap-2 mt-3">
+        <a href="https://virushacks.github.io/parkinson-disease/" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">📄 Docs</a>
+        <a href="https://huggingface.co/spaces/virustechhacks/parkinsons_Motor" class="!no-underline border dark:border-gray-700 px-3 py-1 rounded text-sm hover:shadow">🤗 HF</a>
+      </div>
+    </div>
   </div>
 </div>
