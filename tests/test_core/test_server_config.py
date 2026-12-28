@@ -3,6 +3,7 @@
 """Test the text parser without importing optional container/runtime packages."""
 
 import importlib.util
+import shlex
 import unittest
 from pathlib import Path
 
@@ -62,6 +63,33 @@ class TestDockerfileCmd(unittest.TestCase):
         self.assertEqual(
             _MODULE.parse_dockerfile_cmd(dockerfile),
             "uvicorn app:app     --host 0.0.0.0",
+        )
+
+    def test_exec_form_quotes_shell_arguments(self):
+        self.assertEqual(
+            _MODULE.parse_dockerfile_cmd(
+                'CMD ["sh", "-c", "cd /app/env && exec uvicorn server.app:app --host 0.0.0.0 --port 8000"]\n'
+            ),
+            "sh -c 'cd /app/env && exec uvicorn server.app:app --host 0.0.0.0 --port 8000'",
+        )
+        self.assertEqual(
+            _MODULE.parse_dockerfile_cmd(
+                'CMD ["uvicorn", "app:app", "--forwarded-allow-ips", "*"]\n'
+            ),
+            "uvicorn app:app --forwarded-allow-ips '*'",
+        )
+        parsed_with_quotes = _MODULE.parse_dockerfile_cmd(
+            'CMD ["python", "-c", "print(\'hello world\')"]\n'
+        )
+        self.assertEqual(
+            shlex.split(parsed_with_quotes),
+            ["python", "-c", "print('hello world')"],
+        )
+        self.assertEqual(
+            _MODULE.parse_dockerfile_cmd(
+                'CMD ["python", "-m", "app", "--prefix", ""]\n'
+            ),
+            "python -m app --prefix ''",
         )
 
 
