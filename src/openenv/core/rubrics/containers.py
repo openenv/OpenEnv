@@ -51,7 +51,7 @@ class Sequential(Rubric):
         """
         super().__init__()
         for i, rubric in enumerate(rubrics):
-            setattr(self, f"rubric_{i}", rubric)
+            self._register_container_child(f"rubric_{i}", rubric)
         self._rubric_list = list(rubrics)
 
     def forward(self, action: Any, observation: Any) -> float:
@@ -282,7 +282,7 @@ class WeightedSum(Rubric):
             raise ValueError(f"Weights must sum to 1.0, got {sum(weights)}")
 
         for i, rubric in enumerate(rubrics):
-            setattr(self, f"rubric_{i}", rubric)
+            self._register_container_child(f"rubric_{i}", rubric)
         self._rubric_list = list(rubrics)
         self._weights = list(weights)
 
@@ -398,7 +398,7 @@ class RubricList(Rubric):
     def append(self, rubric: Rubric) -> None:
         """Add a rubric to the list."""
         index = len(self._rubrics)
-        setattr(self, f"rubric_{index}", rubric)
+        self._register_container_child(f"rubric_{index}", rubric)
         self._rubrics.append(rubric)
 
     def extend(self, rubrics: List[Rubric]) -> None:
@@ -463,7 +463,11 @@ class RubricDict(Rubric):
 
     def __setitem__(self, key: str, rubric: Rubric) -> None:
         """Add a rubric with the given key."""
-        setattr(self, key, rubric)
+        # Keep keys that name the alias machinery accessible by key only.
+        if key in {"_container_child_names", "_register_container_child"}:
+            self._rubric_children[key] = rubric
+        else:
+            self._register_container_child(key, rubric)
         self._rubric_dict[key] = rubric
 
     def __getitem__(self, key: str) -> Rubric:
