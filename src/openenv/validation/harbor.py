@@ -29,6 +29,7 @@ from pathlib import Path
 
 from .graders import GraderRegistry
 from .graders.semantic import CanaryFloorGrader, FloorGapGrader, OracleMaxGrader
+from .graders.semantic.envelope import ResourceEnvelopeGrader
 from .parsers.harbor_toml import (
     _unique_object,
     canary_scripts,
@@ -40,6 +41,7 @@ from .policy import apply_policy
 from .report import CheckResult, ValidationReportV2
 from .runtime.artifacts import write_runtime_bundle
 from .runtime.contracts import OracleEvidence
+from .runtime.envelope import OracleMonitor
 from .runtime.json_values import dumps
 from .runtime.scheduler import execute_graders
 from .types import CheckStatus, Lane, Level
@@ -72,6 +74,7 @@ _IMPLEMENTED = {
     "runtime.episode_determinism",
     "semantic.oracle_max",
     "semantic.floor_gap",
+    "semantic.resource_envelope",
     "semantic.canary_floor",
 }
 
@@ -101,16 +104,22 @@ class DockerInspector:
             raise NativeEvidenceError("Docker inspection exceeded its output limit")
         return result.stdout.decode()
 
-    def preflight(self):
+    def monitor(self, container_id):
+        return OracleMonitor(self._docker, container_id)
+
+    def preflight(self, *, include_capacity=False):
         info = json.loads(self._docker("info", "--format", "{{json .}}"))
         if info["OSType"] != "linux":
             raise NativeEvidenceError("Harbor requires a Linux Docker daemon")
         self._docker("compose", "version")
-        return {
+        host = {
             "os": info["OSType"],
             "daemon_id": info["ID"],
             "server_version": info["ServerVersion"],
         }
+        if include_capacity:
+            host.update(cpus=info["NCPU"], memory_mb=info["MemTotal"] // 1024**2)
+        return host
 
     def inventory(self, project):
         if not _PROJECT.fullmatch(project):
@@ -720,6 +729,7 @@ async def _trial(
     source_binding,
     expected=None,
     canary=None,
+    oracle_timeout=None,
 ):
     from harbor.models.environment_type import EnvironmentType
     from harbor.models.trial.config import (
@@ -746,6 +756,7 @@ async def _trial(
     }
     raw_files = {}
     trial = None
+    monitor = None
     phase = "trial creation"
     registered = False
     hf = isinstance(inspector, HFJobsInspector)
@@ -790,6 +801,7 @@ async def _trial(
         record["execution_task_digest"] = digest_before
         record["task_overlay"] = overlay
         budget = contract.resources.episode_timeout_s
+        measuring = oracle_timeout is not None and role in ("oracle", "oracle-replay")
         build_budget = (
             DockerValidationProvider().build_timeout_s if not expected else budget
         )
@@ -797,7 +809,7 @@ async def _trial(
             task=TaskConfig(path=task_copy.resolve()),
             agent=AgentConfig(
                 name=agent,
-                override_timeout_sec=budget,
+                override_timeout_sec=oracle_timeout if measuring else budget,
                 override_setup_timeout_sec=budget,
             ),
             environment=EnvironmentConfig(
@@ -860,7 +872,7 @@ async def _trial(
             phase = "environment build/start"
 
         async def capture(_event):
-            nonlocal phase
+            nonlocal phase, monitor
             phase = "agent"
             if trial.agent_environment.session_id != project:
                 raise NativeEvidenceError(
@@ -877,8 +889,14 @@ async def _trial(
                 raise NativeEvidenceError(
                     "fresh native trial image or effective container configuration drifted"
                 )
+            if measuring:
+                monitor = inspector.monitor(identity["container_id"])
+                await monitor.start()
 
         async def capture_exit(_event):
+            if monitor is not None:
+                record["usage"] = await monitor.finish()
+                record["usage"]["agent_timeout_s"] = oracle_timeout
             # Harbor writes the marker only for a nonzero exit. Later sandbox
             # log synchronization can overwrite it, so this reading is trusted.
             if agent == "oracle":
@@ -898,7 +916,13 @@ async def _trial(
         trial.add_hook(TrialEvent.AGENT_START, capture)
         trial.add_hook(TrialEvent.AGENT_END, capture_exit)
         trial.add_hook(TrialEvent.VERIFICATION_START, verification_start)
-        result = await trial.run()
+        try:
+            result = await trial.run()
+        finally:
+            # AGENT_END can be missed on cancellation. Stop sampling before
+            # teardown, keeping container cleanup in the outer finally.
+            if monitor is not None:
+                await monitor.close()
         if source_digest(task_copy) != digest_before:
             raise NativeEvidenceError(
                 "private execution task changed during validation"
@@ -1029,7 +1053,16 @@ async def _trial(
     return record, raw_files
 
 
-async def _collect(root, contract, work, inspector, source_binding, canaries=()):
+async def _collect(
+    root,
+    contract,
+    work,
+    inspector,
+    source_binding,
+    canaries=(),
+    *,
+    measurement_policy=None,
+):
     run_id = uuid.uuid4().hex
     # The replay makes episode determinism measurable before any semantic check.
     plan = [
@@ -1047,7 +1080,26 @@ async def _collect(root, contract, work, inspector, source_binding, canaries=())
         asyncio.get_running_loop().set_default_executor(
             ThreadPoolExecutor(max_workers=len(plan) + 4)
         )
-    host = await asyncio.to_thread(inspector.preflight)
+    oracle_timeout = None
+    if measurement_policy is None:
+        host = await asyncio.to_thread(inspector.preflight)
+    else:
+        host = await asyncio.to_thread(inspector.preflight, include_capacity=True)
+        # All trials share one container configuration. Only the two reference
+        # solutions get extra agent time, never setup, verification or startup.
+        resources = contract.resources
+        cpu = min(resources.cpu * 2, host["cpus"])
+        memory = min(resources.memory_mb * 2, host["memory_mb"])
+        if cpu <= resources.cpu or memory <= resources.memory_mb:
+            raise NativeEvidenceError(
+                "Docker CPU or memory capacity does not exceed the declaration"
+            )
+        limits = resources.model_copy(update={"cpu": cpu, "memory_mb": memory})
+        contract = contract.model_copy(update={"resources": limits})
+        oracle_timeout = min(
+            resources.episode_timeout_s * 2,
+            measurement_policy.bounds.max_episode_timeout_s,
+        )
     run_trial = partial(
         _trial,
         root,
@@ -1056,6 +1108,7 @@ async def _collect(root, contract, work, inspector, source_binding, canaries=())
         inspector=inspector,
         run_id=run_id,
         source_binding=source_binding,
+        oracle_timeout=oracle_timeout,
     )
     if isinstance(inspector, HFJobsInspector):
         # A pinned image needs no build, so every trial starts at once.
@@ -1132,6 +1185,7 @@ def validate_harbor(
     sandbox="docker",
     flavor="cpu-basic",
     namespace=None,
+    measure_resources=False,
 ):
     """Run fresh native Harbor trials and grade them up to the requested level."""
     from .runner import source_digest
@@ -1245,6 +1299,9 @@ def validate_harbor(
                                 inspector,
                                 digest_before,
                                 canaries,
+                                measurement_policy=policy
+                                if measure_resources
+                                else None,
                             )
                         )
                     record["trials"] = trials
@@ -1433,6 +1490,24 @@ def validate_harbor(
                         CanaryFloorGrader(),
                     ):
                         registry.register(grader)
+                    if measure_resources:
+                        registry.register(
+                            ResourceEnvelopeGrader(
+                                {
+                                    t["role"]: t.get("usage")
+                                    for t in record["trials"]
+                                    if t["role"] in ("oracle", "oracle-replay")
+                                }
+                            )
+                        )
+                    else:
+                        checks.append(
+                            _result(
+                                "semantic.resource_envelope",
+                                CheckStatus.SKIP,
+                                "requires --measure-resources on local Docker",
+                            )
+                        )
                     selected = registry.select(subject.manifest, max_level)
                     if evidence is not None and len(evidence.canaries) != len(canaries):
                         selected = [

@@ -122,6 +122,25 @@ the raw trial evidence in the report bundle. Other checks are named SKIPs, so a
 passing task still reports WARN. This validates task packages, not the outer
 `harbor_env` server.
 
+To measure the reference solution on local Linux Docker with cgroup v2, run
+`openenv validate path/to/task --measure-resources`. The validator reuses the
+oracle and replay. All trials request up to twice the declared CPU and memory,
+capped by Docker's reported capacity. Only the two oracle agents get extra
+time (up to twice the declaration, subject to the policy ceiling).
+
+`semantic.resource_envelope` reports the remaining amount and fraction of each
+original budget. Both successful, repeatable runs must leave positive headroom.
+The report includes agent wall time, peak memory since container start, the
+highest interval-average CPU in cores and the largest sampled Docker writable
+layer (`SizeRw`). CPU and disk are sampled independently at agent start and end
+and after 250 ms between reads. The report includes the longest sampling gaps.
+Short spikes can be missed. Harbor's Docker backend does not enforce a disk quota.
+
+Writable mounts, ambiguous shared memory that could exhaust the remaining disk
+budget, or missing counters can prevent a PASS. The check reports SKIP for
+unsupported measurements and ERROR for sampling failures. Known violations
+remain in the evidence.
+
 Supported tasks use Linux, a single step, a shared verifier and public networking.
 The image comes from one Dockerfile or from a digest-pinned
 `environment.docker_image`, such as `org/image@sha256:<64 hex digits>`. Harbor

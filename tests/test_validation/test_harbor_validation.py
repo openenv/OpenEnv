@@ -6,6 +6,7 @@ import json
 import os
 import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from openenv.validation import harbor
@@ -58,6 +59,7 @@ def task(tmp_path):
 def boundary(monkeypatch, task):
     state = SimpleNamespace(
         rewards={"nop": b'{"reward":0}', "oracle": b'{"reward":1}'},
+        measurements={},
         trials=[],
         cleanup_ok=True,
         cleanup_fail_role=None,
@@ -90,10 +92,16 @@ def boundary(monkeypatch, task):
     )
 
     class Inspector:
-        def preflight(self):
+        def monitor(self, container_id):
+            return state.measurements[container_id]
+
+        def preflight(self, *, include_capacity=False):
             if state.preflight_error is not None:
                 raise state.preflight_error
-            return {"os": "linux", "daemon_id": "mock-host"}
+            host = {"os": "linux", "daemon_id": "mock-host"}
+            if include_capacity:
+                host.update(cpus=8, memory_mb=768)
+            return host
 
         def inventory(self, project):
             if state.inventory_problem and "canary-1__env" in project:
@@ -495,6 +503,125 @@ def test_success_grades_semantic_checks_with_native_raw_evidence(
         "harbor-trials/oracle-replay/reward.json",
     } <= inventory.keys()
     assert (artifacts / "harbor-trials/nop/reward.json").read_bytes() == b'{"reward":0}'
+
+
+@pytest.mark.parametrize(
+    "change, status",
+    [
+        ({}, CheckStatus.PASS),
+        ({"cpu": 1}, CheckStatus.FAIL),
+        ({"memory_bytes": 513 * 1024**2}, CheckStatus.FAIL),
+        ({"disk_bytes": 1025 * 1024**2}, CheckStatus.FAIL),
+        ({"elapsed_s": 10.1}, CheckStatus.FAIL),
+        ({"unsupported": "writable mount"}, CheckStatus.SKIP),
+        ({"error": "OSError"}, CheckStatus.ERROR),
+        ({"cpu_limit": 1}, CheckStatus.SKIP),
+        ({"shmem_bytes": 1024**3}, CheckStatus.SKIP),
+        ({"disk_bytes": 1024**3 - 1}, CheckStatus.PASS),
+    ],
+)
+def test_oracle_envelope_grades_replay_against_original_budget(
+    task, boundary, change, status
+):
+    usage = {"cpu": 0.5, "memory_bytes": 4096, "disk_bytes": 8192, "elapsed_s": 2}
+    for role in ("oracle", "oracle-replay"):
+        monitor = AsyncMock()
+        monitor.finish.return_value = usage if role == "oracle" else {**usage, **change}
+        boundary.measurements[role + "-container"] = monitor
+    report = run_validation(task, measure_resources=True)
+    check = result(report, "semantic.resource_envelope")
+    assert check.status is status
+    assert result(report, "semantic.oracle_max").status is CheckStatus.PASS
+    assert check.measured["limits"]["memory_bytes"] == 512 * 1024**2
+    assert [
+        trial.config.environment.override_memory_mb for trial in boundary.trials
+    ] == [768] * 3
+    assert check.measured["headroom"]["oracle"]["cpu"]["fraction"] == 0.5
+    assert [t.config.agent.override_timeout_sec for t in boundary.trials] == [
+        10,
+        20,
+        20,
+    ]
+    assert all(
+        t.config.agent.override_setup_timeout_sec
+        == t.config.verifier.override_timeout_sec
+        == 10
+        for t in boundary.trials
+    )
+    if status is CheckStatus.FAIL:
+        assert check.evidence[0].startswith("oracle-replay:")
+    for monitor in boundary.measurements.values():
+        monitor.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "problem, status", [("unsupported", CheckStatus.FAIL), ("error", CheckStatus.ERROR)]
+)
+def test_incomplete_replay_preserves_oracle_violation(task, boundary, problem, status):
+    for role, usage in (
+        ("oracle", {"cpu": 2, "memory_bytes": 1, "disk_bytes": 1, "elapsed_s": 2}),
+        ("oracle-replay", {problem: "unavailable"}),
+    ):
+        monitor = AsyncMock()
+        monitor.finish.return_value = usage
+        boundary.measurements[role + "-container"] = monitor
+    check = result(
+        run_validation(task, measure_resources=True), "semantic.resource_envelope"
+    )
+    assert check.status is status
+    assert "oracle: cpu" in check.evidence[0]
+    assert "unavailable" in check.evidence[1]
+
+
+def test_oracle_interruption_closes_monitor_and_cleans_up(task, boundary):
+    monitor = AsyncMock()
+    boundary.measurements["oracle-container"] = monitor
+    boundary.interrupt_role = "oracle"
+    report = run_validation(task, measure_resources=True)
+    monitor.start.assert_awaited_once()
+    monitor.close.assert_awaited_once()
+    assert len(boundary.cleanup_calls) == 2
+    assert result(report, "semantic.resource_envelope").status is CheckStatus.SKIP
+
+
+def test_oracle_monitor_tracks_interval_cpu_and_peak_disk(tmp_path, monkeypatch):
+    from openenv.validation.runtime import envelope
+
+    group = tmp_path / "docker.scope"
+    group.mkdir()
+    (tmp_path / "cgroup").write_text("0::/docker.scope\n")
+    (group / "memory.peak").write_text("16384")
+    (group / "memory.stat").write_text("shmem 1024\n")
+    (group / "cpu.max").write_text("200000 100000")
+    (group / "memory.max").write_text("1048576")
+    monkeypatch.setattr(
+        envelope,
+        "Path",
+        lambda root, *parts: tmp_path / parts[-1] if parts else tmp_path,
+    )
+    clock = iter([1.0, 1.0, 1.5, 1.5, 2.0, 2.0])
+    monkeypatch.setattr(
+        envelope, "time", SimpleNamespace(monotonic=lambda: next(clock))
+    )
+    sizes = iter([0, 4096, 0])
+    monitor = envelope.OracleMonitor(lambda *args: f"42 {next(sizes)} []", "docker")
+    for index, usage in enumerate((1000, 251000, 301000)):
+        (group / "cpu.stat").write_text(f"usage_usec {usage}\n")
+        monitor._disk()
+        if index == 0:
+            monitor._cgroup()
+        monitor._counters()
+    assert monitor.usage == {
+        "disk_samples": 3,
+        "max_disk_interval_s": 0.5,
+        "max_cpu_interval_s": 0.5,
+        "cpu_limit": 2,
+        "memory_limit_bytes": 1048576,
+        "shmem_bytes": 1024,
+        "memory_bytes": 16384,
+        "disk_bytes": 4096,
+        "cpu": 0.5,
+    }
 
 
 def test_trial_does_not_share_phase_timeout(task, boundary, monkeypatch):
