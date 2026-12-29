@@ -373,7 +373,7 @@ def check_rollout(
             f"{stats['n_roots']} roots across {stats['n_turns']} turns. Each root is a separate "
             "conversation (subagent, aux call, or a rewritten prompt that broke the chain).",
         )
-    elif expect_single_root and stats["n_roots"] != 1:
+    if expect_single_root and stats["n_roots"] != 1:
         report.add(FATAL, "root_count", f"expected 1 root, got {stats['n_roots']}")
 
     if stats["n_turns"] == 1 and budget_stop_count <= 0:
