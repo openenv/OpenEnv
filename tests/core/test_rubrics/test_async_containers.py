@@ -122,6 +122,14 @@ class TestAsyncGate:
         assert result == 0.0
 
     @pytest.mark.asyncio
+    async def test_nan_score_stops_sequential_async(self):
+        gate = Gate(AsyncRubric(float("nan")), threshold=0.5)
+        downstream = AsyncRubric()
+
+        assert await Sequential(gate, downstream)("action", "obs") == 0.0
+        assert downstream.call_count == 0
+
+    @pytest.mark.asyncio
     async def test_gate_passes_at_threshold_async(self):
         """Returns score when exactly at threshold."""
         rubric = Gate(AsyncRubric(0.5), threshold=0.5)
