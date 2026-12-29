@@ -29,6 +29,7 @@ from envs.sql_optim_env import (  # noqa: E402
     SQLOptimObservation,
     SQLOptimState,
 )
+from envs.sql_optim_env.server.graders import grade  # noqa: E402
 from envs.sql_optim_env.server.sql_optim_environment import (  # noqa: E402
     DEFAULT_TASK_ID,
     SQLOptimEnvironment,
@@ -1569,3 +1570,176 @@ class TestIssueDetectionMatching:
         )
         reward = grade(task, action)
         assert reward.breakdown["issue_detection"] == 0.0
+
+
+class TestAnalysisCredit:
+    task = TASKS["task_1_basic_antipatterns"]
+
+    @pytest.mark.parametrize("task", TASKS.values())
+    def test_keyword_lists_are_not_analysis(self, task):
+        issues = [gt for t in TASKS.values() for gt in t["ground_truth_issues"]]
+        keywords = sorted({kw for gt in issues for kw in gt["keywords"]})
+        summary = " ".join(keywords)
+        for n in (1, 4, len(keywords)):
+            suggestions = [
+                {"description": " ".join(keywords[i::n]), "severity": "high"}
+                for i in range(n)
+            ]
+            action = SQLOptimAction(summary=summary, suggestions=suggestions)
+            assert not any(grade(task, action).breakdown.values())
+
+        labels = [{"issue_type": gt["type"], "severity": "high"} for gt in issues]
+        action = SQLOptimAction(summary=summary, suggestions=labels)
+        assert grade(task, action).score <= 0.15
+
+    def test_stuffed_suggestion_with_prose_is_ignored(self):
+        keywords = self.task["ground_truth_issues"][0]["keywords"]
+        action = SQLOptimAction(
+            suggestions=[
+                {"description": "Consider these problems " + " ".join(keywords)}
+            ]
+        )
+        assert grade(self.task, action).breakdown["issue_detection"] == 0.0
+
+    @pytest.mark.parametrize(
+        "suggestion",
+        [
+            {"issue_type": None, "description": "function on column", "fix": None},
+            {"issue_type": None, "description": None, "fix": "function on column"},
+        ],
+    )
+    def test_null_fields_do_not_pad_a_bare_keyword(self, suggestion):
+        action = SQLOptimAction(suggestions=[suggestion])
+        assert grade(self.task, action).breakdown["issue_detection"] == 0.0
+
+    @pytest.mark.parametrize(
+        "task, issue_type, description, fix",
+        [
+            (
+                "task_1_basic_antipatterns",
+                "non_sargable_cast",
+                "CAST(customer_id AS VARCHAR) = '5000' is a non-sargable type "
+                "conversion: it turns an integer comparison into a string "
+                "comparison and prevents min/max pruning",
+                "Compare the integer directly: customer_id = 5000",
+            ),
+            (
+                "task_2_correlated_subqueries",
+                "correlated_subquery_count",
+                "This correlated subquery with COUNT(*) is an N+1 pattern: "
+                "it scans orders once per premium user",
+                "Move it to a single GROUP BY aggregation and LEFT JOIN it",
+            ),
+            (
+                "task_4_implicit_join",
+                "implicit_cross_join",
+                "Comma join syntax creates an implicit cross join "
+                "(Cartesian product) that WHERE filters later",
+                "Use explicit INNER JOIN ... ON",
+            ),
+        ],
+    )
+    def test_detailed_explanation_and_fix_earn_credit(
+        self, task, issue_type, description, fix
+    ):
+        action = SQLOptimAction(
+            suggestions=[
+                {
+                    "issue_type": issue_type,
+                    "description": description,
+                    "fix": fix,
+                    "severity": "high",
+                }
+            ]
+        )
+        reward = grade(TASKS[task], action)
+        assert reward.breakdown["issue_detection"] == round(
+            0.25 / len(TASKS[task]["ground_truth_issues"]), 4
+        )
+
+    def test_keyword_coverage_counts_each_letter_or_digit_once(self):
+        from envs.sql_optim_env.server.graders import _is_keyword_list
+
+        assert not _is_keyword_list("pruning now")
+        assert _is_keyword_list("pruning it ...")
+        assert not _is_keyword_list("left join id42")
+        assert _is_keyword_list("cast cast cast it")
+
+    @pytest.mark.parametrize("padding", [10, 30, 60])
+    def test_padding_cannot_rescue_a_long_keyword_list(self, padding):
+        keywords = [
+            kw for gt in self.task["ground_truth_issues"] for kw in gt["keywords"]
+        ]
+        filler = "we read the report and wrote a few notes together"
+        action = SQLOptimAction(
+            suggestions=[
+                {
+                    "description": " ".join(keywords),
+                    "fix": (filler + " ") * (padding // 10),
+                    "severity": "high",
+                }
+            ]
+        )
+        assert not any(grade(self.task, action).breakdown.values())
+
+    def test_summary_estimate_and_severity_cannot_supply_issues(self):
+        action = SQLOptimAction(
+            summary="SELECT * reads unnecessary columns. " * 5,
+            estimated_improvement="Removing the CAST saves time",
+            suggestions=[{"description": "Check the plan", "severity": "high year("}],
+        )
+        assert not any(grade(self.task, action).breakdown.values())
+
+    def test_overlap_uses_the_best_one_to_one_assignment(self):
+        # Only the first suggestion can cover the date issue.
+        action = SQLOptimAction(
+            suggestions=[{"description": "This predicate is non-sargable"}]
+        )
+        assert grade(self.task, action).breakdown["issue_detection"] == 0.0833
+        action.suggestions.append({"fix": "Drop the CAST on customer_id"})
+        assert grade(self.task, action).breakdown["issue_detection"] == 0.1667
+
+    def test_duplicate_and_unmatched_suggestions_reduce_credit(self):
+        action = _good_action()
+        action.optimized_query = ""
+        action.summary *= 3
+        assert grade(self.task, action).score == 0.45
+        action.suggestions.extend([action.suggestions[0], {"description": "No idea"}])
+        assert grade(self.task, action).score == 0.27
+
+    def test_overlapping_subqueries_need_distinct_explanations(self):
+        task = TASKS["task_2_correlated_subqueries"]
+        action = SQLOptimAction(
+            suggestions=[
+                {"description": f"The correlated {op} subquery runs for each user"}
+                for op in ("COUNT", "SUM", "LIMIT 1")
+            ]
+        )
+        assert grade(task, action).breakdown["issue_detection"] == 0.1875
+        action.suggestions = [action.suggestions[0]] * 3
+        assert grade(task, action).breakdown["issue_detection"] == 0.0208
+
+    def test_only_matched_suggestions_earn_severity_credit(self):
+        action = SQLOptimAction(
+            suggestions=[
+                {"description": "SELECT * reads too much", "severity": "very high"},
+                {"description": "Check the plan", "severity": "high"},
+            ]
+        )
+        assert grade(self.task, action).breakdown["severity_labels"] == 0.0
+
+    def test_wrong_results_earn_no_correctness_or_approval(self):
+        reward = grade(self.task, SQLOptimAction(optimized_query="SELECT 1"))
+        assert reward.execution["optimized_rows"] == 1
+        assert reward.score == 0.0
+
+    def test_correct_rewrite_without_suggestions_earns_approval(self):
+        action = SQLOptimAction(optimized_query=_good_action().optimized_query)
+        reward = grade(self.task, action)
+        assert reward.breakdown["result_correctness"] == 0.20
+        assert reward.breakdown["approval_correctness"] == 0.08
+
+    def test_already_optimal_query_can_be_approved(self):
+        task = dict(self.task, approved_expected=True, ground_truth_issues=[])
+        reward = grade(task, SQLOptimAction(approved=True))
+        assert reward.breakdown["approval_correctness"] == 0.08
