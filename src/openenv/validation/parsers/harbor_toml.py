@@ -20,7 +20,7 @@ from ..manifest import (
 from ..types import SignatureKind
 
 HARBOR_PROFILE = "harbor-semantic-v1"
-HARBOR_VERSION = "0.31.0"
+HARBOR_VERSION = "0.32.0"
 MAX_CANARIES = 8
 
 

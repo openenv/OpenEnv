@@ -18,7 +18,7 @@ package = false
 [dependency-groups]
 dev = [
     # The Harbor task binding's tests import Harbor; a skip fails --require-complete.
-    "harbor==0.31.0",
+    "harbor==0.32.0",
 ]
 
 [tool.uv.sources]

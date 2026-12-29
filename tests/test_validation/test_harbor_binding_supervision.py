@@ -62,7 +62,10 @@ async def test_compose_cancellation_reaps_the_process_group(
                 compose=["docker", "compose"], supports_compose_project_directory=True
             )
 
-        def _compose_env_vars(self, *, include_os_env):
+        def _compose_env_file_args(self):
+            return ["--env-file", "/tmp/compose.env"]
+
+        def _compose_process_env(self):
             return {}
 
     environment = Environment()
@@ -120,7 +123,10 @@ async def test_compose_runs_without_an_environment_directory(monkeypatch, tmp_pa
                 compose=["docker", "compose"], supports_compose_project_directory=True
             )
 
-        def _compose_env_vars(self, *, include_os_env):
+        def _compose_env_file_args(self):
+            return ["--env-file", "/tmp/compose.env"]
+
+        def _compose_process_env(self):
             return {}
 
         async def _collect_buffered_output(self, process, *, timeout_sec, stdin_data):
@@ -136,6 +142,9 @@ async def test_compose_runs_without_an_environment_directory(monkeypatch, tmp_pa
     assert argv[argv.index("--project-directory") + 1] == str(
         Environment.environment_dir.resolve()
     )
+    # Task variables reach Compose through Harbor's env file, as in Harbor.
+    assert argv[argv.index("--env-file") + 1] == "/tmp/compose.env"
+    assert options["env"] == {}
 
 
 @pytest.mark.asyncio
@@ -329,3 +338,11 @@ async def test_hf_sandbox_cancelled_start_retains_the_late_job(
     # Outer teardown must not run before creation settles or lose the job handle.
     assert not cancelled_before_allocation_finished
     assert environment._sandbox is sandbox
+
+
+def test_compose_wrapper_uses_helpers_the_pinned_harbor_defines():
+    # The fakes above stand in for these, so check the real class has them.
+    from harbor.environments.docker.docker import DockerEnvironment
+
+    assert callable(DockerEnvironment._compose_env_file_args)
+    assert callable(DockerEnvironment._compose_process_env)
