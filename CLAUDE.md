@@ -284,7 +284,7 @@ python scripts/sync_env_docs.py --check
 
 # Build Docker images
 docker build -t openenv-base:latest -f src/openenv/core/containers/images/Dockerfile .
-docker build -t echo-env:latest -f envs/echo_env/server/Dockerfile .
+docker build -t echo-env:latest -f envs/echo_env/server/Dockerfile envs/echo_env
 ```
 
 ## Automation Hooks

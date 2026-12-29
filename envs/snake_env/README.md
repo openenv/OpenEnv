@@ -122,9 +122,9 @@ Each observation includes:
 - `observation`: Encoded observation based on vision range
 - `episode_score`: Cumulative score in current episode
 - `episode_steps`: Number of steps taken
-- `episode_fruits`: Number of fruits eaten
+- `episode_fruits`: Number of fruits eaten so far in the episode
 - `episode_kills`: Number of kills (always 0 in single-agent mode)
-- `alive`: Whether the snake is still alive
+- `alive`: Whether the snake is still alive. It stays `True` when `max_episode_steps` ends the episode
 
 ## Configuration
 

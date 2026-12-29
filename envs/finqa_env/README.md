@@ -39,7 +39,7 @@ FinQA tests an agent's ability to:
 
 ```bash
 # Build the image (from OpenEnv repo root)
-docker build -t finqa-env:latest -f envs/finqa_env/server/Dockerfile .
+docker build -t finqa-env:latest -f envs/finqa_env/server/Dockerfile envs/finqa_env
 
 # Run the server
 docker run -p 8000:8000 finqa-env:latest
