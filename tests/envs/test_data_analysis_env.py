@@ -150,6 +150,8 @@ def test_grade_answer(task, candidate, reward):
             1.0,
         ),
         (row(answer="rate 0.25, n 4", reward_mode="flexible"), "rate 25%, n 4", 1.0),
+        # The bridge applies per item only where the grader's own rule allows it.
+        (row(answer="rate 0.25, n 4", reward_mode="flexible"), "rate 25%, n 400", 0.0),
         # A spaced range reads like an attached one; a minus after a word or colon stays a minus.
         (row(answer="2020-2021, 5"), "2020 - 2021, 5", 1.0),
         (row(answer="change -5, n 3"), "change: -5, n 3", 1.0),

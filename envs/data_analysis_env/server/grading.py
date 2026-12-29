@@ -76,6 +76,11 @@ def _numbers(text: str, grader) -> list:
     return out
 
 
+def _bridges(gold: float, cand: float) -> bool:
+    """The grader's percent bridge rule: one side a fraction below 1, the other at least 1."""
+    return 0 < abs(cand) < 1 <= abs(gold) or 0 < abs(gold) < 1 <= abs(cand)
+
+
 def _item_match(
     gold: str, cand: str, atol: float, rtol: float, grader, scaled=False
 ) -> bool:
@@ -90,7 +95,7 @@ def _item_match(
         and all(
             any(
                 _close(g, x, atol, rtol, grader)
-                for x in ((c, c * 100, c / 100) if scaled else (c,))
+                for x in ((c, c * 100, c / 100) if scaled and _bridges(g, c) else (c,))
             )
             for g, c in zip(gn, cn)
         )
