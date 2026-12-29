@@ -117,7 +117,32 @@ def test_grade_answer(task, candidate, reward):
         # Word order, case and punctuation do not matter within an item.
         (row(answer="8 survived"), "Survived: 8", 1.0),
         (row(answer="8 survived, 4 died"), "Survived: 8, died: 4", 1.0),
-        (row(answer="mean age 29.7, median fare 14.45"), "Age mean: 29.7, Fare median: 14.45", 1.0),
+        (
+            row(answer="mean age 29.7, median fare 14.45"),
+            "Age mean: 29.7, Fare median: 14.45",
+            1.0,
+        ),
+        # A percent answer for a small fractional gold still passes the bridge.
+        (row(answer="0.04", reward_mode="numeric", atol=0.05), "4", 1.0),
+        # A hyphen between numbers is a separator, not a minus sign.
+        (row(answer="2020-2021, 5"), "2020/2021, 5", 1.0),
+        # Lists accepted on their first number in numeric or flexible mode get the same check.
+        (
+            row(answer="1 for deceased, 0 for survivors", reward_mode="flexible"),
+            "1 for survivors, 0 for deceased",
+            0.0,
+        ),
+        (
+            row(answer="hot=80, cold=320", reward_mode="numeric"),
+            "hot=80, cold=999",
+            0.0,
+        ),
+        (
+            row(answer="hot=80, cold=320", reward_mode="flexible"),
+            "cold=320, hot=80",
+            1.0,
+        ),
+        (row(answer="1,234", reward_mode="numeric"), "1234", 1.0),
     ],
 )
 def test_grade_answer_rejects_wrong_labels_and_tiny_gold(task, candidate, reward):

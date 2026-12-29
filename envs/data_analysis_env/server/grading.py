@@ -52,7 +52,9 @@ def _tolerance(value) -> float:
 
 def _words(text: str, grader) -> list:
     """The words of a list item, without numbers, punctuation, case or order."""
-    return sorted(re.sub(r"[\W_]+", " ", grader._NUMERIC_RE.sub(" ", text.lower())).split())
+    return sorted(
+        re.sub(r"[\W_]+", " ", grader._NUMERIC_RE.sub(" ", text.lower())).split()
+    )
 
 
 def _close(gold: float, cand: float, atol: float, rtol: float, grader) -> bool:
@@ -62,13 +64,24 @@ def _close(gold: float, cand: float, atol: float, rtol: float, grader) -> bool:
     return grader._num_close(gold, cand, atol, rtol)
 
 
+def _numbers(text: str, grader) -> list:
+    """The numbers in a list item; a hyphen right after a letter or digit is a separator."""
+    text = text.replace(",", "")
+    out = []
+    for m in grader._NUMERIC_RE.finditer(text):
+        v = m.group(0)
+        if v.startswith("-") and m.start() > 0 and text[m.start() - 1].isalnum():
+            v = v[1:]
+        out.append(float(v))
+    return out
+
+
 def _item_match(gold: str, cand: str, atol: float, rtol: float, grader) -> bool:
     if grader._normalize(gold) == grader._normalize(cand):
         return True
     if _words(gold, grader) != _words(cand, grader):
         return False
-    gn = [float(x) for x in grader._NUMERIC_RE.findall(gold.replace(",", ""))]
-    cn = [float(x) for x in grader._NUMERIC_RE.findall(cand.replace(",", ""))]
+    gn, cn = _numbers(gold, grader), _numbers(cand, grader)
     return (
         bool(gn)
         and len(gn) == len(cn)
@@ -84,13 +97,23 @@ def _strict_grade(grader, r: dict):
     )
     if result.method in ("numeric", "numeric_scaled"):
         g, c = grader._to_float(gold), grader._to_float(cand)
-        if 0 < abs(g) < atol and not _close(g, c, atol, rtol, grader):
+        scaled = (c * 100, c / 100) if result.method == "numeric_scaled" else ()
+        if 0 < abs(g) < atol and not any(
+            _close(g, x, atol, rtol, grader) for x in (c, *scaled)
+        ):
             result = grader.GradeResult(0.0, "miss")
-    if result.method == "list":
+    # A list accepted on its first number in numeric or flexible mode gets the list check too.
+    as_list = result.method == "list" or (
+        result.method in ("numeric", "numeric_scaled")
+        and "," in gold
+        and "," in cand
+        and not grader._is_clean_number(gold)
+    )
+    if as_list:
         gl = [x.strip() for x in gold.split(",") if x.strip()]
         cl = [x.strip() for x in cand.split(",") if x.strip()]
         pairings = ((gl, cl), (sorted(gl, key=str.lower), sorted(cl, key=str.lower)))
-        if not any(
+        if len(gl) != len(cl) or not any(
             all(_item_match(g, c, atol, rtol, grader) for g, c in zip(gs, cs))
             for gs, cs in pairings
         ):
