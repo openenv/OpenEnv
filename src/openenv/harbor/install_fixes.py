@@ -257,7 +257,8 @@ from pathlib import Path
 
 p = Path("/logs/agent/openclaw.txt")
 if p.is_file():
-    lines = p.read_text(encoding="utf-8", errors="replace").rstrip().splitlines()
+    # read_text normalizes CRLF. splitlines() would also split inside JSON strings.
+    lines = p.read_text(encoding="utf-8", errors="replace").rstrip().split("\\n")
     for i in range(len(lines) - 1, -1, -1):
         if lines[i] == "}":
             if i < len(lines) - 1:

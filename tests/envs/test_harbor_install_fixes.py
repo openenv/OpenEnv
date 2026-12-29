@@ -142,14 +142,14 @@ def _capture_file(with_trailing_log: bool = True) -> str:
     return f"{body}\n{_TRAILING_LOG}\n" if with_trailing_log else f"{body}\n"
 
 
-def _run_trim(tmp_path) -> str:
+def _run_trim(tmp_path, capture: str) -> str:
     """Execute the real production trim script against a temp file, not a copy of its logic."""
     target = tmp_path / "openclaw.txt"
     script = TRIM.replace(_CONTAINER_PATH, str(target))
     # If the constant is ever reworded, the substitution stops matching and this test would
     # silently exercise nothing. Fail instead.
     assert script != TRIM, f"{_CONTAINER_PATH!r} no longer appears in the trim script"
-    target.write_text(_capture_file(), encoding="utf-8")
+    target.write_bytes(capture.encode("utf-8"))
     exec(compile(script, "<trim>", "exec"), {})
     return target.read_text(encoding="utf-8")
 
@@ -171,10 +171,20 @@ def test_trimming_the_trailing_log_line_makes_harbors_own_parser_succeed(tmp_pat
     The subclass removes the trailing lines and nothing else, so the envelope that comes back is
     Harbor's own -- including `agentMeta.sessionFile`, which is what the session copy needs.
     """
-    parsed = OpenClaw._load_json_object(_run_trim(tmp_path))
+    parsed = OpenClaw._load_json_object(_run_trim(tmp_path, _capture_file()))
 
     assert parsed is not None
     assert parsed["meta"]["agentMeta"]["sessionFile"] == _SESSION_FILE
+
+
+@pytest.mark.parametrize("separator", ["\u0085", "\u2028", "\u2029"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_trim_preserves_unicode_separators_in_replies(tmp_path, separator, newline):
+    envelope = {**_ENVELOPE, "payloads": [{"text": f"first{separator}second"}]}
+    body = json.dumps(envelope, ensure_ascii=False, indent=2)
+    capture = f"{body}\n{_TRAILING_LOG}\n".replace("\n", newline)
+
+    assert OpenClaw._load_json_object(_run_trim(tmp_path, capture)) == envelope
 
 
 def test_trim_leaves_an_already_clean_capture_file_untouched(tmp_path):
