@@ -203,7 +203,7 @@ class SnakeEnvironment(Environment):
                 "kill": 0.0,
                 "lose": -1.0,
                 "win": 100.0,
-                "time": 0.001,
+                "time": 0.0,
             }
 
         # Create the marlenv snake environment for single agent
