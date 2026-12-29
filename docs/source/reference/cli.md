@@ -82,6 +82,9 @@ and `harbor==0.32.0` installed alongside `openenv[harbor]`:
 pip install "openenv[harbor]" "harbor==0.32.0"
 ```
 
+OpenEnv 1.2.0 and older cap the `harbor` extra below 0.26, so until the next release install OpenEnv from source:
+`pip install "openenv[harbor] @ git+https://github.com/openenv/OpenEnv.git" "harbor==0.32.0"`.
+
 A missing or mismatched Harbor installation exits 3 and names `harbor==0.32.0`.
 
 Add a `validation/openenv.json` contract with `profile: "harbor-semantic-v1"`,
