@@ -103,10 +103,11 @@ class ReasoningGymEnvironment(Environment):
                           Required if dataset_name is 'composite'.
             seed: Random seed for dataset generation.
                  Required if dataset_name is provided.
+                 Without dataset_name, rebuilds the current (or default) dataset with this seed.
                  Defaults to 42 when creating default dataset.
             size: Number of questions in dataset.
                  Required if dataset_name is provided.
-                 Defaults to 100 when creating default dataset.
+                 Defaults to 1000 when creating default dataset.
             episode_id: Optional episode ID
 
         Returns:
@@ -115,6 +116,16 @@ class ReasoningGymEnvironment(Environment):
         Raises:
             ValueError: If parameters are invalid or missing
         """
+        # A seed without a dataset_name rebuilds the current (or default) dataset with it
+        if dataset_name is None and seed is not None:
+            dataset_name = self._dataset_name or DEFAULT_DATASET_NAME
+            if size is None:
+                size = self._dataset_size or DEFAULT_DATASET_SIZE
+            if dataset_config is None:
+                dataset_config = self._dataset_config
+            if dataset_specs is None:
+                dataset_specs = self._dataset_specs
+
         # Check if we need to rebuild dataset
         if dataset_name is not None:
             # Validate parameters

@@ -163,6 +163,10 @@ question2 = result.observation.question
 # Create NEW dataset (different seed)
 result = env.reset(dataset_name='leg_counting', seed=99, size=10)
 question3 = result.observation.question  # From new dataset
+
+# Seed only: rebuild the current dataset with this seed (same seed = same question)
+result = env.reset(seed=99)
+question4 = result.observation.question  # Same as question3
 ```
 
 ## Advanced Usage
