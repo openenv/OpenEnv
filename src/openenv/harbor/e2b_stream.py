@@ -13,7 +13,8 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 class E2BStreamingEnvironment(E2BEnvironment):
     """Preserve file contents while bounding large artifact upload memory and time.
 
-    Selected explicitly through Harbor's native environment import path. Retrying
+    Selected explicitly through Harbor's native environment import path, on Harbor < 0.26 only
+    (`rollout._e2b_import_path`). Retrying
     a file upload overwrites the same target with the same source; commands and
     model requests retain their existing policies. The SDK decompresses in envd.
     """

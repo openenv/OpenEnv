@@ -58,6 +58,10 @@ def enable_shared_templates(name: str = "") -> bool:
     if not shared or _applied:
         return _applied
     if Version(version("harbor")) >= Version("0.26"):
+        logger.info(
+            "HARBOR_SHARED_ENV_NAME is ignored on Harbor >= 0.26, which shares identical "
+            "environment templates itself"
+        )
         return False
 
     try:
