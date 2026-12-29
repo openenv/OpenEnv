@@ -144,6 +144,7 @@ class PelicanSvgEnvironment(
         self._state = PelicanSvgState()
         self._task: Task | None = None
         self._svg = ""
+        self._final_observation: PelicanSvgObservation | None = None
 
     @property
     def state(self) -> PelicanSvgState:
@@ -228,6 +229,7 @@ class PelicanSvgEnvironment(
         )
         self._task = task
         self._svg = ""
+        self._final_observation = None
         self._state = PelicanSvgState(
             episode_id=episode_id, step_count=0, task_id=task.task_id, submitted=False
         )
@@ -276,6 +278,8 @@ class PelicanSvgEnvironment(
         """
         if self._task is None:
             raise RuntimeError("reset() must be called before step()")
+        if self._final_observation is not None:
+            return self._final_observation.model_copy(deep=True)
 
         evaluation = await evaluate_submission(action.response, self._task, self._judge)
         self._state.step_count += 1
@@ -286,7 +290,9 @@ class PelicanSvgEnvironment(
         # from inside a running loop, even with entirely synchronous children,
         # so the reward has to be awaited through the async helper here.
         observation.reward = await self._apply_rubric_async(action, observation)
-        return self._apply_transform(observation)
+        observation = self._apply_transform(observation)
+        self._final_observation = observation.model_copy(deep=True)
+        return observation
 
     def render_web(self, observation: dict[str, Any]) -> Optional[str]:
         """Draw the task on reset, then the submitted SVG next to its scores."""

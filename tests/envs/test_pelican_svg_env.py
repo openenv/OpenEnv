@@ -805,6 +805,21 @@ class TestEnvironment:
         assert observation.reward == pytest.approx(1.0)
         assert environment.state.submitted
 
+    def test_submissions_after_done_keep_the_first_result_until_reset(self):
+        environment = self.environment(subject="pelican", vehicle="bicycle")
+        environment.reset()
+        blank = PelicanSvgAction(response=fixture("blank"))
+        drawing = PelicanSvgAction(response=fixture("good_pelican_bike"))
+
+        first = environment.step(blank)
+        assert first.done
+        assert first.reward == 0.0
+        assert environment.step(drawing) == first
+        assert environment.state.step_count == 1
+
+        environment.reset()
+        assert environment.step(drawing).reward == pytest.approx(1.0)
+
     def test_step_async_scores_off_the_event_loop(self, monkeypatch):
         """Scoring is CPU-bound, so it must not stall other sessions sharing
         the server's event loop."""
