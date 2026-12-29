@@ -51,8 +51,8 @@ def _tolerance(value) -> float:
 
 
 def _words(text: str, grader) -> list:
-    """The text of a list item with its numbers and punctuation removed."""
-    return re.sub(r"[\W_]+", " ", grader._NUMERIC_RE.sub(" ", text.lower())).split()
+    """The words of a list item, without numbers, punctuation, case or order."""
+    return sorted(re.sub(r"[\W_]+", " ", grader._NUMERIC_RE.sub(" ", text.lower())).split())
 
 
 def _close(gold: float, cand: float, atol: float, rtol: float, grader) -> bool:

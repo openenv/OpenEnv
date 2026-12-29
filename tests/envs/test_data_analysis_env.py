@@ -114,6 +114,10 @@ def test_grade_answer(task, candidate, reward):
         (row(answer="7.101150e-116", reward_mode="numeric"), "7.1012e-116", 1.0),
         (row(answer="0.04", reward_mode="numeric", atol=0.05), "0.04", 1.0),
         (row(answer="0", reward_mode="numeric"), "0.0004", 1.0),
+        # Word order, case and punctuation do not matter within an item.
+        (row(answer="8 survived"), "Survived: 8", 1.0),
+        (row(answer="8 survived, 4 died"), "Survived: 8, died: 4", 1.0),
+        (row(answer="mean age 29.7, median fare 14.45"), "Age mean: 29.7, Fare median: 14.45", 1.0),
     ],
 )
 def test_grade_answer_rejects_wrong_labels_and_tiny_gold(task, candidate, reward):
