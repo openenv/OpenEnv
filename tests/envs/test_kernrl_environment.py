@@ -140,11 +140,11 @@ def test_stage_results_ignore_stdout_and_require_clean_exit(tmp_path):
     prints_ok_then_raises.write_text(
         'print("OK", flush=True)\nraise RuntimeError("broken")\n'
     )
-    assert ev._check_compilation(prints_ok_then_raises).success is False
+    assert ev._check_compilation(prints_ok_then_raises, reference_path).success is False
 
     prints_ok_then_exits = tmp_path / "prints_ok_then_exits.py"
     prints_ok_then_exits.write_text('import os\nprint("OK", flush=True)\nos._exit(0)\n')
-    assert ev._check_compilation(prints_ok_then_exits).success is False
+    assert ev._check_compilation(prints_ok_then_exits, reference_path).success is False
 
     prints_correctness_json = tmp_path / "prints_correctness_json.py"
     prints_correctness_json.write_text(
@@ -201,7 +201,7 @@ def test_correct_solution_that_prints_still_passes(tmp_path, solution):
     solution_path = tmp_path / "solution.py"
     solution_path.write_text(solution)
 
-    assert ev._check_compilation(solution_path).success is True
+    assert ev._check_compilation(solution_path, reference_path).success is True
     assert (
         ev._check_correctness(solution_path, reference_path, tmp_path).correct is True
     )
@@ -211,6 +211,8 @@ def test_result_file_handles_large_payloads(tmp_path):
     """Large payloads (>64KB warnings) must serialize cleanly without blocking."""
     pytest.importorskip("torch")
     ev = _cpu_evaluator()
+    reference_path = tmp_path / "reference.py"
+    reference_path.write_text(_REFERENCE)
 
     large_warn = tmp_path / "large_warn.py"
     large_warn.write_text(
@@ -220,6 +222,64 @@ def test_result_file_handles_large_payloads(tmp_path):
         "    def forward(self, x):\n"
         "        return x * 2\n"
     )
-    large_res = ev._check_compilation(large_warn)
+    large_res = ev._check_compilation(large_warn, reference_path)
     assert large_res.success is True
     assert any(len(w) >= 131072 for w in large_res.warnings)
+
+
+_SWISH_SOLUTION = """
+import torch
+import torch.nn.functional as F
+
+
+class Model(torch.nn.Module):
+    def __init__(self, in_features, out_features, scaling_factor):
+        super().__init__()
+        self.matmul = torch.nn.Linear(in_features, out_features)
+        self.scaling_factor = scaling_factor
+
+    def forward(self, x):
+        return F.silu(self.matmul(x)) * self.scaling_factor
+"""
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "compiles", "correct"),
+    [
+        ("", "", True, True),
+        (" * self.scaling_factor", "", True, False),
+        ("F.silu", "F.gelu", True, False),
+        ("in_features, out_features, scaling_factor):", "in_features):", False, None),
+    ],
+    ids=["same output", "no scaling", "other activation", "other constructor"],
+)
+def test_problem_with_constructor_arguments_and_weights(old, new, compiles, correct):
+    """The solution gets the reference's constructor arguments and initial weights."""
+    pytest.importorskip("torch")
+    env = KernelOptEnvironment(levels=[2])
+    reference_code = env.reset(problem_id="L2_59_Matmul_Swish_Scaling").reference_code
+
+    result = _cpu_evaluator().evaluate(
+        _SWISH_SOLUTION.replace(old, new) if old else _SWISH_SOLUTION, reference_code
+    )
+
+    assert result.compilation.success is compiles, result.compilation.error
+    assert (result.correctness and result.correctness.correct) is correct
+
+
+def test_compilation_reports_only_the_solution_warnings(tmp_path):
+    """Loading the reference for its constructor arguments adds no warnings."""
+    pytest.importorskip("torch")
+    reference_path = tmp_path / "reference.py"
+    reference_path.write_text(
+        'import warnings\nwarnings.warn("reference")\n' + _REFERENCE
+    )
+    solution_path = tmp_path / "solution.py"
+    solution_path.write_text(
+        'import warnings\nwarnings.warn("solution")\n' + _DOUBLING_MODEL
+    )
+
+    result = _cpu_evaluator()._check_compilation(solution_path, reference_path)
+
+    assert result.success is True
+    assert result.warnings == ["solution"]
