@@ -22,6 +22,9 @@ whatever the shared name is.
 Opt-in through `HARBOR_SHARED_ENV_NAME`, the same variable an older Harbor honoured natively before
 the knob was removed. The opt-in hook also retries transport failures on the read-only alias lookup
 up to three attempts; sandbox creation and command execution retain Harbor's own retry policies.
+
+Harbor 0.26 and newer name templates by environment content instead of by task, so identical
+environments already share one template there and this is a no-op.
 """
 
 from __future__ import annotations
@@ -29,8 +32,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from importlib.metadata import version
 
 import httpx
+from packaging.version import Version
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +57,12 @@ def enable_shared_templates(name: str = "") -> bool:
     shared = name or os.environ.get("HARBOR_SHARED_ENV_NAME", "")
     if not shared or _applied:
         return _applied
+    if Version(version("harbor")) >= Version("0.26"):
+        logger.info(
+            "HARBOR_SHARED_ENV_NAME is ignored on Harbor >= 0.26, which shares identical "
+            "environment templates itself"
+        )
+        return False
 
     try:
         from harbor.environments import e2b

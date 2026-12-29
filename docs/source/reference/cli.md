@@ -76,13 +76,16 @@ during the fresh-container replay. Both use the same immutable image and are
 removed even if a check fails.
 
 Harbor `task.toml` directories are also recognized. Validation requires Python 3.12 or newer
-and `harbor==0.25.0` installed alongside `openenv[harbor]`:
+and `harbor==0.32.0` installed alongside `openenv[harbor]`:
 
 ```bash
-pip install "openenv[harbor]" "harbor==0.25.0"
+pip install "openenv[harbor]" "harbor==0.32.0"
 ```
 
-A missing or mismatched Harbor installation exits 3 and names `harbor==0.25.0`.
+OpenEnv 1.2.0 and older cap the `harbor` extra below 0.26, so until the next release install OpenEnv from source:
+`pip install "openenv[harbor] @ git+https://github.com/openenv/OpenEnv.git" "harbor==0.32.0"`.
+
+A missing or mismatched Harbor installation exits 3 and names `harbor==0.32.0`.
 
 Add a `validation/openenv.json` contract with `profile: "harbor-semantic-v1"`,
 `reward_key`, `reward`, `resources` and `types`. The reward range, oracle tolerance
