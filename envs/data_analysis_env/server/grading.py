@@ -65,18 +65,20 @@ def _close(gold: float, cand: float, atol: float, rtol: float, grader) -> bool:
 
 
 def _numbers(text: str, grader) -> list:
-    """The numbers in a list item; a hyphen right after a letter or digit is a separator."""
+    """The numbers in a list item; a hyphen after a digit (as in 2020-2021) is a separator."""
     text = text.replace(",", "")
     out = []
     for m in grader._NUMERIC_RE.finditer(text):
         v = m.group(0)
-        if v.startswith("-") and m.start() > 0 and text[m.start() - 1].isalnum():
+        if v.startswith("-") and text[: m.start()].rstrip()[-1:].isdigit():
             v = v[1:]
         out.append(float(v))
     return out
 
 
-def _item_match(gold: str, cand: str, atol: float, rtol: float, grader) -> bool:
+def _item_match(
+    gold: str, cand: str, atol: float, rtol: float, grader, scaled=False
+) -> bool:
     if grader._normalize(gold) == grader._normalize(cand):
         return True
     if _words(gold, grader) != _words(cand, grader):
@@ -85,7 +87,13 @@ def _item_match(gold: str, cand: str, atol: float, rtol: float, grader) -> bool:
     return (
         bool(gn)
         and len(gn) == len(cn)
-        and all(_close(g, c, atol, rtol, grader) for g, c in zip(gn, cn))
+        and all(
+            any(
+                _close(g, x, atol, rtol, grader)
+                for x in ((c, c * 100, c / 100) if scaled else (c,))
+            )
+            for g, c in zip(gn, cn)
+        )
     )
 
 
@@ -110,11 +118,14 @@ def _strict_grade(grader, r: dict):
         and not grader._is_clean_number(gold)
     )
     if as_list:
-        gl = [x.strip() for x in gold.split(",") if x.strip()]
-        cl = [x.strip() for x in cand.split(",") if x.strip()]
+        # In numeric mode a comma before three digits is a thousands separator.
+        sep = r"," if result.method == "list" else r",(?!\d{3}(?!\d))"
+        gl = [x.strip() for x in re.split(sep, gold) if x.strip()]
+        cl = [x.strip() for x in re.split(sep, cand) if x.strip()]
+        scaled = result.method == "numeric_scaled"
         pairings = ((gl, cl), (sorted(gl, key=str.lower), sorted(cl, key=str.lower)))
         if len(gl) != len(cl) or not any(
-            all(_item_match(g, c, atol, rtol, grader) for g, c in zip(gs, cs))
+            all(_item_match(g, c, atol, rtol, grader, scaled) for g, c in zip(gs, cs))
             for gs, cs in pairings
         ):
             result = grader.GradeResult(0.0, "miss")

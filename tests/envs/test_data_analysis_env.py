@@ -143,6 +143,16 @@ def test_grade_answer(task, candidate, reward):
             1.0,
         ),
         (row(answer="1,234", reward_mode="numeric"), "1234", 1.0),
+        # The numeric-mode recheck keeps thousands separators and the percent bridge.
+        (
+            row(answer="revenue 1,234, cost 567", reward_mode="numeric"),
+            "revenue 1234, cost 567",
+            1.0,
+        ),
+        (row(answer="rate 0.25, n 4", reward_mode="flexible"), "rate 25%, n 4", 1.0),
+        # A spaced range reads like an attached one; a minus after a word or colon stays a minus.
+        (row(answer="2020-2021, 5"), "2020 - 2021, 5", 1.0),
+        (row(answer="change -5, n 3"), "change: -5, n 3", 1.0),
     ],
 )
 def test_grade_answer_rejects_wrong_labels_and_tiny_gold(task, candidate, reward):
