@@ -5,7 +5,8 @@ action: CodeAction
 observation: CodeObservation
 validation:
   # CodeSafetyTransform sets -1.0 on a dangerous pattern, CodeQualityTransform
-  # adds +0.1 for code of at most 100 chars and -0.2 for a syntax error.
+  # adds +0.1 for code of at most 100 chars that ran without
+  # errors and -0.2 for a syntax error.
   reward:
     range: [-1.2, 0.1]
     oracle_tolerance: 0.0

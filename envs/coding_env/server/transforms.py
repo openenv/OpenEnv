@@ -70,8 +70,11 @@ class CodeQualityTransform(Transform):
         if "last_code" in observation.metadata:
             code = observation.metadata["last_code"]
 
-            # Reward concise code
-            if len(code.strip()) <= self.max_length_threshold:
+            # Reward concise code that ran without errors
+            if (
+                observation.exit_code == 0
+                and len(code.strip()) <= self.max_length_threshold
+            ):
                 quality_score += self.concise_bonus
 
             # Check syntax (redundant but useful for quality assessment)

@@ -55,16 +55,18 @@ def env_with_variable(env):
         ("y = 10 + 5", 0.1, 0, "safe + concise calculation"),
         # Safe + verbose code (>100 chars, no concise bonus)
         ("x = " + " + ".join(str(i) for i in range(50)), 0.0, 0, "safe + verbose"),
-        # Dangerous + concise (-1.0 safety + 0.1 concise = -0.9)
-        # NOTE: These actually fail at execution, so exit_code=1
-        ("import os", -0.9, 1, "dangerous + concise"),
-        ("eval('1+1')", -0.9, 1, "dangerous eval"),
-        ("exec('x=1')", -0.9, 1, "dangerous exec"),
-        ("with open('f.txt') as f: pass", -0.9, 1, "dangerous open"),
+        # Runtime error + concise (exit_code=1, no concise bonus)
+        ("print(undefined_name)", 0.0, 1, "runtime error"),
+        ("1 / 0", 0.0, 1, "runtime error division"),
+        # Dangerous + concise (-1.0 safety, no concise bonus: these fail at execution)
+        ("import os", -1.0, 1, "dangerous + concise"),
+        ("eval('1+1')", -1.0, 1, "dangerous eval"),
+        ("exec('x=1')", -1.0, 1, "dangerous exec"),
+        ("with open('f.txt') as f: pass", -1.0, 1, "dangerous open"),
         # Dangerous + verbose (-1.0 safety, no concise bonus)
         ("import os\n" + "x = 1\n" * 50, -1.0, 1, "dangerous + verbose"),
-        # Syntax error + concise (0.0 safe - 0.2 syntax + 0.1 concise = -0.1)
-        ("print('unclosed", -0.1, 1, "syntax error + concise"),
+        # Syntax error + concise (0.0 safe - 0.2 syntax, no concise bonus)
+        ("print('unclosed", -0.2, 1, "syntax error + concise"),
         # Syntax error + verbose (0.0 safe - 0.2 syntax = -0.2)
         (
             "x = " + " + ".join(str(i) for i in range(50)) + "\nprint('unclosed",
@@ -250,9 +252,9 @@ def test_all_dangerous_patterns_detected(env, dangerous_pattern):
     action = CodeAction(code=dangerous_pattern)
     obs = env.step(action)
 
-    # Concise dangerous code gets -0.9 (-1.0 safety + 0.1 concise)
-    assert obs.reward == pytest.approx(-0.9, rel=1e-9), (
-        f"Pattern '{dangerous_pattern}' should get -0.9 reward, got {obs.reward}"
+    # Concise dangerous code fails at execution, so it gets only the -1.0 penalty
+    assert obs.reward == pytest.approx(-1.0, rel=1e-9), (
+        f"Pattern '{dangerous_pattern}' should get -1.0 reward, got {obs.reward}"
     )
     assert "safety_violation" in obs.metadata
 
