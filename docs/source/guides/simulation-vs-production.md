@@ -65,7 +65,15 @@ obs = env.step(CallToolAction(tool_name="echo_message", arguments={"message": "H
 
 `examples/echo_mcp_demo.py` runs this pattern end to end.
 
-In **production mode**, clients call the tools directly through `/mcp`, like any MCP server.
+In **production mode**, clients call the tools directly through `/mcp`. That endpoint is a custom JSON-RPC 2.0 endpoint, not a standard MCP Streamable HTTP server. It supports `tools/list`, `tools/call`, and the OpenEnv session methods `openenv/session/create` and `openenv/session/close`. It has no `initialize` handshake, so a standard MCP client cannot connect to it today. The official MCP Python SDK's Streamable HTTP client fails at `initialize` with `Method not found: initialize`. Use an environment client built on `MCPToolClient`, or POST raw JSON-RPC requests yourself:
+
+```bash
+curl -X POST http://localhost:8000/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}'
+```
+
+[RFC 003](https://github.com/openenv/OpenEnv/blob/main/rfcs/003-mcp-support.md) leaves standard Streamable HTTP transport for later work.
 
 ### `step(CallToolAction(...))` or `call_tool()`
 
