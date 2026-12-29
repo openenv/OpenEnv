@@ -27,6 +27,8 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import inspect
+import logging
+import sys
 import threading
 from contextlib import suppress
 from typing import Any, Dict, Generic, TYPE_CHECKING, TypeVar
@@ -38,6 +40,8 @@ if TYPE_CHECKING:
 
 ActT = TypeVar("ActT")
 ObsT = TypeVar("ObsT")
+
+logger = logging.getLogger(__name__)
 
 _SHUTDOWN_TIMEOUT = 5
 
@@ -166,6 +170,17 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
         if thread.is_alive():
             raise TimeoutError("Timed out stopping sync client event loop")
 
+    @staticmethod
+    def _record_cleanup_error(exc: BaseException, cleanup_exc: Exception) -> None:
+        detail = (
+            f"{type(cleanup_exc).__name__}: {cleanup_exc}"
+            if str(cleanup_exc)
+            else type(cleanup_exc).__name__
+        )
+        if sys.version_info >= (3, 11):
+            exc.add_note(f"During close cleanup: {detail}")
+        logger.warning("Sync client close cleanup failed: %s", detail)
+
     def _stop_loop(self) -> None:
         """Stop the background loop. The loop releases ownership after draining."""
         with self._close_lock:
@@ -282,8 +297,11 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
                 future = asyncio.run_coroutine_threadsafe(
                     self._finish_close(calls_drained), loop
                 )
-        except BaseException:
-            self._stop_loop()
+        except BaseException as exc:
+            try:
+                self._stop_loop()
+            except Exception as cleanup_exc:
+                self._record_cleanup_error(exc, cleanup_exc)
             raise
 
         # The coordinator still owns shutdown if the caller times out.
@@ -292,8 +310,13 @@ class SyncEnvClient(Generic[ActT, ObsT, StateT]):
             raise TimeoutError("Timed out cancelling pending sync client calls")
         try:
             future.result()
-        finally:
-            self._join_loop(thread)
+        except BaseException as exc:
+            try:
+                self._join_loop(thread)
+            except Exception as cleanup_exc:
+                self._record_cleanup_error(exc, cleanup_exc)
+            raise
+        self._join_loop(thread)
 
     def new_session(self) -> "SyncEnvClient[ActT, ObsT, StateT]":
         """
