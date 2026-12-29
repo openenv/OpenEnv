@@ -14,9 +14,13 @@ class E2BStreamingEnvironment(E2BEnvironment):
     """Preserve file contents while bounding large artifact upload memory and time.
 
     Selected explicitly through Harbor's native environment import path, on Harbor < 0.26 only
-    (`rollout._e2b_import_path`). Retrying
-    a file upload overwrites the same target with the same source; commands and
-    model requests retain their existing policies. The SDK decompresses in envd.
+    (`rollout._e2b_import_path`). Retrying a file upload overwrites the same target with the same
+    source. Commands and model requests retain their existing policies. The SDK decompresses in
+    envd.
+
+    `_UPLOAD_BATCH_SIZE` is defined here only because Harbor >= 0.26 removed it from the base
+    class and the tests run this class against it. On Harbor < 0.26, where this class is used,
+    the base defines it.
     """
 
     _UPLOAD_BATCH_SIZE = 20

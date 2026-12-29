@@ -80,13 +80,14 @@ harbor = [
     # Harbor requires Python >= 3.12, so this extra is excluded from the 3.11 CI leg.
     #
     # Harbor task validation pins one release: HARBOR_VERSION in
-    # openenv/validation/parsers/harbor_toml.py and tests/validation_runtime. The upper bound
-    # moves together with HARBOR_VERSION, so an unlocked install never resolves a newer Harbor.
+    # openenv/validation/parsers/harbor_toml.py and tests/validation_runtime. The upper bound is
+    # exactly HARBOR_VERSION and moves with it, so an unlocked install never resolves a newer
+    # Harbor, patch releases included.
     #
     # Harbor >= 0.26 needs fastapi>=0.162, which vLLM 0.36 does not allow, so next to vLLM this
     # extra falls back to Harbor 0.25. Training setups run `openenv harbor serve` in its own env
     # and install plain `openenv` beside the trainer (see envs/harbor_env/README.md).
-    "harbor[e2b,modal,daytona,gke,ec2,runloop,novita,blaxel,beam,islo,opensandbox,cwsandbox,use-computer,cua]>=0.22.0,<0.33; python_version >= '3.12'",
+    "harbor[e2b,modal,daytona,gke,ec2,runloop,novita,blaxel,beam,islo,opensandbox,cwsandbox,use-computer,cua]>=0.22.0,<=0.32.0; python_version >= '3.12'",
 ]
 
 [project.scripts]

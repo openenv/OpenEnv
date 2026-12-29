@@ -341,8 +341,11 @@ async def test_hf_sandbox_cancelled_start_retains_the_late_job(
 
 
 def test_compose_wrapper_uses_helpers_the_pinned_harbor_defines():
-    # The fakes above stand in for these, so check the real class has them.
+    # The fakes above stand in for these, so check the real class accepts the calls the wrapper
+    # makes (`harbor.py` calls both with no arguments).
+    import inspect
+
     from harbor.environments.docker.docker import DockerEnvironment
 
-    assert callable(DockerEnvironment._compose_env_file_args)
-    assert callable(DockerEnvironment._compose_process_env)
+    inspect.signature(DockerEnvironment._compose_env_file_args).bind(None)
+    inspect.signature(DockerEnvironment._compose_process_env).bind(None)

@@ -82,23 +82,22 @@ def test_stream_uploads_keep_harbor_uploads_on_harbor_0_26_and_newer(
     if Version(version("harbor")) < Version("0.26"):
         pytest.skip("Harbor < 0.26 still selects the streaming subclass")
     monkeypatch.setenv("OPENENV_E2B_STREAM_UPLOADS", "1")
-    rollout._log_stream_uploads_ignored.cache_clear()
-    kwargs = dict(
-        task_dir=tmp_path,
-        harness="codex",
-        sandbox="e2b",
-        intercept_url="http://proxy",
-        session_id="test",
-        model="Qwen/Qwen3.5-2B",
-        trial_name="test",
-        trials_dir=tmp_path,
-    )
     with caplog.at_level("INFO", logger=rollout.__name__):
-        configs = [rollout.build_trial_config(**kwargs) for _ in range(2)]
-    assert [config.environment.import_path for config in configs] == [None, None]
-    assert [r.message for r in caplog.records].count(
+        config = rollout.build_trial_config(
+            task_dir=tmp_path,
+            harness="codex",
+            sandbox="e2b",
+            intercept_url="http://proxy",
+            session_id="test",
+            model="Qwen/Qwen3.5-2B",
+            trial_name="test",
+            trials_dir=tmp_path,
+        )
+    assert config.environment.import_path is None
+    assert (
         "OPENENV_E2B_STREAM_UPLOADS is ignored on Harbor >= 0.26, which streams uploads itself"
-    ) == 1
+        in caplog.messages
+    )
 
 
 def test_reward_preference_uses_the_existing_verifier_result():

@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import functools
 import json
 import logging
 import os
@@ -67,16 +66,11 @@ def _e2b_import_path(sandbox: str) -> str | None:
     if sandbox != "e2b" or os.environ.get("OPENENV_E2B_STREAM_UPLOADS") != "1":
         return None
     if Version(version("harbor")) >= Version("0.26"):
-        _log_stream_uploads_ignored()
+        logger.info(
+            "OPENENV_E2B_STREAM_UPLOADS is ignored on Harbor >= 0.26, which streams uploads itself"
+        )
         return None
     return "openenv.harbor.e2b_stream:E2BStreamingEnvironment"
-
-
-@functools.cache
-def _log_stream_uploads_ignored() -> None:
-    logger.info(
-        "OPENENV_E2B_STREAM_UPLOADS is ignored on Harbor >= 0.26, which streams uploads itself"
-    )
 
 
 # Some agents read os.environ at CONSTRUCTION, before any sandbox exists — Harbor's claude-code

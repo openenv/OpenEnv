@@ -37,6 +37,7 @@ def recorder(monkeypatch):
 
     monkeypatch.setattr(e2b.E2BEnvironment, "__init__", fake_init, raising=True)
     # The patch targets Harbor before 0.26, which looked templates up with this method.
+    # No CI leg runs real 0.25, so this runs against Harbor 0.32's class with a faked lookup.
     monkeypatch.setattr(shared_template, "version", lambda name: "0.25.0")
     monkeypatch.setattr(
         e2b.E2BEnvironment,
