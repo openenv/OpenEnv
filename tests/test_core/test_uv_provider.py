@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Unit tests for UVProvider readiness handling.
+"""Tests for UVProvider startup and readiness handling.
 
-These tests cover the health-poll loop and the ``context_timeout_s`` knob
-without launching a real ``uv`` subprocess or hitting the network.
+None of them launches a real ``uv`` subprocess or leaves the machine. Tests that
+need a live server run the command UVProvider builds with this interpreter.
 """
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -21,6 +23,124 @@ def provider():
     """A UVProvider that skips the real `uv --version` check."""
     with patch.object(uv_provider, "_check_uv_installed"):
         return UVProvider(project_path="/tmp/some-env", context_timeout_s=300.0)
+
+
+@pytest.fixture()
+def run_without_uv(monkeypatch):
+    """Swap the `uv run ... --` prefix for this interpreter: no `uv`, no network."""
+    create_uv_command = uv_provider._create_uv_command
+
+    def command_without_uv(**kwargs):
+        command = create_uv_command(**kwargs)
+        return [sys.executable, "-m", *command[command.index("--") + 1 :]]
+
+    monkeypatch.setattr(uv_provider, "_create_uv_command", command_without_uv)
+    monkeypatch.setattr(uv_provider, "_check_uv_installed", lambda: None)
+
+
+def _write_server(project: Path, source: str) -> None:
+    server = project / "server"
+    server.mkdir(parents=True)
+    (server / "__init__.py").write_text("")
+    (server / "app.py").write_text(source)
+
+
+def _app_source(served_by: str) -> str:
+    return (
+        "from fastapi import FastAPI\n"
+        "app = FastAPI()\n"
+        "@app.get('/health')\n"
+        "def health():\n"
+        f"    return {{'served_by': '{served_by}'}}\n"
+    )
+
+
+class TestProjectDirectory:
+    """The server belongs to `project_path`, wherever the caller happens to be."""
+
+    @pytest.mark.parametrize("caller_has_server", [False, True])
+    def test_serves_the_project_app_from_another_directory(
+        self, tmp_path, monkeypatch, run_without_uv, caller_has_server
+    ):
+        """`server.app:app` must resolve inside the project, both when the
+        caller's directory has no `server` package and when it has its own.
+        """
+        _write_server(tmp_path / "env", _app_source("project"))
+        caller = tmp_path / "caller"
+        caller.mkdir()
+        if caller_has_server:
+            _write_server(caller, _app_source("caller"))
+        monkeypatch.chdir(caller)
+
+        provider = UVProvider(project_path=str(tmp_path / "env"), host="127.0.0.1")
+        url = provider.start()
+        try:
+            provider.wait_for_ready(timeout_s=30.0)
+            health = requests.get(f"{url}/health", timeout=5).json()
+        finally:
+            provider.stop()
+
+        assert health == {"served_by": "project"}
+
+    @pytest.mark.parametrize(
+        "manifest, kwargs, expected",
+        [
+            (None, {}, "server.app:app"),
+            ("name: my_env\n", {}, "server.app:app"),
+            ("app: my_env.server.app:app\n", {}, "my_env.server.app:app"),
+            ("app: my_env.server.app:app\n", {"app": "other:app"}, "other:app"),
+        ],
+    )
+    def test_app_comes_from_openenv_yaml_unless_passed(
+        self, tmp_path, manifest, kwargs, expected
+    ):
+        """Environments declare their entry point in `openenv.yaml`; some need a
+        package-qualified one. An explicit `app` argument still wins.
+        """
+        if manifest is not None:
+            (tmp_path / "openenv.yaml").write_text(manifest)
+        with patch.object(uv_provider, "_check_uv_installed"):
+            provider = UVProvider(project_path=str(tmp_path), **kwargs)
+
+        with patch.object(uv_provider.subprocess, "Popen") as mock_popen:
+            mock_popen.return_value = MagicMock(poll=lambda: None)
+            provider.start(port=12345)
+
+        command = mock_popen.call_args.args[0]
+        assert command[command.index("uvicorn") + 1] == expected
+
+    def test_git_project_runs_from_the_clone_with_its_manifest(self, tmp_path):
+        """For `git+...` sources the directory and manifest are the clone's."""
+        clone_dir = tmp_path / "clone"
+        clone_dir.mkdir()
+        (clone_dir / "openenv.yaml").write_text("app: my_env.server.app:app\n")
+        with patch.object(uv_provider, "_check_uv_installed"):
+            provider = UVProvider(project_path="git+https://example.com/x")
+
+        with (
+            patch.object(
+                uv_provider, "_clone_git_project", return_value=str(clone_dir)
+            ),
+            patch.object(uv_provider.subprocess, "Popen") as mock_popen,
+        ):
+            mock_popen.return_value = MagicMock(poll=lambda: None)
+            provider.start(port=12345)
+
+        assert mock_popen.call_args.kwargs["cwd"] == str(clone_dir)
+        assert "my_env.server.app:app" in mock_popen.call_args.args[0]
+
+
+def test_wait_for_ready_reports_a_server_that_died(tmp_path, run_without_uv):
+    """A server that crashes on startup is reported as such, not as a timeout."""
+    _write_server(tmp_path, "raise RuntimeError('boom')\n")
+
+    provider = UVProvider(project_path=str(tmp_path), host="127.0.0.1")
+    provider.start()
+    try:
+        with pytest.raises(RuntimeError, match="exited prematurely with code 1"):
+            provider.wait_for_ready(timeout_s=30.0)
+    finally:
+        provider.stop()
 
 
 class TestGitProjectPath:

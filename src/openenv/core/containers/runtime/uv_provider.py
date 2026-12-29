@@ -9,6 +9,7 @@ import socket
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 from typing import Dict, Optional
 
 import requests
@@ -16,6 +17,7 @@ import requests
 from ...utils import _SECRET_ENV_NAME
 
 logger = logging.getLogger(__name__)
+from ._server_config import parse_openenv_app_field
 from .providers import RuntimeProvider
 
 GIT_URL_PREFIX = "git+"
@@ -104,11 +106,20 @@ def _create_uv_command(
     return command
 
 
-def _poll_health(health_url: str, timeout_s: float) -> None:
-    """Poll a health endpoint until it returns HTTP 200 or times out."""
+def _poll_health(
+    health_url: str, timeout_s: float, process: Optional[subprocess.Popen] = None
+) -> None:
+    """Poll a health endpoint until it returns HTTP 200 or times out.
+
+    Fails as soon as `process`, the server being waited for, has exited.
+    """
 
     deadline = time.time() + timeout_s
     while time.time() < deadline:
+        if process is not None and process.poll() is not None:
+            raise RuntimeError(
+                f"uv process exited prematurely with code {process.returncode}"
+            )
         try:
             timeout = max(0.0001, min(deadline - time.time(), 2.0))
             response = requests.get(health_url, timeout=timeout)
@@ -130,12 +141,15 @@ class UVProvider(RuntimeProvider):
     """
     RuntimeProvider implementation backed by ``uv run``.
 
+    The server runs with the project directory as its working directory.
+
     Args:
         project_path (`str`):
             Local path to a uv project (passed to `uv run --project`), or a
             `git+<url>` spec that is cloned to a temp directory on `start()`.
-        app (`str`, *optional*, defaults to `"server.app:app"`):
-            ASGI application path for uvicorn.
+        app (`str`, *optional*):
+            ASGI application path for uvicorn. Defaults to the `app` field of the
+            project's `openenv.yaml`, or `"server.app:app"` without one.
         host (`str`, *optional*, defaults to `"0.0.0.0"`):
             Host interface to bind to.
         reload (`bool`, *optional*, defaults to `False`):
@@ -164,7 +178,7 @@ class UVProvider(RuntimeProvider):
         self,
         *,
         project_path: str,
-        app: str = "server.app:app",
+        app: Optional[str] = None,
         host: str = "0.0.0.0",
         reload: bool = False,
         env_vars: Optional[Dict[str, str]] = None,
@@ -232,12 +246,17 @@ class UVProvider(RuntimeProvider):
             self._clone_dir = _clone_git_project(project_path, self.context_timeout_s)
             project_path = self._clone_dir
 
+        app = self.app
+        manifest = Path(project_path) / "openenv.yaml"
+        if app is None and manifest.is_file():
+            app = parse_openenv_app_field(manifest.read_text(encoding="utf-8"))
+
         command = _create_uv_command(
             host=self.host,
             port=bind_port,
             reload=self.reload,
             workers=workers,
-            app=self.app,
+            app=app or "server.app:app",
             project_path=project_path,
         )
 
@@ -259,7 +278,7 @@ class UVProvider(RuntimeProvider):
             )
 
         try:
-            self._process = subprocess.Popen(command, env=env)
+            self._process = subprocess.Popen(command, env=env, cwd=project_path)
         except OSError as exc:
             if self._clone_dir is not None:
                 shutil.rmtree(self._clone_dir, ignore_errors=True)
@@ -280,17 +299,15 @@ class UVProvider(RuntimeProvider):
                 ready. Defaults to the provider's `context_timeout_s`.
 
         Raises:
-            RuntimeError: If the environment is not running.
+            RuntimeError: If the server process exits before it is ready.
             TimeoutError: If the environment does not become ready within the timeout.
         """
         if timeout_s is None:
             timeout_s = self.context_timeout_s
 
-        if self._process and self._process.poll() is not None:
-            code = self._process.returncode
-            raise RuntimeError(f"uv process exited prematurely with code {code}")
-
-        _poll_health(f"{self._base_url}/health", timeout_s=timeout_s)
+        _poll_health(
+            f"{self._base_url}/health", timeout_s=timeout_s, process=self._process
+        )
 
     def stop(self) -> None:
         """
