@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import shlex
 import socket
 import threading
 import time
@@ -319,10 +318,13 @@ class HFSandboxProvider(ContainerProvider):
             effective_image, flavor=self.flavor, secrets=effective_env
         )
         try:
+            # Started as a sandbox background process, so it counts as activity
+            # for the sandbox's idle timeout.
             self._sandbox.run(
-                f"export UVICORN_TIMEOUT_KEEP_ALIVE=0; nohup sh -c {shlex.quote(self.command)} "
-                ">/tmp/openenv-server.log 2>&1 &",
+                self.command,
                 shell=True,
+                background=True,
+                env={"UVICORN_TIMEOUT_KEEP_ALIVE": "0"},
             )
             self._proxy = _LocalAuthProxy(
                 target_url=self._sandbox.proxy_url_for(_DEFAULT_PORT, "/"),

@@ -39,7 +39,7 @@ from trl import GRPOConfig, GRPOTrainer
 
 MODEL_ID = "LiquidAI/LFM2.5-230M"
 SANDBOX_IMAGE = "hf.co/spaces/openenv/browsergym_env"
-# Also starts the MiniWoB pages server the tasks load.
+# The image's own CMD.
 SANDBOX_COMMAND = "/app/env/server/start.sh"
 SANDBOX_FLAVOR = "cpu-basic"
 BENCHMARK = "miniwob"

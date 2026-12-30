@@ -248,7 +248,7 @@ def test_stop_keeps_handles_when_thread_does_not_exit(fake_upstream):
 
 
 @pytest.fixture
-def fake_pool(fake_upstream):
+def fake_sandbox(fake_upstream):
     """Fake huggingface_hub's Sandbox; the sandbox proxy points at the loopback
     fake upstream."""
     sandbox = MagicMock()
@@ -265,25 +265,26 @@ def fake_pool(fake_upstream):
         yield sandbox
 
 
-def test_start_container_runs_server_and_proxies(fake_pool, fake_upstream):
+def test_start_container_runs_server_and_proxies(fake_sandbox, fake_upstream):
     provider = HFSandboxProvider(image="hf.co/spaces/openenv/echo_env")
     base = provider.start_container(env_vars={"A": "1"})
     try:
         assert base.startswith("http://127.0.0.1:")
-        fake_pool.run.assert_called_once()
-        command = fake_pool.run.call_args.args[0]
-        assert "UVICORN_TIMEOUT_KEEP_ALIVE=0" in command
-        assert "uvicorn server.app:app --host 0.0.0.0 --port 8000" in command
-        assert fake_pool.create_kwargs["secrets"] == {"A": "1"}
+        fake_sandbox.run.assert_called_once()
+        run = fake_sandbox.run.call_args
+        assert "uvicorn server.app:app --host 0.0.0.0 --port 8000" in run.args[0]
+        assert run.kwargs["background"] is True
+        assert run.kwargs["env"] == {"UVICORN_TIMEOUT_KEEP_ALIVE": "0"}
+        assert fake_sandbox.create_kwargs["secrets"] == {"A": "1"}
         response = requests.get(f"{base}/health", timeout=10)
         assert response.status_code == 200
         assert fake_upstream.headers["authorization"] == "Bearer hf-secret"
     finally:
         provider.stop_container()
-    fake_pool.kill.assert_called_once()
+    fake_sandbox.kill.assert_called_once()
 
 
-def test_stop_container_kills_sandbox_even_if_proxy_stop_fails(fake_pool):
+def test_stop_container_kills_sandbox_even_if_proxy_stop_fails(fake_sandbox):
     provider = HFSandboxProvider(image="hf.co/spaces/openenv/echo_env")
     provider.start_container()
 
@@ -293,13 +294,13 @@ def test_stop_container_kills_sandbox_even_if_proxy_stop_fails(fake_pool):
         with pytest.raises(RuntimeError, match="did not stop"):
             provider.stop_container()
         # The sandbox was killed even though the proxy shutdown failed.
-        fake_pool.kill.assert_called_once()
+        fake_sandbox.kill.assert_called_once()
         provider.stop_container()
 
     assert provider._proxy is None
 
 
-def test_start_refused_while_proxy_cleanup_pending(fake_pool):
+def test_start_refused_while_proxy_cleanup_pending(fake_sandbox):
     provider = HFSandboxProvider(image="hf.co/spaces/openenv/echo_env")
     provider.start_container()
 
@@ -320,7 +321,7 @@ def test_start_refused_while_proxy_cleanup_pending(fake_pool):
     provider.stop_container()
 
 
-def test_second_start_is_rejected(fake_pool):
+def test_second_start_is_rejected(fake_sandbox):
     provider = HFSandboxProvider(image="hf.co/spaces/openenv/echo_env")
     provider.start_container()
     try:
