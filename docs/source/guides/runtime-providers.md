@@ -181,7 +181,7 @@ provider = ACASandboxProvider(
 ### DaytonaProvider
 
 Runs the server in a Daytona cloud sandbox through the Daytona v2 API. Install
-with `pip install openenv[daytona]` (Daytona SDK 2.13 or newer). Requires the
+with `pip install openenv[daytona]` (Daytona SDK 2.20 or newer). Requires the
 `DAYTONA_API_KEY` environment variable; keys created on Daytona v0 work too.
 
 ```python

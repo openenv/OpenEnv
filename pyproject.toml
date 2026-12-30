@@ -42,7 +42,7 @@ dependencies = [
 # optional integrations.
 daytona = [
     # DaytonaProvider uses the Daytona v2 API (`Daytona().v2`).
-    "daytona>=2.13.0,<3",
+    "daytona>=2.20.0,<3",
     "pyyaml>=6.0",
 ]
 aca = [
