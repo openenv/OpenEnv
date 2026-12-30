@@ -290,6 +290,74 @@ def test_stop_container_kills_sandbox_even_if_proxy_stop_fails(fake_pool):
     assert provider._proxy is None
 
 
+def test_stop_container_keeps_sandbox_handle_when_kill_fails(fake_pool):
+    provider = HFSandboxProvider(image="hf.co/spaces/openenv/echo_env")
+    provider.start_container()
+    fake_pool.kill.side_effect = [RuntimeError("kill failed"), None]
+
+    with pytest.raises(RuntimeError, match="kill failed"):
+        provider.stop_container()
+    # The sandbox may still be running (and billing): the handle is retained
+    # so a later stop_container() can retry the kill.
+    assert provider._sandbox is fake_pool
+    # The proxy shut down fine and is not retained.
+    assert provider._proxy is None
+
+    provider.stop_container()
+    assert fake_pool.kill.call_count == 2
+    assert provider._sandbox is None
+
+
+def test_start_refused_while_sandbox_cleanup_pending(fake_pool):
+    provider = HFSandboxProvider(image="hf.co/spaces/openenv/echo_env")
+    provider.start_container()
+    fake_pool.kill.side_effect = [RuntimeError("kill failed"), None, None]
+
+    with pytest.raises(RuntimeError, match="kill failed"):
+        provider.stop_container()
+    # A restart must not overwrite the handle of a sandbox that may still run.
+    with pytest.raises(RuntimeError, match="stop_container"):
+        provider.start_container()
+
+    provider.stop_container()
+    base = provider.start_container()
+    assert base.startswith("http://127.0.0.1:")
+    provider.stop_container()
+
+
+def test_stop_container_raises_proxy_error_when_both_fail(fake_pool):
+    provider = HFSandboxProvider(image="hf.co/spaces/openenv/echo_env")
+    provider.start_container()
+    fake_pool.kill.side_effect = [RuntimeError("kill failed"), None]
+
+    with patch.object(
+        _LocalAuthProxy, "stop", side_effect=[RuntimeError("proxy did not stop"), None]
+    ):
+        with pytest.raises(RuntimeError, match="proxy did not stop"):
+            provider.stop_container()
+        # Both handles are retained for the retry.
+        assert provider._proxy is not None
+        assert provider._sandbox is fake_pool
+        provider.stop_container()
+
+    assert provider._proxy is None
+    assert provider._sandbox is None
+
+
+def test_start_failure_keeps_original_error_when_cleanup_kill_fails(fake_pool):
+    provider = HFSandboxProvider(image="hf.co/spaces/openenv/echo_env")
+    fake_pool.run.side_effect = ValueError("server command failed")
+    fake_pool.kill.side_effect = [RuntimeError("kill failed"), None]
+
+    # The caller sees why start failed, not the secondary cleanup error.
+    with pytest.raises(ValueError, match="server command failed"):
+        provider.start_container()
+    assert provider._sandbox is fake_pool
+
+    provider.stop_container()
+    assert provider._sandbox is None
+
+
 def test_start_refused_while_proxy_cleanup_pending(fake_pool):
     provider = HFSandboxProvider(image="hf.co/spaces/openenv/echo_env")
     provider.start_container()

@@ -36,6 +36,7 @@ import asyncio
 import inspect
 import ipaddress
 import json
+import logging
 import os
 import threading
 import time
@@ -66,6 +67,25 @@ ResultT = TypeVar("ResultT")
 
 _VALID_CLIENT_MODES = ("simulation", "production")
 _SYNC_CLIENT_INIT_LOCK = threading.Lock()
+
+logger = logging.getLogger(__name__)
+
+
+def _stop_after_failed_setup(stop: Callable[[], None]) -> None:
+    """Release a provider after setup failed, without masking the setup error.
+
+    Call this inside an `except` block that re-raises the setup error. A
+    cleanup failure is logged rather than raised; providers that retain a
+    failed handle (such as `HFSandboxProvider`) let the caller retry the stop.
+    The exception text is not logged, as it may contain URLs or tokens.
+    """
+    try:
+        stop()
+    except Exception:
+        logger.warning(
+            "Provider cleanup after a failed setup did not complete; "
+            "the resource may still be running."
+        )
 
 
 class _AutoAsyncResult(Generic[ResultT]):
@@ -797,7 +817,7 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
         except Exception:
             # No EnvClient exists yet for the caller to close(), so release the
             # container here if start / readiness / construction fails.
-            provider.stop_container()
+            _stop_after_failed_setup(provider.stop_container)
             raise
 
     @classmethod
@@ -880,7 +900,7 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
             except Exception:
                 # No EnvClient exists yet for the caller to close(), so release
                 # the container here if start / readiness / construction fails.
-                docker_provider.stop_container()
+                _stop_after_failed_setup(docker_provider.stop_container)
                 raise
         else:
             # UV mode: clone and run with uv
@@ -917,7 +937,7 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
                 # the only chance to release the spawned process and (for a
                 # git+ project_path) the temp clone directory. Covers start,
                 # readiness, and client construction (e.g. an invalid mode).
-                provider.stop()
+                _stop_after_failed_setup(provider.stop)
                 raise
 
     @classmethod

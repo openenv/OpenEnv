@@ -474,3 +474,18 @@ async def test_factory_connect_failure_stops_provider_once(
     assert caught.value.__cause__ is connect_error
     assert ledger.events == [("start", 1), ("ready", 1), ("stop", 1)]
     assert ledger.live_resources == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["start", "readiness"])
+async def test_factory_bootstrap_preserves_setup_error_when_cleanup_also_fails(
+    ledger, factory, failure
+):
+    setup_error = ValueError(f"{failure} failed")
+    setattr(ledger, f"{failure}_error", setup_error)
+    ledger.stop_error = RuntimeError("cleanup failed")
+
+    # The caller sees why setup failed, not the secondary cleanup error.
+    with pytest.raises(ValueError, match=f"{failure} failed"):
+        await start_factory(factory, ledger)
+    assert ledger.events[-1] == ("stop", 1)
