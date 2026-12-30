@@ -19,7 +19,7 @@ Environment selection:
                                    selection ignores SKIP_HF_DEPLOYMENT
 
 Deployment options:
-  --base-sha <sha|tag>             openenv-base image ref suffix (default: latest)
+  --base-sha <sha|tag>             build on ghcr.io/openenv/openenv-base:<tag> (default: cr.hf.co/openenv/openenv-base:latest)
   --hf-namespace <user|org>        HF namespace to deploy to (default: HF_NAMESPACE or openenv)
   --repo-id <owner/repo>           Exact HF Space repo to update (single-env only)
   --space-suffix <suffix>          Suffix appended to each space name
@@ -282,7 +282,7 @@ fi
 if [ -n "$BASE_IMAGE_SHA" ]; then
     BASE_IMAGE_REF="ghcr.io/openenv/openenv-base:$BASE_IMAGE_SHA"
 else
-    BASE_IMAGE_REF="ghcr.io/openenv/openenv-base:latest"
+    BASE_IMAGE_REF="cr.hf.co/openenv/openenv-base:latest"
 fi
 
 if ! command -v hf >/dev/null 2>&1; then
