@@ -248,6 +248,9 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.image.name }}
+          # Release builds skip the cache: a cached `pip install openenv` layer
+          # would keep the previous release instead of the one just published
+          no-cache: ${{ github.ref_type == 'tag' }}
           cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}', matrix.image.name) || '' }}
           build-args: |
             BASE_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-base@${{ needs.build-base.outputs.digest }}
