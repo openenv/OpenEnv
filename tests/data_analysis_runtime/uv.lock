@@ -1013,6 +1013,7 @@ requires-dist = [
     { name = "novita-sandbox", marker = "extra == 'novita'", specifier = ">=2.1.1" },
     { name = "openai", specifier = ">=2.7.2" },
     { name = "packaging", specifier = ">=24.2" },
+    { name = "platinum-sdk", marker = "extra == 'platinum'", specifier = ">=0.12.0" },
     { name = "pydantic", specifier = ">=2.12.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "pyyaml", marker = "extra == 'daytona'", specifier = ">=6.0" },
@@ -1026,7 +1027,7 @@ requires-dist = [
     { name = "uvicorn", specifier = ">=0.24.0" },
     { name = "websockets", specifier = ">=15.0.1" },
 ]
-provides-extras = ["daytona", "aca", "modal", "kubernetes", "novita", "inspect", "security", "harbor"]
+provides-extras = ["daytona", "aca", "modal", "kubernetes", "novita", "platinum", "inspect", "security", "harbor"]
 
 [package.metadata.requires-dev]
 dev = [
