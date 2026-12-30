@@ -43,7 +43,7 @@ with EchoEnv.from_docker_image("cr.hf.co/openenv/openenv-echo-env:latest").sync(
     result = env.reset()
 ```
 
-These images serve on port `8000`. Images built by a Space (`registry.hf.space/...`) serve on port `7860`.
+These images serve on port `8000`. An image built by a Space serves on the Space's `app_port`, which is also `8000` for the `openenv` Spaces.
 
 Anonymous pulls count against the Hub rate limits for your IP address. If you start many containers at once, for example on a training cluster behind one address, log in with your Hugging Face username and a read token so pulls count against your account:
 
