@@ -80,7 +80,7 @@ def test_hostile_json_is_a_manifest_failure(contract_package, hostile_input):
         read_harbor_contract(contract_package)
 
 
-@pytest.mark.parametrize("installed_version", ["0.22.0", "0.26.0"])
+@pytest.mark.parametrize("installed_version", ["0.25.0", "0.33.0"])
 def test_harbor_version_mismatch_is_a_validator_error(
     contract_package, monkeypatch, installed_version
 ):
@@ -92,7 +92,7 @@ def test_harbor_version_mismatch_is_a_validator_error(
     )
 
     assert result.exit_code == 3, result.output
-    assert "harbor==0.25.0" in result.output
+    assert "harbor==0.32.0" in result.output
     assert installed_version in result.output
     assert "static.manifest" not in result.output
 
@@ -109,7 +109,7 @@ def test_missing_harbor_is_a_validator_error(contract_package, monkeypatch):
     )
 
     assert result.exit_code == 3, result.output
-    assert "harbor==0.25.0" in result.output
+    assert "harbor==0.32.0" in result.output
     assert "static.manifest" not in result.output
 
 
@@ -120,7 +120,7 @@ def test_cli_reference_contract_loads(tmp_path):
     example = re.search(r"```json\n(.*?)\n```", section, re.DOTALL)
     assert example is not None, "document a complete validation/openenv.json contract"
     assert "Python 3.12 or newer" in section
-    assert "harbor==0.25.0" in section
+    assert "harbor==0.32.0" in section
     assert "openenv[harbor]" in section
     (tmp_path / "validation").mkdir()
     (tmp_path / "validation/openenv.json").write_text(example[1])

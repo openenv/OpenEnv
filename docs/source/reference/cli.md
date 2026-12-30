@@ -60,6 +60,12 @@ openenv validate ./my_env --level static
 openenv validate ./my_env --level runtime --local --output report.json
 ```
 
+Static reports include the declared CPU, memory, scratch disk, and per-episode
+timeout under `static.resource_declaration`. Missing required fields are reported
+by `static.manifest`. The separate `static.timeout_ceiling` check compares the
+declared timeout with the selected policy's maximum (3,600 seconds in the bundled
+policies).
+
 For served packages, runtime validation requires Docker and a `validation.execution` declaration in
 `openenv.yaml`. The declaration points to a bounded JSON replay plan containing
 one reset and a sequence of actions. The validator builds an immutable image,
@@ -70,13 +76,16 @@ during the fresh-container replay. Both use the same immutable image and are
 removed even if a check fails.
 
 Harbor `task.toml` directories are also recognized. Validation requires Python 3.12 or newer
-and `harbor==0.25.0` installed alongside `openenv[harbor]`:
+and `harbor==0.32.0` installed alongside `openenv[harbor]`:
 
 ```bash
-pip install "openenv[harbor]" "harbor==0.25.0"
+pip install "openenv[harbor]" "harbor==0.32.0"
 ```
 
-A missing or mismatched Harbor installation exits 3 and names `harbor==0.25.0`.
+OpenEnv 1.2.0 and older cap the `harbor` extra below 0.26, so until the next release install OpenEnv from source:
+`pip install "openenv[harbor] @ git+https://github.com/openenv/OpenEnv.git" "harbor==0.32.0"`.
+
+A missing or mismatched Harbor installation exits 3 and names `harbor==0.32.0`.
 
 Add a `validation/openenv.json` contract with `profile: "harbor-semantic-v1"`,
 `reward_key`, `reward`, `resources` and `types`. The reward range, oracle tolerance

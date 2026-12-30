@@ -22,17 +22,20 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import re
 import threading
 import time
 import uuid
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 from openenv.core.harness.capture.export import export_session
+from packaging.version import Version
 
 from . import seams
 from .atif import load_trace, reconcile
@@ -50,6 +53,24 @@ from .supervisor import get_supervisor
 # two-attempt capture against a one-attempt trajectory. One attempt = one session = one rollout;
 # retries belong to the caller, with a fresh session each time.
 _NO_HARBOR_RETRY = 0
+
+logger = logging.getLogger(__name__)
+
+
+def _e2b_import_path(sandbox: str) -> str | None:
+    """The streaming upload subclass, when `OPENENV_E2B_STREAM_UPLOADS=1` asks for it.
+
+    Harbor 0.26 and newer already upload a directory as one gzip tar, and their uploads also handle
+    compose mode, run as root and keep file modes, which the subclass would skip.
+    """
+    if sandbox != "e2b" or os.environ.get("OPENENV_E2B_STREAM_UPLOADS") != "1":
+        return None
+    if Version(version("harbor")) >= Version("0.26"):
+        logger.info(
+            "OPENENV_E2B_STREAM_UPLOADS is ignored on Harbor >= 0.26, which streams uploads itself"
+        )
+        return None
+    return "openenv.harbor.e2b_stream:E2BStreamingEnvironment"
 
 
 # Some agents read os.environ at CONSTRUCTION, before any sandbox exists — Harbor's claude-code
@@ -308,12 +329,7 @@ def build_trial_config(
         agent=agent,
         environment=EnvironmentConfig(
             type=sandbox,
-            import_path=(
-                "openenv.harbor.e2b_stream:E2BStreamingEnvironment"
-                if sandbox == "e2b"
-                and os.environ.get("OPENENV_E2B_STREAM_UPLOADS") == "1"
-                else None
-            ),
+            import_path=_e2b_import_path(sandbox),
             delete=not keep_sandbox,
             force_build=force_build,
             **(

@@ -747,6 +747,7 @@ resource numbers must retain their exact value when stored as floats.
 The profile requires Python 3.12 or newer and `harbor==0.25.0` alongside
 `openenv[harbor]`. A missing or mismatched Harbor installation is a validator
 environment error. It exits 3 and names `harbor==0.25.0`.
+The pinned version has since moved to 0.32.0 (see docs/source/reference/cli.md).
 
 The profile supports single-step Linux tasks with one main Docker service, a shared
 verifier and public networking. The image comes from one Dockerfile or from a

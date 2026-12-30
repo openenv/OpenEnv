@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openenv"
-version = "1.1.1.dev0"
+version = "1.2.1.dev0"
 description = "A unified framework for reinforcement learning environments"
 readme = "README.md"
 license = "BSD-3-Clause"
@@ -79,10 +79,15 @@ harbor = [
     #
     # Harbor requires Python >= 3.12, so this extra is excluded from the 3.11 CI leg.
     #
-    # Below 0.26 while Harbor task validation pins harbor==0.25.0
-    # (tests/validation_runtime). 0.26 needs FastMCP 4, so with FastMCP 4 here an
-    # unbounded range resolves to it.
-    "harbor[e2b,modal,daytona,gke,ec2,runloop,novita,blaxel,beam,islo,opensandbox,cwsandbox,use-computer,cua]>=0.22.0,<0.26; python_version >= '3.12'",
+    # Harbor task validation pins one release: HARBOR_VERSION in
+    # openenv/validation/parsers/harbor_toml.py and tests/validation_runtime. The upper bound is
+    # exactly HARBOR_VERSION and moves with it, so an unlocked install never resolves a newer
+    # Harbor, patch releases included.
+    #
+    # Harbor >= 0.26 needs fastapi>=0.162, which vLLM 0.36 does not allow, so next to vLLM this
+    # extra falls back to Harbor 0.25. Training setups run `openenv harbor serve` in its own env
+    # and install plain `openenv` beside the trainer (see envs/harbor_env/README.md).
+    "harbor[e2b,modal,daytona,gke,ec2,runloop,novita,blaxel,beam,islo,opensandbox,cwsandbox,use-computer,cua]>=0.22.0,<=0.32.0; python_version >= '3.12'",
 ]
 
 [project.scripts]

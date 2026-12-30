@@ -35,6 +35,8 @@ remain untested. See [Your own agent](../environments/harbor#your-own-agent) for
 
 Each rollout comes back as a `TrainingTrace`: the token ids, logprobs and loss masks of every model call, plus the task's reward. It doesn't depend on a trainer, so any framework can train on it. TRL has a worked example: `HarnessAsyncGRPOTrainer`, an `AsyncGRPOTrainer` whose rollouts are harness sessions, runs each task to completion, reads back the trace, and syncs the new weights into the same vLLM server.
 
+To train, run `openenv harbor serve` in its own environment with `openenv[harbor]` and install plain `openenv` where the trainer runs. Harbor 0.26 and newer need a FastAPI release that current vLLM doesn't allow, so the two can't share an environment, and the client side doesn't import Harbor.
+
 - [TRL's guide to training on harnesses](https://huggingface.co/docs/trl/main/en/openenv#training-on-harnesses-training-real-coding-agents-harbor) explains how it works and how to wire it.
 - [`examples/async_grpo_harbor`](https://github.com/huggingface/trl/tree/main/examples/async_grpo_harbor) is the complete script, with a Hugging Face Jobs launcher.
 - [The ultimate guide to multi-harness RL](https://huggingface.co/spaces/FineEnvs/multi-harness-rl) trains one model across four agents (OpenCode, Claude Code, Codex and Mini-SWE-Agent) and covers why the white-box loop isn't enough, how the capture works and what the runs showed.
