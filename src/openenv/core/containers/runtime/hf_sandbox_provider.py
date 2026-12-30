@@ -266,8 +266,7 @@ class HFSandboxProvider(ContainerProvider):
         command (`str`, *optional*, defaults to `"cd /app/env && uvicorn server.app:app --host 0.0.0.0 --port 8000"`):
             Shell command that serves OpenEnv on port 8000, the CMD of the env
             Dockerfile template by default. It runs with HTTP keep-alive turned off
-            (`UVICORN_TIMEOUT_KEEP_ALIVE=0`): behind the sandbox proxy, a kept-alive
-            connection makes later requests to the sandbox fail.
+            (`UVICORN_TIMEOUT_KEEP_ALIVE=0`), which the sandbox proxy needs.
         env_vars (`dict[str, str]`, *optional*):
             Environment variables for the server, passed as Job secrets so their
             values are not shown in the Job's metadata.
