@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 """Unit tests for HFSandboxProvider and its local auth proxy. No Hugging Face
-account or network needed: the sandbox pool is faked, and loopback FastAPI
+account or network needed: the sandbox is faked, and loopback FastAPI
 apps stand in for the HF sandbox proxy endpoint."""
 
 from __future__ import annotations
@@ -249,14 +249,14 @@ def test_stop_keeps_handles_when_thread_does_not_exit(fake_upstream):
 
 @pytest.fixture
 def fake_pool(fake_upstream):
-    """Fake the huggingface_hub sandbox pool; the sandbox proxy points at the
-    loopback fake upstream."""
+    """Fake huggingface_hub's Sandbox; the sandbox proxy points at the loopback
+    fake upstream."""
     sandbox = MagicMock()
     sandbox.proxy_url_for.return_value = fake_upstream.url
     sandbox.proxy_headers = {"Authorization": "Bearer hf-secret"}
-    pool = MagicMock()
-    pool.create.return_value = sandbox
-    with patch.object(hf, "_get_pool", return_value=pool):
+    sandbox_cls = MagicMock()
+    sandbox_cls.create.return_value = sandbox
+    with patch.object(hf, "_get_sandbox_cls", return_value=sandbox_cls):
         yield sandbox
 
 
@@ -266,6 +266,9 @@ def test_start_container_runs_server_and_proxies(fake_pool, fake_upstream):
     try:
         assert base.startswith("http://127.0.0.1:")
         fake_pool.run.assert_called_once()
+        command = fake_pool.run.call_args.args[0]
+        assert "UVICORN_TIMEOUT_KEEP_ALIVE=0" in command
+        assert "uvicorn server.app:app --host 0.0.0.0 --port 8000" in command
         response = requests.get(f"{base}/health", timeout=10)
         assert response.status_code == 200
         assert fake_upstream.headers["authorization"] == "Bearer hf-secret"

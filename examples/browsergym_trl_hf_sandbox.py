@@ -39,6 +39,8 @@ from trl import GRPOConfig, GRPOTrainer
 
 MODEL_ID = "LiquidAI/LFM2.5-230M"
 SANDBOX_IMAGE = "hf.co/spaces/openenv/browsergym_env"
+# Also starts the MiniWoB pages server the tasks load.
+SANDBOX_COMMAND = "/app/env/server/start.sh"
 SANDBOX_FLAVOR = "cpu-basic"
 BENCHMARK = "miniwob"
 TASK_NAME = "click-test"
@@ -107,6 +109,7 @@ class BrowserGymLLMEnv:
             max_message_size_mb=100.0,
             provider=HFSandboxProvider(
                 image=SANDBOX_IMAGE,
+                command=SANDBOX_COMMAND,
                 flavor=SANDBOX_FLAVOR,
                 env_vars=SANDBOX_ENV_VARS,
             ),
