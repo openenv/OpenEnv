@@ -22,6 +22,11 @@ env:
   HF_NAMESPACE: openenv
   PUSH_TO_HF: ${{ github.repository_owner == 'openenv' && vars.HF_CONTAINERS_ENABLED == 'true' }}
 
+# Overlapping runs on the same ref could push an older `latest` last
+concurrency:
+  group: docker-build-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   # Job 1: Build base image first
   build-base:
@@ -55,9 +60,34 @@ jobs:
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
-            type=sha
+            type=sha,enable=${{ github.ref_type != 'tag' }}
           # semver would also add `latest` on tag runs, keep it for main only
           flavor: latest=false
+
+      # Some env images install openenv from PyPI. On a release tag, wait
+      # until publish-pypi has uploaded that version so the image gets it.
+      # Done here, before any push, so a failed release pushes nothing.
+      - name: Wait for the release on PyPI
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          # publish-pypi only releases vX.Y.Z tags
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "$VERSION is not a PyPI release tag, not waiting"
+            exit 0
+          fi
+          version="${VERSION#v}"
+          # pip reads the same simple index as the image builds
+          for _ in $(seq 1 60); do
+            if python3 -m pip download --quiet --no-deps --no-cache-dir \
+                "openenv==$version" --only-binary :all: -d "$RUNNER_TEMP/pypi-check"; then
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "openenv $version is not on PyPI after 30 minutes" >&2
+          exit 1
 
       - name: Build and push base image
         id: build
@@ -70,7 +100,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=base
-          cache-to: type=gha,mode=max,scope=base
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=base' || '' }}
 
   # Separate job so a Hub failure never blocks the GHCR env builds
   mirror-base:
@@ -94,7 +124,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install the hf CLI
-        run: pipx install "huggingface_hub>=1.19.0,<2"
+        run: pipx install "huggingface_hub==1.33.0"
 
       - name: Log in to cr.hf.co
         env:
@@ -109,8 +139,15 @@ jobs:
         run: |
           args=()
           for tag in $TAGS; do
+            # Only latest and release tags: a tag keeps an image alive on
+            # cr.hf.co, so per-commit tags would pile up forever
+            [[ "${tag##*:}" == sha-* ]] && continue
             args+=(--tag "$TARGET:${tag##*:}")
           done
+          if [[ ${#args[@]} -eq 0 ]]; then
+            echo "No latest or release tag to mirror"
+            exit 0
+          fi
           docker buildx imagetools create "${args[@]}" "$SOURCE"
 
   # Job 2: Build environment images (depends on base)
@@ -196,33 +233,9 @@ jobs:
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
-            type=sha
+            type=sha,enable=${{ github.ref_type != 'tag' }}
           # semver would also add `latest` on tag runs, keep it for main only
           flavor: latest=false
-
-      # Some env images install openenv from PyPI. On a release tag, wait
-      # until publish-pypi has uploaded that version so the image gets it.
-      - name: Wait for the release on PyPI
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          VERSION: ${{ github.ref_name }}
-        run: |
-          # publish-pypi only releases vX.Y.Z tags
-          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "$VERSION is not a PyPI release tag, not waiting"
-            exit 0
-          fi
-          version="${VERSION#v}"
-          # pip reads the same simple index as the image builds
-          for _ in $(seq 1 60); do
-            if python3 -m pip download --quiet --no-deps --no-cache-dir \
-                "openenv==$version" -d "$RUNNER_TEMP/pypi-check"; then
-              exit 0
-            fi
-            sleep 30
-          done
-          echo "openenv $version is not on PyPI after 30 minutes" >&2
-          exit 1
 
       - name: Build and push environment image
         id: build
@@ -235,13 +248,13 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.image.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}', matrix.image.name) || '' }}
           build-args: |
             BASE_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-base@${{ needs.build-base.outputs.digest }}
 
       - name: Install the hf CLI
         if: env.PUSH_TO_HF == 'true'
-        run: pipx install "huggingface_hub>=1.19.0,<2"
+        run: pipx install "huggingface_hub==1.33.0"
 
       - name: Log in to cr.hf.co
         if: env.PUSH_TO_HF == 'true'
@@ -258,6 +271,13 @@ jobs:
         run: |
           args=()
           for tag in $TAGS; do
+            # Only latest and release tags: a tag keeps an image alive on
+            # cr.hf.co, so per-commit tags would pile up forever
+            [[ "${tag##*:}" == sha-* ]] && continue
             args+=(--tag "$TARGET:${tag##*:}")
           done
+          if [[ ${#args[@]} -eq 0 ]]; then
+            echo "No latest or release tag to mirror"
+            exit 0
+          fi
           docker buildx imagetools create "${args[@]}" "$SOURCE"
