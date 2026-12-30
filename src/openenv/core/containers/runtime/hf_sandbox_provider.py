@@ -263,14 +263,14 @@ class HFSandboxProvider(ContainerProvider):
     Args:
         image (`str`):
             Image to run, for example `cr.hf.co/openenv/openenv-echo-env:latest`.
-        command (`str`, *optional*):
-            Shell command that serves OpenEnv on port 8000. Defaults to the CMD of
-            the env Dockerfile template, `cd /app/env && uvicorn server.app:app
-            --host 0.0.0.0 --port 8000`. It runs with HTTP keep-alive turned off
+        command (`str`, *optional*, defaults to `"cd /app/env && uvicorn server.app:app --host 0.0.0.0 --port 8000"`):
+            Shell command that serves OpenEnv on port 8000, the CMD of the env
+            Dockerfile template by default. It runs with HTTP keep-alive turned off
             (`UVICORN_TIMEOUT_KEEP_ALIVE=0`): behind the sandbox proxy, a kept-alive
             connection makes later requests to the sandbox fail.
         env_vars (`dict[str, str]`, *optional*):
-            Environment variables for the server.
+            Environment variables for the server, passed as Job secrets so their
+            values are not shown in the Job's metadata.
         flavor (`str`, *optional*, defaults to `"cpu-basic"`):
             Hugging Face hardware flavor of the sandbox hosts.
     """
@@ -317,16 +317,9 @@ class HFSandboxProvider(ContainerProvider):
         effective_env = self.env_vars if env_vars is None else env_vars
         Sandbox = _get_sandbox_cls()
         self._sandbox = Sandbox.create(
-            effective_image, flavor=self.flavor, env=effective_env
+            effective_image, flavor=self.flavor, secrets=effective_env
         )
         try:
-            if not hasattr(self._sandbox, "proxy_url_for") or not hasattr(
-                self._sandbox, "proxy_headers"
-            ):
-                raise RuntimeError(
-                    "HFSandboxProvider requires a huggingface_hub version with "
-                    "Sandbox.proxy_url_for and Sandbox.proxy_headers support."
-                )
             self._sandbox.run(
                 f"export UVICORN_TIMEOUT_KEEP_ALIVE=0; nohup sh -c {shlex.quote(self.command)} "
                 ">/tmp/openenv-server.log 2>&1 &",

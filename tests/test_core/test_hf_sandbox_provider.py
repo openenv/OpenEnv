@@ -255,7 +255,12 @@ def fake_pool(fake_upstream):
     sandbox.proxy_url_for.return_value = fake_upstream.url
     sandbox.proxy_headers = {"Authorization": "Bearer hf-secret"}
     sandbox_cls = MagicMock()
-    sandbox_cls.create.return_value = sandbox
+
+    def create(image, **kwargs):
+        sandbox.create_kwargs = kwargs
+        return sandbox
+
+    sandbox_cls.create.side_effect = create
     with patch.object(hf, "_get_sandbox_cls", return_value=sandbox_cls):
         yield sandbox
 
@@ -269,6 +274,7 @@ def test_start_container_runs_server_and_proxies(fake_pool, fake_upstream):
         command = fake_pool.run.call_args.args[0]
         assert "UVICORN_TIMEOUT_KEEP_ALIVE=0" in command
         assert "uvicorn server.app:app --host 0.0.0.0 --port 8000" in command
+        assert fake_pool.create_kwargs["secrets"] == {"A": "1"}
         response = requests.get(f"{base}/health", timeout=10)
         assert response.status_code == 200
         assert fake_upstream.headers["authorization"] == "Bearer hf-secret"
