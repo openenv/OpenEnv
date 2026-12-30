@@ -1,13 +1,13 @@
 <!-- openenv-source: websearch_env -->
 # Web Search Environment
 
-A web search environment that searches the web with Google Search API (via Serper.dev).
+Search the web using Serper.dev (default), Keenable or SerpApi.
 
 ## Prerequisites
 
 ### API Key Setup
 
-This environment requires a Serper.dev API key to function. 
+For the default provider, configure a Serper.dev API key as follows.
 
 1. **Get your API Key:**
    - Visit [Serper.dev](https://serper.dev/) and sign up for an account
@@ -40,6 +40,26 @@ export KEENABLE_API_KEY="your-keenable-api-key"
 ```
 
 For Docker, pass both with `-e`; for Hugging Face Spaces, add `KEENABLE_API_KEY` as a secret and `WEBSEARCH_PROVIDER` as a variable. Results come back in the same `WebContent` shape, and `snippet_only`/full-page expansion work the same way. Without `WEBSEARCH_PROVIDER` (or with `WEBSEARCH_PROVIDER=serper`), nothing changes.
+
+### Optional: search with SerpApi instead of Serper
+
+To use [SerpApi](https://serpapi.com/search-api) (a different service from Serper), set the provider and a SerpApi API key:
+
+```bash
+export WEBSEARCH_PROVIDER=serpapi
+export SERPAPI_API_KEY="your-serpapi-api-key"
+export WEBSEARCH_SERPAPI_ENGINE=search_index  # optional, defaults to google
+```
+
+`WEBSEARCH_SERPAPI_ENGINE` accepts:
+
+| Engine | Results |
+|--------|---------|
+| `google` (default) | Google Search |
+| `google_light` | Core Google results, with faster responses |
+| `search_index` | SerpApi's own web index |
+
+Each query makes one search request and uses up to `top_k` organic results from the first page. The `proxy` option is not supported with SerpApi. Results come back in the same `WebContent` shape, and `snippet_only`/full-page expansion work the same way. For Hugging Face Spaces, add `SERPAPI_API_KEY` as a secret and the other two as variables.
 
 ## Quick Start
 
@@ -92,14 +112,14 @@ From `envs/websearch_env/`:
 openenv push --repo-id my-org/websearch-env --secret SERPER_API_KEY=your-api-key-here
 ```
 
-The environment doesn't work without `SERPER_API_KEY`. `--secret` stores it as a Space secret and never logs it. See the [`openenv push` reference](https://openenv.github.io/OpenEnv/main/reference/cli#openenv.cli.commands.push) for all options. The Space serves the web UI at `/web`, the API docs at `/docs` and a health check at `/health`.
+This example uses the default provider. `--secret` stores it as a Space secret and never logs it. See the [`openenv push` reference](https://openenv.github.io/OpenEnv/main/reference/cli#openenv.cli.commands.push) for all options. The Space serves the web UI at `/web`, the API docs at `/docs` and a health check at `/health`.
 
 ## Environment Details
 
 ### Action
 **WebSearchAction**: Contains a single field
 - `query` (str) - The query to search for
-- `temp_api_key` (str) - Temporary API key for the configured provider (Serper.dev by default) if not set in environment variables.
+- `temp_api_key` (str) - Temporary API key overriding the configured provider's environment key.
 
 ### Observation
 **WebSearchObservation**: Contains the echo response and metadata

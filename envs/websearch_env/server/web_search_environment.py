@@ -7,7 +7,7 @@
 """
 Websearch Env Environment Implementation.
 
-A web search environment that uses the google search API (via Serper API) to search the web.
+A web search environment using Serper by default.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 class WebSearchEnvironment(Environment):
     """
-    A web search environment that uses the google search API (via Serper API) to search the web.
+    A web search environment using Serper by default.
 
     This environment is designed for testing the HTTP server infrastructure.
     It maintains minimal state and simply returns the search results.
@@ -51,15 +51,18 @@ class WebSearchEnvironment(Environment):
         self._state = State(episode_id=str(uuid4()), step_count=0)
         self._reset_count = 0
 
-        # Serper is the default provider; WEBSEARCH_PROVIDER=keenable opts into Keenable.
+        # Serper is the default provider; WEBSEARCH_PROVIDER opts into another one.
         provider = (os.environ.get("WEBSEARCH_PROVIDER") or "serper").strip().lower()
-        key_name = "KEENABLE_API_KEY" if provider == "keenable" else "SERPER_API_KEY"
+        key_name = {
+            "keenable": "KEENABLE_API_KEY",
+            "serpapi": "SERPAPI_API_KEY",
+        }.get(provider, "SERPER_API_KEY")
         api_key = os.environ.get(key_name)
+        serpapi_engine = (
+            (os.environ.get("WEBSEARCH_SERPAPI_ENGINE") or "google").strip().lower()
+        )
 
-        # Log API key status for debugging (without exposing the full key)
-        if api_key:
-            logger.info(f"{key_name} found (ends with: {api_key[-3:]}...)")
-        else:
+        if not api_key:
             logger.warning(f"{key_name} not found in environment variables!")
             logger.warning(
                 f"Please set {key_name} in Hugging Face Spaces secrets or as an environment variable"
@@ -72,6 +75,7 @@ class WebSearchEnvironment(Environment):
             snippet_only=False,
             proxy=None,
             provider=provider,
+            serpapi_engine=serpapi_engine,
         )
 
     def reset(self) -> WebSearchObservation:

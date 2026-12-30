@@ -65,9 +65,10 @@ class WebSearchEnv(EnvClient[WebSearchAction, WebSearchObservation, State]):
         Returns:
             Dictionary representation suitable for JSON encoding
         """
-        return {
-            "query": action.query,
-        }
+        payload = {"query": action.query}
+        if action.temp_api_key:
+            payload["temp_api_key"] = action.temp_api_key
+        return payload
 
     def _parse_result(self, payload: Dict) -> StepResult[WebSearchObservation]:
         """

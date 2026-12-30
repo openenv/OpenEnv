@@ -15,7 +15,10 @@
 
 from __future__ import annotations
 
+import json
 import random
+from http.client import HTTPException, HTTPSConnection
+from urllib.parse import urlencode
 
 import chardet
 import requests
@@ -29,14 +32,16 @@ except ImportError:
 
 SERPER_SEARCH_URL = "https://google.serper.dev/search"
 KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
-SUPPORTED_PROVIDERS = ("serper", "keenable")
+SUPPORTED_PROVIDERS = ("serper", "keenable", "serpapi")
+SUPPORTED_SERPAPI_ENGINES = ("google", "google_light", "search_index")
 
 
 class WebSearchTool:
     """A tool for searching the web.
 
-    Uses Google Search via Serper.dev by default. Set ``provider="keenable"``
-    to search with Keenable (https://docs.keenable.ai) instead.
+    Uses Google Search via Serper.dev by default. Set `provider` to `keenable`
+    or `serpapi` to switch search providers. `serpapi_engine` selects the SerpApi
+    engine: `google` (default), `google_light` or `search_index`.
     """
 
     def __init__(
@@ -47,13 +52,20 @@ class WebSearchTool:
         snippet_only: bool = False,
         proxy: str | None = None,
         provider: str = "serper",
+        serpapi_engine: str = "google",
     ):
         if provider not in SUPPORTED_PROVIDERS:
             raise ValueError(
                 f"Unknown web search provider {provider!r}; "
                 f"expected one of {', '.join(SUPPORTED_PROVIDERS)}"
             )
+        if provider == "serpapi" and serpapi_engine not in SUPPORTED_SERPAPI_ENGINES:
+            raise ValueError(
+                f"Unknown SerpApi engine {serpapi_engine!r}; "
+                f"expected one of {', '.join(SUPPORTED_SERPAPI_ENGINES)}"
+            )
         self.provider = provider
+        self.serpapi_engine = serpapi_engine
         self.api_key = api_key
         self.top_k = top_k
         self.timeout = timeout
@@ -66,9 +78,11 @@ class WebSearchTool:
         """
         query = web_search_action.query.strip()
         api_key = web_search_action.temp_api_key or self.api_key
-        search = (
-            self.keenable_search if self.provider == "keenable" else self.google_search
-        )
+        search = {
+            "serper": self.google_search,
+            "keenable": self.keenable_search,
+            "serpapi": self.serpapi_search,
+        }[self.provider]
         try:
             web_contents = search(
                 api_key=api_key,
@@ -196,6 +210,82 @@ class WebSearchTool:
         ]
 
         return self._build_web_contents(items, snippet_only)
+
+    def serpapi_search(
+        self,
+        api_key: str | None,
+        query: str,
+        top_k: int = 5,
+        timeout: int = 60,
+        snippet_only: bool = False,
+    ) -> list[WebContent]:
+        """Search with SerpApi and normalize the first page of organic results."""
+        if not api_key or not api_key.strip():
+            raise ValueError("SERPAPI_API_KEY is required")
+        if self.proxy:
+            raise ValueError("SerpApi does not support a custom proxy")
+        if not query.strip():
+            raise ValueError("A non-empty search query is required")
+
+        # The URL contains the key. Avoid redirects, URL logging and raw errors
+        # because execute() includes tracebacks in the observation.
+        params = urlencode(
+            {"engine": self.serpapi_engine, "q": query, "api_key": api_key}
+        )
+        failed = False
+        conn = HTTPSConnection("serpapi.com", timeout=timeout)
+        try:
+            conn.request("GET", f"/search.json?{params}")
+            response = conn.getresponse()
+            if response.status == 401:
+                raise RuntimeError("SerpApi HTTP 401: invalid or missing API key")
+            if response.status == 429:
+                raise RuntimeError("SerpApi HTTP 429: rate limit or quota exceeded")
+            if response.status != 200:
+                raise RuntimeError(f"SerpApi HTTP {response.status}")
+            data = json.load(response)
+        except (HTTPException, OSError, ValueError):
+            failed = True
+        finally:
+            conn.close()
+        # Raised outside `except` so the original error is not kept as __context__.
+        if failed:
+            raise RuntimeError("SerpApi request failed")
+
+        if not isinstance(data, dict):
+            raise RuntimeError("SerpApi API error")
+        metadata = data.get("search_metadata", {})
+        if (
+            not isinstance(metadata, dict)
+            or metadata.get("status", "Success") != "Success"
+        ):
+            raise RuntimeError("SerpApi API error")
+        # Successful empty searches also carry a top-level error message.
+        if data.get("error"):
+            match data:
+                case {
+                    "search_metadata": {"status": "Success"},
+                    "search_information": {"organic_results_state": "Fully empty"},
+                }:
+                    return []
+            raise RuntimeError("SerpApi API error")
+        results = data.get("organic_results", [])
+        if not isinstance(results, list):
+            raise RuntimeError("SerpApi returned invalid results")
+        items = [
+            {
+                "title": item["title"] if isinstance(item.get("title"), str) else "",
+                "link": item["link"],
+                "snippet": item["snippet"]
+                if isinstance(item.get("snippet"), str)
+                else "",
+            }
+            for item in results
+            if isinstance(item, dict)
+            and isinstance(item.get("link"), str)
+            and item["link"].startswith(("https://", "http://"))
+        ]
+        return self._build_web_contents(items[: max(0, top_k)], snippet_only)
 
     def _build_web_contents(
         self, items: list[dict], snippet_only: bool
