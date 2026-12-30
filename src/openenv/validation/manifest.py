@@ -396,6 +396,17 @@ class HarborExecutionDeclaration(BaseModel):
     requires_credentials: bool = Field(default=False, strict=True)
 
 
+class PostTrainExecutionDeclaration(BaseModel):
+    """One-shot execution of a PostTrain/BenchFlow `task.md` package in fresh containers."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["posttrain_task"]
+    agent_boundary: Literal["process"] = "process"
+    profile: Literal["posttrain-task-md-v1"] = "posttrain-task-md-v1"
+    requires_credentials: bool = Field(default=False, strict=True)
+
+
 class NormalizedManifestV2(NormalizedManifest):
     """
     Version 2 adds the runtime execution declaration without changing schema 1.
@@ -406,7 +417,11 @@ class NormalizedManifestV2(NormalizedManifest):
     """
 
     manifest_schema_version: Literal["2"]
-    execution: ExecutionDeclaration | HarborExecutionDeclaration
+    execution: (
+        ExecutionDeclaration
+        | HarborExecutionDeclaration
+        | PostTrainExecutionDeclaration
+    )
 
     @model_validator(mode="after")
     def _finite_declarations(self) -> "NormalizedManifestV2":
