@@ -587,17 +587,26 @@ async def _run_compose(
     cancelled,
 ):
     # Harbor's Compose collector does not reap the client on outer cancellation.
+    # The command mirrors Harbor's `_run_docker_compose_command`: task variables
+    # reach Compose through `--env-file`, never through the client's environment.
+    from harbor.environments.docker.docker import _sanitize_docker_compose_project_name
+
     runtime = type(environment).runtime()
-    argv = [*runtime.compose, "--project-name", environment.session_id]
+    argv = [
+        *runtime.compose,
+        "--project-name",
+        _sanitize_docker_compose_project_name(environment.session_id),
+    ]
     if runtime.supports_compose_project_directory:
         argv.extend(["--project-directory", str(environment.environment_dir.resolve())])
+    argv.extend(environment._compose_env_file_args())
     for path in environment._docker_compose_paths:
         argv.extend(["-f", str(path.resolve())])
     spawn = asyncio.create_task(
         asyncio.create_subprocess_exec(
             *argv,
             *command,
-            env=environment._compose_env_vars(include_os_env=True),
+            env=environment._compose_process_env(),
             # A task with a prebuilt image may ship no environment directory.
             cwd=str(environment.environment_dir.resolve())
             if environment.environment_dir.is_dir()

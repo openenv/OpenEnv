@@ -36,13 +36,25 @@ def recorder(monkeypatch):
         seen.append(kwargs.get("environment_name") if kwargs else args[1])
 
     monkeypatch.setattr(e2b.E2BEnvironment, "__init__", fake_init, raising=True)
-    # Restore the production method after enable_shared_templates wraps it.
+    # The patch targets Harbor before 0.26, which looked templates up with this method.
+    # No CI leg runs real 0.25, so this runs against Harbor 0.32's class with a faked lookup.
+    monkeypatch.setattr(shared_template, "version", lambda name: "0.25.0")
     monkeypatch.setattr(
         e2b.E2BEnvironment,
         "_does_template_exist",
-        e2b.E2BEnvironment._does_template_exist,
+        AsyncMock(return_value=True),
+        raising=False,
     )
     return e2b, seen
+
+
+def test_newer_harbor_is_left_untouched(monkeypatch):
+    """Harbor 0.26 names templates by environment content, so there is nothing to share."""
+    e2b = pytest.importorskip("harbor.environments.e2b")
+    init = e2b.E2BEnvironment.__init__
+    monkeypatch.setattr(shared_template, "version", lambda name: "0.26.0")
+    assert shared_template.enable_shared_templates("oe-dataagent") is False
+    assert e2b.E2BEnvironment.__init__ is init
 
 
 def test_the_shared_name_reaches_harbors_constructor(recorder, monkeypatch):

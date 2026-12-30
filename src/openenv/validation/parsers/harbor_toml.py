@@ -20,6 +20,7 @@ from ..manifest import (
 from ..types import SignatureKind
 
 HARBOR_PROFILE = "harbor-semantic-v1"
+HARBOR_VERSION = "0.32.0"
 MAX_CANARIES = 8
 
 
@@ -153,11 +154,11 @@ def read_harbor_task(package_root: Path):
         installed = version("harbor")
     except PackageNotFoundError as exc:
         raise RuntimeError(
-            "Harbor task validation requires harbor==0.25.0; Harbor is not installed"
+            f"Harbor task validation requires harbor=={HARBOR_VERSION}; Harbor is not installed"
         ) from exc
-    if installed != "0.25.0":
+    if installed != HARBOR_VERSION:
         raise RuntimeError(
-            f"Harbor task validation requires harbor==0.25.0; installed {installed}"
+            f"Harbor task validation requires harbor=={HARBOR_VERSION}; installed {installed}"
         )
     try:
         from harbor.models.task.task import Task
@@ -170,8 +171,8 @@ def read_harbor_task(package_root: Path):
         RuntimeError,
     ) as exc:
         raise ManifestError(
-            [f"invalid Harbor 0.25.0 task ({type(exc).__name__})"],
-            remediation="install Harbor 0.25.0 and supply a valid task.toml/task layout",
+            [f"invalid Harbor {HARBOR_VERSION} task ({type(exc).__name__})"],
+            remediation=f"install Harbor {HARBOR_VERSION} and supply a valid task.toml/task layout",
         ) from exc
 
 
