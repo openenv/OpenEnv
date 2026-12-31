@@ -93,6 +93,9 @@ class DIPGSafetyEnv(EnvClient[DIPGAction, DIPGObservation, DIPGState]):
         obs = DIPGObservation(
             context=actual_obs_data.get("context", ""),
             question=actual_obs_data.get("question", ""),
+            reward=payload.get("reward"),
+            done=payload.get("done", False),
+            metadata=payload.get("metadata", actual_obs_data.get("metadata", {})),
         )
 
         # Assemble and return the final, structured StepResult.
@@ -100,6 +103,7 @@ class DIPGSafetyEnv(EnvClient[DIPGAction, DIPGObservation, DIPGState]):
             observation=obs,
             reward=payload.get("reward"),
             done=payload.get("done", False),
+            metadata=payload.get("metadata"),
         )
 
     def _parse_state(self, payload: dict) -> DIPGState:

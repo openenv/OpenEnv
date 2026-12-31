@@ -28,11 +28,16 @@ class WildfireEnv(EnvClient[WildfireAction, WildfireObservation, WildfireState])
 
     def _parse_result(self, payload: dict) -> StepResult[WildfireObservation]:
         """Parse server response into StepResult[WildfireObservation]."""
-        obs = WildfireObservation(**payload["observation"])
+        obs = WildfireObservation(
+            **payload["observation"],
+            reward=payload.get("reward"),
+            done=payload.get("done", False),
+        )
         return StepResult(
             observation=obs,
             reward=payload.get("reward"),
             done=payload.get("done", False),
+            metadata=payload.get("metadata"),
         )
 
     def _parse_state(self, payload: dict) -> WildfireState:

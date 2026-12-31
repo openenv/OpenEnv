@@ -64,13 +64,16 @@ class AWMEnv(MCPToolClient):
         obs_data = payload.get("observation", {})
 
         # Check if this is a ListToolsObservation (has "tools" key)
-        if "tools" in obs_data:
-            observation = AWMListToolsObservation(**obs_data)
-        else:
-            observation = AWMObservation(**obs_data)
+        obs_cls = AWMListToolsObservation if "tools" in obs_data else AWMObservation
+        observation = obs_cls(
+            **obs_data,
+            reward=payload.get("reward"),
+            done=payload.get("done", False),
+        )
 
         return StepResult(
             observation=observation,
             reward=payload.get("reward"),
             done=payload.get("done", False),
+            metadata=payload.get("metadata"),
         )

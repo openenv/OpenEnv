@@ -133,12 +133,14 @@ class JuliaEnv(EnvClient[JuliaAction, JuliaObservation, JuliaState]):
             code_compiles=obs_data.get("code_compiles", True),
             done=payload.get("done", False),
             reward=payload.get("reward"),
+            metadata=payload.get("metadata", obs_data.get("metadata", {})),
         )
 
         return StepResult[JuliaObservation](
             observation=observation,
             reward=payload.get("reward"),
             done=payload.get("done", False),
+            metadata=payload.get("metadata"),
         )
 
     def _parse_state(self, payload: dict) -> JuliaState:

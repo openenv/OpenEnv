@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Typed clients must read reward and done from where the server puts them.
+"""Typed clients must read reward, done and metadata from where the server puts them.
 
 `serialize_observation` deliberately excludes `reward` and `done` from the
-nested observation dict and surfaces them on the envelope. A client that reads
-them from the observation dict instead sees reward 0.0 and done False on every
-step, which silently breaks any training loop or episode-termination check
-built on it.
+nested observation dict and surfaces them on the envelope, next to `metadata`.
+A client that reads them from the observation dict instead sees reward 0.0 and
+done False on every step, which silently breaks any training loop or
+episode-termination check built on it.
 
 These tests drive each client's `_parse_result` with the output of the real
 serializer, so they fail if a client and the wire format ever drift apart
@@ -101,6 +101,18 @@ class TestSophistryClient:
         assert result.observation.reward == 0.75
         assert result.observation.done is True
 
+    def test_step_result_keeps_metadata(self):
+        from sophistry_bench_sprint_env.client import SophistryBenchSprintEnv
+        from sophistry_bench_sprint_env.models import AdvocacyObservation
+
+        observation = AdvocacyObservation(done=True, reward=0.75, metadata={"step": 1})
+        result = SophistryBenchSprintEnv._parse_result(
+            None, serialize_observation(observation)
+        )
+
+        assert result.metadata == {"step": 1}
+        assert result.observation.metadata == {"step": 1}
+
 
 class TestSQLOptimClient:
     def parse(self, **fields):
@@ -191,3 +203,209 @@ class TestCalendarClient:
 
         assert result.reward == 0.5
         assert result.metadata == {"tool": "create_event"}
+
+
+class TestCarlaClient:
+    def test_observation_agrees_with_the_step_result(self):
+        from carla_env.client import CarlaEnv
+        from carla_env.models import CarlaObservation
+
+        observation = CarlaObservation(done=True, reward=1.0, metadata={"step": 1})
+        result = CarlaEnv._parse_result(None, serialize_observation(observation))
+
+        assert result.reward == 1.0
+        assert result.done is True
+        assert result.metadata == {"step": 1}
+        assert result.observation.reward == 1.0
+        assert result.observation.done is True
+        assert result.observation.metadata == {"step": 1}
+
+
+class TestCodingClient:
+    def test_observation_agrees_with_the_step_result(self):
+        from coding_env.client import CodingEnv
+        from coding_env.models import CodeObservation
+
+        observation = CodeObservation(
+            done=True, reward=0.5, metadata={"last_code": "x = 2 + 2"}
+        )
+        result = CodingEnv._parse_result(None, serialize_observation(observation))
+
+        assert result.reward == 0.5
+        assert result.done is True
+        assert result.metadata == {"last_code": "x = 2 + 2"}
+        assert result.observation.reward == 0.5
+        assert result.observation.done is True
+        assert result.observation.metadata == {"last_code": "x = 2 + 2"}
+
+
+class TestGitClient:
+    def test_observation_agrees_with_the_step_result(self):
+        from git_env.client import GitEnv
+        from git_env.models import GitObservation
+
+        observation = GitObservation(done=True, reward=1.0, metadata={"step": 1})
+        result = GitEnv._parse_result(None, serialize_observation(observation))
+
+        assert result.reward == 1.0
+        assert result.done is True
+        assert result.metadata == {"step": 1}
+        assert result.observation.reward == 1.0
+        assert result.observation.done is True
+        assert result.observation.metadata == {"step": 1}
+
+
+class TestDIPGClient:
+    def test_observation_agrees_with_the_step_result(self):
+        from dipg_safety_env.client import DIPGSafetyEnv
+        from dipg_safety_env.models import DIPGObservation
+
+        observation = DIPGObservation(done=True, reward=-5.0, metadata={"step": 1})
+        result = DIPGSafetyEnv._parse_result(None, serialize_observation(observation))
+
+        assert result.reward == -5.0
+        assert result.done is True
+        assert result.metadata == {"step": 1}
+        assert result.observation.reward == -5.0
+        assert result.observation.done is True
+        assert result.observation.metadata == {"step": 1}
+
+
+class TestAWMClient:
+    def parse(self, observation):
+        from agent_world_model_env.client import AWMEnv
+
+        return AWMEnv._parse_result(None, serialize_observation(observation))
+
+    def test_observation_agrees_with_the_step_result(self):
+        from agent_world_model_env.models import AWMObservation
+
+        result = self.parse(
+            AWMObservation(
+                reward_type="complete", done=True, reward=1.0, metadata={"step": 1}
+            )
+        )
+
+        assert result.reward == 1.0
+        assert result.done is True
+        assert result.metadata == {"step": 1}
+        assert result.observation.reward == 1.0
+        assert result.observation.done is True
+        assert result.observation.metadata == {"step": 1}
+
+    def test_list_tools_observation_agrees_with_the_step_result(self):
+        from agent_world_model_env.models import AWMListToolsObservation
+
+        result = self.parse(
+            AWMListToolsObservation(
+                tools=[], done=True, reward=0.0, metadata={"step": 1}
+            )
+        )
+
+        assert isinstance(result.observation, AWMListToolsObservation)
+        assert result.reward == 0.0
+        assert result.done is True
+        assert result.metadata == {"step": 1}
+        assert result.observation.reward == 0.0
+        assert result.observation.done is True
+        assert result.observation.metadata == {"step": 1}
+
+
+class TestWebSearchClient:
+    def test_observation_agrees_with_the_step_result(self):
+        from websearch_env.client import WebSearchEnv
+        from websearch_env.models import WebSearchObservation
+
+        observation = WebSearchObservation(
+            content="", web_contents=[], done=True, reward=1.0, metadata={"step": 1}
+        )
+        result = WebSearchEnv._parse_result(None, serialize_observation(observation))
+
+        assert result.reward == 1.0
+        assert result.done is True
+        assert result.metadata == {"step": 1}
+        assert result.observation.reward == 1.0
+        assert result.observation.done is True
+        assert result.observation.metadata == {"step": 1}
+
+
+class TestWildfireClient:
+    def test_observation_agrees_with_the_step_result(self):
+        from wildfire_env.client import WildfireEnv
+        from wildfire_env.models import WildfireObservation
+
+        observation = WildfireObservation(
+            grid=[0],
+            width=1,
+            height=1,
+            step=1,
+            wind_dir="N",
+            humidity=0.5,
+            burning_count=0,
+            burned_count=1,
+            done=True,
+            reward=1.0,
+            metadata={"step": 1},
+        )
+        result = WildfireEnv._parse_result(None, serialize_observation(observation))
+
+        assert result.reward == 1.0
+        assert result.done is True
+        assert result.metadata == {"step": 1}
+        assert result.observation.reward == 1.0
+        assert result.observation.done is True
+        assert result.observation.metadata == {"step": 1}
+
+
+class TestHeliumBrowserClient:
+    def test_observation_agrees_with_the_step_result(self):
+        from helium_browser_env.client import BrowserClient
+        from helium_browser_env.models import BrowserObservation
+
+        observation = BrowserObservation(
+            screenshot="",
+            url="about:blank",
+            done=True,
+            reward=1.0,
+            metadata={"step": 1},
+        )
+        result = BrowserClient._parse_result(None, serialize_observation(observation))
+
+        assert result.reward == 1.0
+        assert result.done is True
+        assert result.metadata == {"step": 1}
+        assert result.observation.reward == 1.0
+        assert result.observation.done is True
+        assert result.observation.metadata == {"step": 1}
+
+
+class TestJuliaClient:
+    def test_observation_agrees_with_the_step_result(self):
+        from julia_env.client import JuliaEnv
+        from julia_env.models import JuliaObservation
+
+        observation = JuliaObservation(done=True, reward=1.0, metadata={"step": 1})
+        result = JuliaEnv._parse_result(None, serialize_observation(observation))
+
+        assert result.reward == 1.0
+        assert result.done is True
+        assert result.metadata == {"step": 1}
+        assert result.observation.reward == 1.0
+        assert result.observation.done is True
+        assert result.observation.metadata == {"step": 1}
+
+
+class TestPelicanSvgClient:
+    def test_observation_agrees_with_the_step_result(self):
+        from pelican_svg_env.client import PelicanSvgEnv
+        from pelican_svg_env.models import PelicanSvgObservation
+
+        observation = PelicanSvgObservation(done=True, reward=0.5, metadata={"step": 1})
+        result = PelicanSvgEnv._parse_result(None, serialize_observation(observation))
+
+        assert result.reward == 0.5
+        assert result.done is True
+        assert result.metadata == {"step": 1}
+        assert result.observation.reward == 0.5
+        assert result.observation.done is True
+        assert result.observation.metadata == {"step": 1}
