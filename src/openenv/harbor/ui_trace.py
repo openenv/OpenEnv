@@ -817,7 +817,8 @@ def _verdict(r: dict[str, Any]) -> tuple[str, str, str, str]:
     reward = r.get("reward")
     if not r.get("ok"):
         return "bad", "Failed", "–", "none"
-    if reward is None and len(r.get("rewards") or {}) > 1:
+    # Even a single verifier reward can miss the key selected by --reward-key.
+    if reward is None and r.get("rewards"):
         return (
             "warn",
             "Graded",
@@ -840,10 +841,11 @@ def _result_html(r: dict[str, Any]) -> str:
     """
     tone, word, big, cls = _verdict(r)
     reward = r.get("reward")
+    rewards = r.get("rewards") or {}
     if not r.get("ok"):
         caption = _e(r.get("exception_type") or "the rollout did not finish")
-    elif reward is None and len(r.get("rewards") or {}) > 1:
-        caption = "several rewards, none named reward: <code>serve --reward-key</code> picks one"
+    elif reward is None and rewards:
+        caption = "no headline reward: set a key or preference order with <code>serve --reward-key</code>"
     elif reward is None:
         caption = "the verifier did not produce a reward"
     else:
@@ -870,8 +872,7 @@ def _result_html(r: dict[str, Any]) -> str:
         '<div class="hb-panel-b">'
         f'<div class="rp-score"><span class="rp-big {cls}">{_e(big)}</span><span class="of">{caption}</span></div>{meter}'
     ]
-    rewards = r.get("rewards") or {}
-    if len(rewards) > 1:
+    if rewards and (len(rewards) > 1 or reward is None):
         chosen = r.get("reward_key", "")
         grade.append(
             '<ul class="rp-list">'
