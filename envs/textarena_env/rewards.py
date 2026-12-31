@@ -87,15 +87,26 @@ class _WordleRewardProvider:
 
     def __init__(self) -> None:
         self._guess_history: Dict[str, int] = {}
+        self._transcript = ""
 
     def reset(self) -> None:
         self._guess_history.clear()
+        self._transcript = ""
 
     def compute(
         self, *, action: TextArenaAction, observation: TextArenaObservation
     ) -> Dict[str, float]:
         guess = extract_guess(action.message)
-        feedback = extract_wordle_feedback(observation)
+
+        # Wordle's observation is one cumulative transcript. Read only what this
+        # step added, so an invalid guess or a win never reuses an earlier guess's
+        # feedback.
+        transcript = "".join(message.content for message in observation.messages)
+        if transcript.startswith(self._transcript):
+            step_text = transcript[len(self._transcript) :]
+        else:
+            step_text = transcript
+        self._transcript = transcript
 
         normalized_guess = guess if guess and guess != "[dunno]" else ""
         previous_occurrences = (
@@ -104,7 +115,11 @@ class _WordleRewardProvider:
 
         green_score = 0.0
         yellow_score = 0.0
-        if feedback:
+        if observation.done and observation.reward == 1.0:
+            # A winning guess gets no feedback line: every letter is green.
+            green_score = 1.0
+        elif "Feedback:" in step_text:
+            feedback = step_text.split("Feedback:", 1)[-1].strip()
             green_count, yellow_count = extract_feedback_counts(feedback)
             green_score = green_count / 5.0
             yellow_score = yellow_count / 5.0
