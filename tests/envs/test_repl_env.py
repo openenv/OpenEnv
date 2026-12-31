@@ -251,6 +251,20 @@ class TestREPLEnvironment:
         assert obs.done
         assert obs.metadata["final_answer"] == expected
 
+    @pytest.mark.parametrize(
+        "answer",
+        ['She said "yes"', "alpha\nbeta", r"\frac{1}{2}", "Gabriel García Márquez"],
+    )
+    @pytest.mark.parametrize("call", ["FINAL(value)", "FINAL_VAR('value')"])
+    def test_bare_final_call_keeps_the_answer_text(self, answer, call):
+        """The system prompt asks for FINAL(value) without print()."""
+        env = REPLEnvironment()
+        env.reset(expected_answer=answer)
+        obs = env.step(REPLAction(code=f"value = {answer!r}\n{call}"))
+        assert obs.done
+        assert obs.metadata["final_answer"] == answer
+        assert obs.reward == 1.0
+
     def test_final_var_pattern(self):
         """Test FINAL_VAR() pattern."""
         env = REPLEnvironment()
