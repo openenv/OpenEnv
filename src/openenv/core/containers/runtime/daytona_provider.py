@@ -8,6 +8,8 @@ Uses the Daytona v2 API through the ``daytona`` SDK: ``pip install 'openenv[dayt
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import hashlib
 import os
 import pathlib
@@ -16,6 +18,7 @@ import shlex
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from typing import Any, Callable, Dict, Iterator, Optional
 
@@ -166,6 +169,26 @@ def _resolve_from_args(dockerfile_content: str) -> str:
         else line
         for line in lines
     )
+
+
+def _outside_event_loop(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Run *method* in a thread when its caller is inside a running event loop.
+
+    ``EnvClient`` starts and stops its provider from inside its event loop, and
+    notebooks run every cell in one. The synchronous Daytona client refuses all
+    calls there.
+    """
+
+    @functools.wraps(method)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return method(*args, **kwargs)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(method, *args, **kwargs).result()
+
+    return wrapper
 
 
 class DaytonaProvider(ContainerProvider):
@@ -486,6 +509,7 @@ class DaytonaProvider(ContainerProvider):
 
         return f"dockerfile:{src}"
 
+    @_outside_event_loop
     def start_container(
         self,
         image: Optional[str] = None,
@@ -720,6 +744,7 @@ class DaytonaProvider(ContainerProvider):
 
         return self._preview_url
 
+    @_outside_event_loop
     def refresh_preview_url(self) -> str:
         """Get a fresh signed preview URL (valid for 24h).
 
@@ -733,6 +758,7 @@ class DaytonaProvider(ContainerProvider):
         self._preview_url = signed.url
         return self._preview_url
 
+    @_outside_event_loop
     def stop_container(self) -> None:
         """Delete the Daytona sandbox."""
         if self._sandbox is None:
@@ -745,6 +771,7 @@ class DaytonaProvider(ContainerProvider):
             self._server_process = None
             self._preview_url = None
 
+    @_outside_event_loop
     def wait_for_ready(self, base_url: str, timeout_s: float = 120.0) -> None:
         """
         Poll the /health endpoint until the sandbox is ready.

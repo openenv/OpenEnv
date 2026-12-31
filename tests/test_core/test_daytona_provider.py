@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import inspect
 import multiprocessing
@@ -40,6 +41,15 @@ except ImportError:
 # TestRealSdkContract checks the fakes against the installed SDK.
 # ---------------------------------------------------------------------------
 SIGNED_URL = "https://8000-signed-tok.proxy.daytona.works"
+
+
+def _refuse_event_loop():
+    """Fail inside a running event loop, as the real synchronous client does."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    raise AssertionError("the synchronous client was called from an event loop")
 
 
 @dataclasses.dataclass
@@ -128,6 +138,7 @@ class _FakeProcessService:
         return _FakeProcessHandle(process, self)
 
     def get(self, process_id, /):
+        _refuse_event_loop()
         return _FakeProcessInfo(state=self.states.get(process_id, "running"))
 
 
@@ -145,6 +156,7 @@ class _FakePortsService:
         return self.taken_after is not None and len(self.checked) > self.taken_after
 
     def signed_preview_link(self, port, /, *, expires_in_seconds=None):
+        _refuse_event_loop()
         self.signed_calls.append((port, expires_in_seconds))
         return _FakeSignedPreviewLink(url=self.url, token="signed-tok")
 
@@ -167,6 +179,7 @@ class _FakeSandbox:
         return _FakeProcessResult(stdout=self.exec_fn(command))
 
     def delete(self, *, timeout=60):
+        _refuse_event_loop()
         self.deleted = True
 
 
@@ -253,6 +266,7 @@ class _FakeV2Client:
         wait_seconds=60,
         create_timeout_seconds=None,
     ):
+        _refuse_event_loop()
         call = dict(locals())
         del call["self"]
         self.create_calls.append(call)
@@ -611,6 +625,44 @@ class TestStopContainer:
     def test_stop_noop_when_no_sandbox(self, provider):
         """stop_container is a no-op if no sandbox was started."""
         provider.stop_container()  # Should not raise
+
+
+# ---------------------------------------------------------------------------
+# Tests: use from inside an event loop (EnvClient, notebooks)
+# ---------------------------------------------------------------------------
+class TestInsideEventLoop:
+    def test_whole_lifecycle(self, provider):
+        """EnvClient calls its provider from its own event loop."""
+        sandbox = provider._daytona.sandbox
+        unhealthy, healthy = MagicMock(status_code=503), MagicMock(status_code=200)
+
+        async def main():
+            url = provider.start_container("echo-env:latest")
+            with patch("requests.get", side_effect=[unhealthy, healthy]):
+                provider.wait_for_ready(url)
+            assert provider.refresh_preview_url() == url
+            provider.stop_container()
+
+        asyncio.run(main())
+        assert sandbox.deleted
+        assert provider._sandbox is None
+
+    def test_errors_reach_the_caller(self, provider):
+        async def main():
+            provider.start_container("echo-env:latest", port=3000)
+
+        with pytest.raises(ValueError, match="only supports port 8000"):
+            asyncio.run(main())
+
+    def test_plain_callers_stay_on_their_thread(self, provider):
+        """Without an event loop no thread is involved, so Ctrl-C works as usual."""
+        threads = []
+        provider._daytona.sandbox.delete = lambda: threads.append(
+            threading.current_thread()
+        )
+        provider.start_container("echo-env:latest")
+        provider.stop_container()
+        assert threads == [threading.current_thread()]
 
 
 # ---------------------------------------------------------------------------
@@ -1582,6 +1634,16 @@ class TestRealSdkContract:
 
     def test_v2_namespace_is_reached_through_the_root_client(self):
         assert isinstance(_real_daytona.Daytona.v2, property)
+
+    def test_sync_client_refuses_a_running_event_loop(self):
+        """Why the provider's methods leave the event loop. No request is sent."""
+        client = _real_daytona.Daytona(_real_daytona.DaytonaConfig(api_key="k")).v2
+
+        async def main():
+            client.get("sbx_x")
+
+        with pytest.raises(_real_v2.DaytonaError, match="running event loop"):
+            asyncio.run(main())
 
     def test_attributes_exist(self):
         pairs = dict(_real_sdk_pairs())
