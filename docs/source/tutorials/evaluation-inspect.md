@@ -193,6 +193,12 @@ print(result.scores)
 # {'accuracy': 1.0}
 ```
 
+A metric reported once keeps its name. If two scorers named `exact` and
+`partial` both report `accuracy`, look up `exact.accuracy` and
+`partial.accuracy` separately. A distinct score name and an epoch reducer,
+when present, also appear before the shared metric name. If two keys still
+collide, the harness raises `ValueError` to avoid dropping a result.
+
 The `EvalResult` carries both the config and the scores, making it easy to
 log, compare across runs, or serialize to JSON:
 

@@ -288,6 +288,40 @@ class TestInspectAIHarnessScoreExtraction:
         scores = harness._extract_scores(log)
         assert scores == {"accuracy": 0.85, "f1": 0.88, "stderr": 0.02}
 
+    def test_shared_metrics_are_qualified_independent_of_scorer_order(self):
+        first = _make_mock_eval_score([("accuracy", 1.0), ("f1", 0.8)])
+        second = _make_mock_eval_score([("accuracy", 0.0)])
+        first.name = first.scorer = "primary"
+        second.name = second.scorer = "secondary"
+        first.reducer = None
+        del second.reducer  # Inspect AI 0.3.18 has no reducer field.
+        log = _make_mock_eval_log(results=MagicMock())
+
+        for order in ([first, second], [second, first]):
+            log.results.scores = order
+            assert InspectAIHarness()._extract_scores(log) == {
+                "primary.accuracy": 1.0,
+                "secondary.accuracy": 0.0,
+                "f1": 0.8,
+            }
+
+    def test_score_components_and_reducers_disambiguate_shared_metrics(self):
+        log = _make_mock_eval_log(results=MagicMock())
+        scores = []
+        for reducer, value in (("mean", 0.5), ("max", 1.0)):
+            score = _make_mock_eval_score([("accuracy", value)])
+            score.name, score.scorer, score.reducer = "style", "judge", reducer
+            scores.append(score)
+        log.results.scores = scores
+        assert InspectAIHarness()._extract_scores(log) == {
+            "judge.style.mean.accuracy": 0.5,
+            "judge.style.max.accuracy": 1.0,
+        }
+
+        scores[1].reducer = "mean"
+        with pytest.raises(ValueError, match="judge.style.mean.accuracy"):
+            InspectAIHarness()._extract_scores(log)
+
     def test_returns_empty_dict_when_results_none(self):
         harness = InspectAIHarness()
         log = _make_mock_eval_log()

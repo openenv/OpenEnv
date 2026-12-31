@@ -7,6 +7,7 @@ Requires the ``inspect-ai`` package: ``pip install 'inspect-ai>=0.3.0'``
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any, Dict, Optional
 
 from openenv.core.evals.base import EvalHarness
@@ -83,7 +84,7 @@ class InspectAIHarness(EvalHarness):
 
         Raises:
             ImportError: If ``inspect-ai`` is not installed.
-            ValueError: If ``model`` is missing from *eval_parameters*.
+            ValueError: If ``model`` is missing or metric names remain ambiguous.
             RuntimeError: If the evaluation fails (log status is not "success").
         """
         try:
@@ -141,7 +142,8 @@ class InspectAIHarness(EvalHarness):
         """Parse an EvalLog's results into a flat score dictionary.
 
         Iterates over ``log.results.scores`` (a list of ``EvalScore``),
-        flattening each scorer's ``metrics`` dict into a single output dict.
+        retaining bare metric names when unique and qualifying shared names
+        with the scorer, distinct score name, and optional reducer.
 
         Args:
             log: An ``inspect_ai`` ``EvalLog`` object.
@@ -153,8 +155,19 @@ class InspectAIHarness(EvalHarness):
         if log.results is None:
             return scores
 
-        for eval_score in log.results.scores:
-            for metric_name, metric in eval_score.metrics.items():
-                scores[metric_name] = metric.value
+        counts = Counter(name for score in log.results.scores for name in score.metrics)
+        for score in log.results.scores:
+            for name, metric in score.metrics.items():
+                key = name
+                if counts[name] > 1:
+                    parts = [score.scorer]
+                    if score.name != score.scorer:
+                        parts.append(score.name)
+                    if reducer := getattr(score, "reducer", None):
+                        parts.append(reducer)
+                    key = ".".join([*parts, name])
+                if key in scores:
+                    raise ValueError(f"Ambiguous Inspect AI metric key: {key}")
+                scores[key] = metric.value
 
         return scores
