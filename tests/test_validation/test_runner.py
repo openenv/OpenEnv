@@ -3,6 +3,7 @@ import os
 import shutil
 
 import pytest
+import yaml
 from conftest import FIXTURES
 from openenv.validation import runner
 from openenv.validation.policy import load_policy
@@ -188,6 +189,33 @@ def test_timeout_ceiling_uses_the_selected_policy(tmp_path, maximum, timeout, ex
     assert report.verdict is (
         Verdict.FAIL if expected is CheckStatus.FAIL else Verdict.WARN
     )
+
+
+@pytest.mark.parametrize("fixture", ["served_min_pass", "runtime/served_probe"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("cpu", True),
+        ("memory_mb", True),
+        ("disk_mb", True),
+        ("episode_timeout_s", True),
+        ("gpus", False),
+    ],
+)
+def test_boolean_resource_fails_manifest_validation(tmp_path, fixture, field, value):
+    source = yaml.safe_load((FIXTURES / fixture / "openenv.yaml").read_text())
+    source["validation"]["resources"][field] = value
+    (tmp_path / "openenv.yaml").write_text(yaml.safe_dump(source))
+
+    report = run_validation(tmp_path, max_level=Level.STATIC, skip_build=True)
+    by_id = {r.check_id: r for r in report.results}
+    assert report.verdict is Verdict.FAIL
+    assert by_id["static.manifest"].status is CheckStatus.FAIL
+    assert any(
+        f"resources.{field}" in line for line in by_id["static.manifest"].evidence
+    )
+    assert by_id["static.resource_declaration"].status is CheckStatus.SKIP
+    assert by_id["static.timeout_ceiling"].status is CheckStatus.SKIP
 
 
 def test_missing_resource_is_reported_as_a_manifest_error(tmp_path):

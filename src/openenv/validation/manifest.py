@@ -165,6 +165,16 @@ class ResourceDeclaration(BaseModel):
     gpus: int = Field(default=0, ge=0)
     gpu_types: list[str] = Field(default_factory=list)
 
+    @field_validator(
+        "cpu", "memory_mb", "disk_mb", "episode_timeout_s", "gpus", mode="before"
+    )
+    @classmethod
+    def _reject_boolean_budget(cls, value: Any) -> Any:
+        # Pydantic otherwise coerces YAML booleans to numeric limits of 0 or 1.
+        if isinstance(value, bool):
+            raise ValueError("resource limits must be numbers, not booleans")
+        return value
+
     @model_validator(mode="after")
     def _gpu_types_require_gpus(self) -> "ResourceDeclaration":
         if self.gpu_types and self.gpus == 0:
