@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "BrowserGym Environment for OpenEnv - Web automation using Playwright"
 requires-python = ">=3.10"
 dependencies = [
-    "openenv>=0.2.3",
+    "openenv>=0.5.0",
     "browsergym-core==0.14.3",
     "browsergym-miniwob==0.14.3",
     "gymnasium>=0.29.0",

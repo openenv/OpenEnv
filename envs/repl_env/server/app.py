@@ -36,8 +36,6 @@ Environment Variables:
     MAX_CONCURRENT_ENVS: Maximum concurrent WebSocket sessions (default: 8)
 """
 
-import inspect
-import logging
 import os
 
 try:
@@ -70,7 +68,6 @@ REPL_RLM_MAX_ITERATIONS = int(os.environ.get("REPL_RLM_MAX_ITERATIONS", "30"))
 MAX_CONCURRENT_ENVS = int(os.environ.get("MAX_CONCURRENT_ENVS", "8"))
 # ==========================================
 
-_logger = logging.getLogger(__name__)
 
 # Log LLM configuration
 if HF_TOKEN:
@@ -100,45 +97,19 @@ def create_repl_environment() -> REPLEnvironment:
 
 
 # Create the app with web interface and README integration.
-_sig = inspect.signature(create_app)
-if "gradio_builder" in _sig.parameters:
-    # Each kwarg is guarded by inspect.signature so older openenv
-    # releases that predate the param still boot this env.
-    create_app_kwargs: dict = {
-        "env_name": "repl_env",
-        "max_concurrent_envs": MAX_CONCURRENT_ENVS,
-        "gradio_builder": build_repl_gradio_app,
-    }
-    if "custom_tab_name" in _sig.parameters:
-        create_app_kwargs["custom_tab_name"] = "REPL"
-    if "custom_tab_primary" in _sig.parameters:
-        create_app_kwargs["custom_tab_primary"] = True
-    if "show_default_tab" in _sig.parameters:
-        create_app_kwargs["show_default_tab"] = False
-    if "title_override" in _sig.parameters:
-        create_app_kwargs["title_override"] = (
-            "OpenEnv REPL — Recursive Language Model playground"
-        )
-    if "state_cls" in _sig.parameters:
-        create_app_kwargs["state_cls"] = REPLState
-    app = create_app(
-        create_repl_environment,
-        REPLAction,
-        REPLObservation,
-        **create_app_kwargs,
-    )
-else:
-    _logger.warning(
-        "Installed openenv does not support gradio_builder; "
-        "custom REPL Gradio tab will not be available."
-    )
-    app = create_app(
-        create_repl_environment,
-        REPLAction,
-        REPLObservation,
-        env_name="repl_env",
-        max_concurrent_envs=MAX_CONCURRENT_ENVS,
-    )
+app = create_app(
+    create_repl_environment,
+    REPLAction,
+    REPLObservation,
+    env_name="repl_env",
+    max_concurrent_envs=MAX_CONCURRENT_ENVS,
+    gradio_builder=build_repl_gradio_app,
+    custom_tab_name="REPL",
+    custom_tab_primary=True,
+    show_default_tab=False,
+    title_override="OpenEnv REPL — Recursive Language Model playground",
+    state_cls=REPLState,
+)
 
 
 def main():

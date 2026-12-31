@@ -15,7 +15,7 @@ description = "Tbench2 Env environment for OpenEnv"
 requires-python = ">=3.10"
 dependencies = [
     # Core OpenEnv runtime (provides FastAPI server + HTTP client types)
-    "openenv>=0.2.3",
+    "openenv>=0.5.0",
     # Environment-specific dependencies
     # Docker-backed mode (optional, for full TB2.0 compatibility)
     "docker>=7.1.0",

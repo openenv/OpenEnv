@@ -1,4 +1,4 @@
-"""Env apps must start on openenv-core releases without `reset_observation_cls`."""
+"""Env apps pass their reset observation and state models to `create_app`."""
 
 import importlib
 import sys
@@ -15,23 +15,6 @@ ENV_APPS = [
     "jupyter_env.server.app",
     "terminus_env.server.app",
 ]
-
-
-def _released_create_app(
-    env,
-    action_cls,
-    observation_cls,
-    env_name=None,
-    max_concurrent_envs=None,
-    concurrency_config=None,
-    gradio_builder=None,
-    custom_tab_name="Custom",
-    custom_tab_primary=False,
-    show_default_tab=True,
-    title_override=None,
-):
-    """Released `create_app` signature: no reset model, no `**kwargs`."""
-    return FastAPI()
 
 
 def _package_modules(package):
@@ -61,16 +44,7 @@ def import_fresh():
 
 
 @pytest.mark.parametrize("module_name", ENV_APPS)
-def test_app_starts_on_core_without_reset_observation_cls(
-    monkeypatch, import_fresh, module_name
-):
-    monkeypatch.setattr(http_server, "create_app", _released_create_app)
-    module = import_fresh(module_name)
-    assert isinstance(module.app, FastAPI)
-
-
-@pytest.mark.parametrize("module_name", ENV_APPS)
-def test_app_declares_reset_observation_when_core_supports_it(
+def test_app_declares_reset_observation_and_state(
     monkeypatch, import_fresh, module_name
 ):
     calls = []
