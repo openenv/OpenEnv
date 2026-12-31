@@ -394,7 +394,7 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
         self._execution_mode: Optional[str] = None
         self._sync_client: Optional["SyncEnvClient[ActT, ObsT, StateT]"] = None
         self._ws_loop: Optional[asyncio.AbstractEventLoop] = None
-        # Strong references for fire-and-forget socket closes (see _receive),
+        # Strong references for fire-and-forget socket closes (see _drop_socket),
         # so the task isn't garbage-collected mid-close. Discarded on done.
         self._pending_close_tasks: set[asyncio.Task] = set()
         # The socket that carries the episode started by `reset()`, if one is open.
@@ -713,8 +713,14 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
     async def _send(self, message: Dict[str, Any]) -> None:
         """Send a message over the WebSocket."""
         await self._ensure_connected()
-        assert self._ws is not None
-        await self._ws.send(json.dumps(message))
+        ws = self._ws
+        assert ws is not None
+        try:
+            await ws.send(json.dumps(message))
+        except asyncio.CancelledError:
+            # The frame may already be on the wire while send waits for flow control.
+            self._drop_socket(ws)
+            raise
 
     async def _receive(self) -> Dict[str, Any]:
         """Receive the response on the same WebSocket that carried the request.
@@ -722,9 +728,10 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
         Reconnecting here would wait on a fresh socket where the request was
         never sent. The next complete operation may reconnect in `_send()`.
         """
-        assert self._ws is not None
+        ws = self._ws
+        assert ws is not None
         try:
-            raw = await asyncio.wait_for(self._ws.recv(), timeout=self._message_timeout)
+            raw = await asyncio.wait_for(ws.recv(), timeout=self._message_timeout)
         except (asyncio.TimeoutError, asyncio.CancelledError):
             # The server may still write the response for this request to the
             # socket after we give up waiting on it. If we left the socket
@@ -738,19 +745,18 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
             # caller-imposed deadline on step()) cancels this await with
             # CancelledError, not our own message_timeout's TimeoutError --
             # same desync, different exception, so both are caught here.
-            ws = self._ws
-            self._ws = None
-            self._ws_loop = None
-            # Fire-and-forget: `close()` waits out the library's close
-            # handshake (`close_timeout`, 10s by default) if the server is
-            # slow to ack, and *awaiting* that here would hold up this
-            # exception -- so an outer `asyncio.wait_for(..., timeout=50ms)`
-            # would actually block for up to 10s before its deadline was
-            # honored. Scheduling it lets the exception propagate
-            # immediately while the close still happens in the background.
-            self._schedule_socket_close(ws)
+            self._drop_socket(ws)
             raise
         return json.loads(raw)
+
+    def _drop_socket(self, ws: ClientConnection) -> None:
+        if self._ws is not ws:
+            return  # Already detached by a concurrent disconnect.
+        self._ws = None
+        self._ws_loop = None
+        # A close handshake can take seconds. Propagate the caller's deadline
+        # immediately and let the next connection drain the pending close.
+        self._schedule_socket_close(ws)
 
     async def _send_and_receive(self, message: Dict[str, Any]) -> Dict[str, Any]:
         """Send a message and wait for response."""

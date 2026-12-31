@@ -1875,6 +1875,42 @@ class TestForeignLoopReconnect:
         assert client._ws is replacement_ws
 
     @pytest.mark.asyncio
+    async def test_cancelled_send_cannot_leave_a_reply_for_the_next_call(self):
+        client = GenericEnvClient(base_url="http://localhost:8000")
+        sent = asyncio.Event()
+
+        async def send_then_drain(_message):
+            if not sent.is_set():
+                sent.set()
+                await asyncio.Event().wait()
+
+        original = AsyncMock()
+        original.state = State.OPEN
+        original.send.side_effect = send_then_drain
+        original.recv.return_value = '{"type": "observation", "data": {"reward": 1}}'
+        replacement = AsyncMock()
+        replacement.state = State.OPEN
+        replacement.recv.return_value = '{"type": "state", "data": {}}'
+
+        with patch(
+            "openenv.core.env_client.ws_connect",
+            new_callable=AsyncMock,
+            side_effect=[original, replacement],
+        ):
+            step = asyncio.create_task(
+                client._send_and_receive({"type": "step", "data": {}})
+            )
+            await asyncio.wait_for(sent.wait(), timeout=5)
+            step.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await step
+
+            reply = await client._send_and_receive({"type": "state"})
+            assert reply == {"type": "state", "data": {}}
+            original.close.assert_awaited_once()
+            original.recv.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_slow_close_handshake_does_not_stall_callers_deadline(self):
         """A slow close handshake on the dropped socket must not eat into
         the caller's own deadline.
