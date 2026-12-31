@@ -416,7 +416,9 @@ def _execute(executor: Any, code: str, user_variables: set) -> Dict[str, Any]:
         if exec_result.logs:
             stdout_parts.append(str(exec_result.logs))
 
-        if isinstance(exec_result.output, str) and "FINAL(" in exec_result.output:
+        if isinstance(exec_result.output, str) and exec_result.output.startswith(
+            "FINAL("
+        ):
             # A bare FINAL(...) call: JSON would escape quotes, newlines, accents
             stdout_parts.append(exec_result.output)
         elif exec_result.output is not None:
