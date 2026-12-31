@@ -1841,6 +1841,32 @@ class TestAnswerRewardPresets:
         assert answer_reward_for_status("wrong", "does_not_exist") == 0.0
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("problem", "preset", "submission", "expected"),
+        [
+            (ANSWER_PROBLEM, "base", "", -1.0),
+            (ANSWER_PROBLEM, "base", "  \n", -1.0),
+            (ANSWER_PROBLEM, "pure_success", "", 0.0),
+            (BOOTSTRAP_PROBLEM, "base", "", 0.0),
+        ],
+    )
+    async def test_blank_submission_uses_the_active_grading_mode(
+        self, problem, preset, submission, expected
+    ):
+        env = QEDMathEnvironment(config=QEDMathConfig(answer_reward_preset=preset))
+        env._problems = [_normalize_problem(problem, 0, "test")]
+        env.reset()
+        with patch.object(env, "_grade_submission") as grade:
+            payload = await env.submit_proof_payload(submission)
+        grade.assert_not_awaited()
+        assert payload["score"] == 0
+        assert payload["done"] is True
+        assert payload["reward"] == expected
+        metrics = payload["metadata"]["verifier_metrics"]
+        assert metrics["reward/base"] == expected
+        assert metrics["verifier/failures/no_input"] == 1
+
+    @pytest.mark.asyncio
     async def test_base_preset_negative_reward_for_wrong(self):
         env = QEDMathEnvironment(config=QEDMathConfig(answer_reward_preset="base"))
         normalized = _normalize_problem(ANSWER_PROBLEM, 0, "test")
