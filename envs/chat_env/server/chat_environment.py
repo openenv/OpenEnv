@@ -138,11 +138,17 @@ class ChatEnvironment(Environment):
 
         return self._create_observation()
 
-    def step(self, action: ChatAction) -> ChatObservation:  # type: ignore[override]
+    def step(
+        self,
+        action: ChatAction,
+        timeout_s: Optional[float] = None,
+        **kwargs: Any,
+    ) -> ChatObservation:
         """Take a step in the environment by adding tokens to the chat history.
 
         Args:
             action: A ChatAction object containing tokens.
+            timeout_s: Accepted for compatibility with step_async. Decoding is local.
 
         Returns:
             ChatObservation: The updated observation with the new tokens added.
