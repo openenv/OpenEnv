@@ -198,7 +198,7 @@ def _assistant_text(response: dict[str, Any]) -> str:
 
 
 def _tool_calls(response: dict[str, Any]) -> list[dict[str, Any]]:
-    """Tool calls as `{name, arguments}`, normalised across dialects.
+    """Tool calls as `{name, arguments}`, with the provider ID when available.
 
     Kept as data rather than a rendered string: a reward function that wants to check which tool ran
     should not have to parse a display format.
@@ -213,6 +213,7 @@ def _tool_calls(response: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "name": str(name),
                 "arguments": function.get("arguments", call.get("arguments", "")),
+                **({"id": call["id"]} if call.get("id") else {}),
             }
         )
     # Anthropic does not use `tool_calls`: it puts tool use in the content block list. Reading only
@@ -228,7 +229,11 @@ def _tool_calls(response: dict[str, Any]) -> list[dict[str, Any]]:
                 and block.get("name")
             ):
                 out.append(
-                    {"name": str(block["name"]), "arguments": block.get("input", "")}
+                    {
+                        "name": str(block["name"]),
+                        "arguments": block.get("input", ""),
+                        **({"id": block["id"]} if block.get("id") else {}),
+                    }
                 )
     return out
 

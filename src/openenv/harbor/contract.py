@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from openenv.core.harness.capture.validate import validate_training_turn
@@ -28,8 +29,14 @@ def _openai_tool_calls(flat: list[dict[str, Any]]) -> list[dict[str, Any]]:
     `_decode_tool_call_arguments` parses it before rendering, so parsing it here would hand the
     template a dict it does not expect.
     """
+    calls = flat or []
+    captured_ids = {
+        str(call["id"]) for call in calls if isinstance(call, dict) and call.get("id")
+    }
+    # Reserve every positional fallback, including positions later in this message.
+    next_id = len(calls)
     out: list[dict[str, Any]] = []
-    for index, call in enumerate(flat or []):
+    for index, call in enumerate(calls):
         if not isinstance(call, dict):
             continue
         # Already nested (a future capture change, or another dialect): pass it through untouched.
@@ -39,16 +46,23 @@ def _openai_tool_calls(flat: list[dict[str, Any]]) -> list[dict[str, Any]]:
         name = call.get("name")
         if not name:
             continue
+        arguments = call.get("arguments", "")
+        # Anthropic tool_use blocks carry decoded input. Leave wire strings byte-for-byte intact.
+        if isinstance(arguments, dict):
+            arguments = json.dumps(arguments)
+        call_id = call.get("id")
+        if not call_id:
+            call_id = f"call_{index}"
+            while call_id in captured_ids:
+                call_id = f"call_{next_id}"
+                next_id += 1
         out.append(
             {
-                # An id is required by the schema and is what pairs a call with its tool result. The
-                # capture does not keep the harness's own id, so a positional one is minted: within a
-                # single assistant message that is enough to keep the pairing unambiguous.
-                "id": str(call.get("id") or f"call_{index}"),
+                "id": str(call_id),
                 "type": "function",
                 "function": {
                     "name": str(name),
-                    "arguments": call.get("arguments", ""),
+                    "arguments": arguments,
                 },
             }
         )
