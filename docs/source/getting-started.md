@@ -103,7 +103,8 @@ with EchoEnv(base_url="https://openenv-echo-env.hf.space").sync() as client:
 
 ## Use Containers or Local Servers
 
-You can run an environment from a Docker image:
+You can run an environment from a Docker image. OpenEnv publishes images on
+the Hugging Face Container Registry, see [Container Images](guides/container-images):
 
 ```python
 import asyncio
@@ -113,7 +114,7 @@ from echo_env import EchoEnv
 
 async def main():
     client = await EchoEnv.from_docker_image(
-        "registry.hf.space/openenv-echo-env:latest"
+        "cr.hf.co/openenv/openenv-echo-env:latest"
     )
     async with client:
         result = await client.reset()
@@ -123,18 +124,17 @@ async def main():
 asyncio.run(main())
 ```
 
-If you run the Hugging Face Space image yourself with `docker run`, expose port
-`7860` and connect to that port:
+If you run the image yourself with `docker run`, expose port `8000` and connect
+to that port:
 
 ```bash
-docker run -it -p 7860:7860 --platform=linux/amd64 \
-    registry.hf.space/openenv-echo-env:latest
+docker run -it -p 8000:8000 cr.hf.co/openenv/openenv-echo-env:latest
 ```
 
 ```python
 from echo_env import EchoEnv
 
-with EchoEnv(base_url="http://localhost:7860").sync() as client:
+with EchoEnv(base_url="http://localhost:8000").sync() as client:
     result = client.reset()
 ```
 

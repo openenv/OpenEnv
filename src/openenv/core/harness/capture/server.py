@@ -390,8 +390,10 @@ def normalise_response(response: dict[str, Any]) -> None:
     if usage.get("prompt_tokens_details") is None:
         usage["prompt_tokens_details"] = {"cached_tokens": 0, "audio_tokens": 0}
     if usage.get("completion_tokens_details") is None:
+        # Older SGLang responses report reasoning tokens only at the top level.
+        reasoning = usage.get("reasoning_tokens")
         usage["completion_tokens_details"] = {
-            "reasoning_tokens": 0,
+            "reasoning_tokens": reasoning if isinstance(reasoning, int) else 0,
             "audio_tokens": 0,
             "accepted_prediction_tokens": 0,
             "rejected_prediction_tokens": 0,

@@ -69,7 +69,7 @@ CMD ["uvicorn", "envs.my_env.server.app:app", "--host", "0.0.0.0", "--port", "80
 docker build -t openenv-base:latest -f src/openenv/core/containers/images/Dockerfile .
 
 # Step 2: Build echo environment (uses base)
-docker build -t echo-env:latest -f envs/echo_env/server/Dockerfile .
+docker build -t echo-env:latest -f envs/echo_env/server/Dockerfile envs/echo_env
 
 # Step 3: Run echo environment
 docker run -p 8000:8000 echo-env:latest
@@ -88,5 +88,5 @@ When dependencies need updating:
 docker build -t openenv-base:latest -f src/openenv/core/containers/images/Dockerfile .
 
 # Rebuild environments (they automatically use new base)
-docker build -t echo-env:latest -f envs/echo_env/server/Dockerfile .
+docker build -t echo-env:latest -f envs/echo_env/server/Dockerfile envs/echo_env
 ```

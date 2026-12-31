@@ -225,14 +225,14 @@ Hugging Face token (`HF_TOKEN` or `hf auth login`) for an account or
 organization that can run [Jobs](https://huggingface.co/docs/huggingface_hub/guides/jobs).
 The sandbox hosts are billed as Jobs.
 
-The image must provide a `server` command that serves OpenEnv on port 8000.
-Images built from an OpenEnv environment, such as its Space image, already do.
-
 ```python
 from coding_env import CodeAction, CodingEnv
 from openenv.core.containers.runtime.hf_sandbox_provider import HFSandboxProvider
 
-provider = HFSandboxProvider(image="hf.co/spaces/openenv/coding_env")
+provider = HFSandboxProvider(
+    image="hf.co/spaces/openenv/coding_env",
+    command="uvicorn coding_env.server.app:app --host 0.0.0.0 --port 8000",
+)
 
 with CodingEnv(provider=provider).sync() as env:
     env.reset()
@@ -240,9 +240,14 @@ with CodingEnv(provider=provider).sync() as env:
     print(result.observation.stdout)
 ```
 
-`flavor` (default `cpu-basic`) picks the hardware and `env_vars` passes
-environment variables to the server. Providers with the same image and flavor
-in one process share a sandbox pool, which shuts down after 10 idle minutes.
+Each provider runs its server in a dedicated sandbox until `stop_container()`
+(or the end of the `with` block), at most 24 hours. `flavor` (default
+`cpu-basic`) picks the hardware, `env_vars` passes environment variables to the
+server as Job secrets, and `command` starts it (default:
+the env Dockerfile template's `uvicorn server.app:app` from `/app/env`). Set
+`command` to the image's own CMD when it differs, as for `coding_env` above. Start
+the server with the `uvicorn` CLI: the provider turns HTTP keep-alive off through
+`UVICORN_TIMEOUT_KEEP_ALIVE`, which `uvicorn.run()` ignores.
 
 Full example: [`examples/hf_sandbox_coding_env.py`](https://github.com/openenv/OpenEnv/blob/main/examples/hf_sandbox_coding_env.py).
 

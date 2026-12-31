@@ -25,6 +25,7 @@ from openenv.core.containers.runtime.hf_sandbox_provider import HFSandboxProvide
 
 
 IMAGE = "hf.co/spaces/openenv/coding_env"
+COMMAND = "uvicorn coding_env.server.app:app --host 0.0.0.0 --port 8000"
 
 
 def run_code(base_url: str, code: str) -> str:
@@ -38,7 +39,7 @@ def run_code(base_url: str, code: str) -> str:
 
 
 def main() -> None:
-    with HFSandboxProvider(image=IMAGE) as provider:
+    with HFSandboxProvider(image=IMAGE, command=COMMAND) as provider:
         base_url = provider.start_container()
         print(f"provider URL: {base_url}")
         provider.wait_for_ready(base_url, timeout_s=300.0)

@@ -32,6 +32,12 @@ def test_rewrites_doc_builder_paths_for_every_version(tmp_path, monkeypatch, ver
     (build / "llms.txt").write_text(
         f"- [Overview](https://huggingface.co/docs/openenv/{version}/index.md)\n"
     )
+    (build / "index.md").write_text(
+        "> Agents: page URLs you remember may be outdated. Fetch "
+        f"https://huggingface.co/docs/openenv/{version}/llms.txt to find the right page first."
+        " To search these docs, use the Hugging Face MCP server: https://huggingface.co/mcp\n\n"
+        "# Overview\n"
+    )
     out = tmp_path / "site"
     site_url = f"https://example.github.io/OpenEnv/{version}"
     monkeypatch.setattr(
@@ -49,6 +55,15 @@ def test_rewrites_doc_builder_paths_for_every_version(tmp_path, monkeypatch, ver
     assert 'class="site-nav"' in page
     assert f'"/OpenEnv/{version}"' in (out / "_app" / "start.js").read_text()
     assert f"{site_url}/index.md" in (out / "llms.txt").read_text()
+    # The agent header keeps its llms.txt link but not the huggingface.co MCP server.
+    assert (
+        (out / "index.md")
+        .read_text()
+        .startswith(
+            f"> Agents: page URLs you remember may be outdated. Fetch {site_url}/llms.txt"
+            " to find the right page first.\n\n"
+        )
+    )
     assert f"url=/OpenEnv/{version}/" in (out / "old-page.html").read_text()
     assert (
         '<meta name="description" content="OpenEnv runs agentic environments.">' in page

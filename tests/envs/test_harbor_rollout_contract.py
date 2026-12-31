@@ -69,6 +69,37 @@ def test_invalid_installer_pin_rejected(monkeypatch, tmp_path, pin):
         )
 
 
+def test_stream_uploads_keep_harbor_uploads_on_harbor_0_26_and_newer(
+    monkeypatch, tmp_path, caplog
+):
+    # Harbor >= 0.26 uploads one gzip tar per directory, as root, with file modes, also in
+    # compose mode. The streaming subclass would replace all of that.
+    pytest.importorskip("harbor.models.trial.config")
+    from importlib.metadata import version
+
+    from packaging.version import Version
+
+    if Version(version("harbor")) < Version("0.26"):
+        pytest.skip("Harbor < 0.26 still selects the streaming subclass")
+    monkeypatch.setenv("OPENENV_E2B_STREAM_UPLOADS", "1")
+    with caplog.at_level("INFO", logger=rollout.__name__):
+        config = rollout.build_trial_config(
+            task_dir=tmp_path,
+            harness="codex",
+            sandbox="e2b",
+            intercept_url="http://proxy",
+            session_id="test",
+            model="Qwen/Qwen3.5-2B",
+            trial_name="test",
+            trials_dir=tmp_path,
+        )
+    assert config.environment.import_path is None
+    assert (
+        "OPENENV_E2B_STREAM_UPLOADS is ignored on Harbor >= 0.26, which streams uploads itself"
+        in caplog.messages
+    )
+
+
 def test_reward_preference_uses_the_existing_verifier_result():
     assert _pick_reward({"reward": 0.0}, "correctness,reward") == (0.0, "reward")
     assert _pick_reward({"correctness": 0.0, "reward": 1.0}, "correctness,reward") == (

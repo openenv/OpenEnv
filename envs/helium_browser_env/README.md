@@ -55,6 +55,7 @@ from openenv.core.containers.runtime.hf_sandbox_provider import HFSandboxProvide
 
 with HFSandboxProvider(
     image=os.environ["HELIUM_BROWSER_IMAGE"],
+    command="uvicorn helium_browser_env.server.app:app --host 0.0.0.0 --port 8000",
     flavor="cpu-basic",
     env_vars={"BROWSER_SANDBOX": "hf"},
 ) as provider:
