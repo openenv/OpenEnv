@@ -10,6 +10,7 @@ This module provides a pluggable architecture for different container providers
 from __future__ import annotations
 
 import os
+import secrets
 import tempfile
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
@@ -387,7 +388,7 @@ class LocalDockerProvider(ContainerProvider):
 
     def _generate_container_name(self, image: str) -> str:
         """
-        Generate a unique container name based on image name and timestamp.
+        Generate a unique container name based on image name and a random suffix.
 
         Args:
             image (`str`):
@@ -396,11 +397,9 @@ class LocalDockerProvider(ContainerProvider):
         Returns:
             `str`: A unique container name.
         """
-        import time
-
         clean_image = image.split("/")[-1].split(":")[0]
-        timestamp = int(time.time() * 1000)
-        return f"{clean_image}-{timestamp}"
+        # Random, because parallel starts can fall in the same millisecond.
+        return f"{clean_image}-{secrets.token_hex(6)}"
 
 
 class DockerSwarmProvider(ContainerProvider):
@@ -712,11 +711,8 @@ class DockerSwarmProvider(ContainerProvider):
         return port
 
     def _generate_service_name(self, image: str) -> str:
-        import time
-
         clean_image = image.split("/")[-1].split(":")[0]
-        timestamp = int(time.time() * 1000)
-        return f"{clean_image}-swarm-{timestamp}"
+        return f"{clean_image}-swarm-{secrets.token_hex(6)}"
 
 
 class RuntimeProvider(ABC):

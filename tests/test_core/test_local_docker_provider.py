@@ -88,6 +88,26 @@ def test_start_container_preserves_ignored_options(monkeypatch, kwargs):
     assert len(commands[1]) == 8
 
 
+@pytest.mark.parametrize("provider_cls", [LocalDockerProvider, DockerSwarmProvider])
+def test_starts_in_the_same_millisecond_get_different_names(monkeypatch, provider_cls):
+    names = []
+
+    def fake_run(command, **kwargs):
+        if "--name" in command:
+            names.append(command[command.index("--name") + 1])
+        return SimpleNamespace(stdout="active\n")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    monkeypatch.setattr(time, "time", lambda: 1_700_000_000.0)
+
+    for _ in range(2):
+        provider_cls().start_container("echo-env:latest", port=8123)
+
+    assert len(names) == 2
+    assert names[0] != names[1]
+
+
 @pytest.mark.asyncio
 async def test_from_env_keeps_workers_compatible_with_default_docker(monkeypatch):
     provider, commands = make_provider(monkeypatch)
