@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import socket
 import threading
@@ -28,11 +27,8 @@ from .providers import ContainerProvider
 logger = logging.getLogger(__name__)
 
 _DEFAULT_PORT = 8000
-_SERVER_COMMAND = (
-    'export SBX_PROXY_DIR="${SBX_PROXY_DIR:-$HOME/.sbx/proxy}"; '
-    'mkdir -p "$SBX_PROXY_DIR"; '
-    'nohup server >"$HOME/openenv-server.log" 2>&1 &'
-)
+# The CMD of the OpenEnv env Dockerfile template.
+_DEFAULT_COMMAND = "cd /app/env && uvicorn server.app:app --host 0.0.0.0 --port 8000"
 _MAX_WS_MESSAGE_SIZE = 100 * 1024 * 1024
 _HOP_BY_HOP_HEADERS = {
     "connection",
@@ -47,8 +43,6 @@ _HOP_BY_HOP_HEADERS = {
     "transfer-encoding",
     "upgrade",
 }
-_POOLS: dict[tuple[str, str], Any] = {}
-_POOL_LOCK = threading.Lock()
 
 
 def _find_available_port() -> int:
@@ -66,35 +60,15 @@ def _to_ws_url(url: str) -> str:
     return url
 
 
-def _pool_name(image: str, flavor: str) -> str:
-    digest = hashlib.sha1(f"{image}\0{flavor}".encode("utf-8")).hexdigest()[:12]
-    return f"openenv-{digest}"
-
-
-def _get_sandbox_pool_cls() -> Any:
+def _get_sandbox_cls() -> Any:
     try:
-        from huggingface_hub import SandboxPool
+        from huggingface_hub import Sandbox
     except ImportError as exc:
         raise RuntimeError(
             "HFSandboxProvider requires a huggingface_hub version with "
-            "SandboxPool.create and Sandbox.proxy_url_for support."
+            "Sandbox.create and Sandbox.proxy_url_for support."
         ) from exc
-    return SandboxPool
-
-
-def _get_pool(image: str, flavor: str) -> Any:
-    key = (image, flavor)
-    with _POOL_LOCK:
-        pool = _POOLS.get(key)
-        if pool is None:
-            SandboxPool = _get_sandbox_pool_cls()
-            pool = SandboxPool(
-                image=image,
-                flavor=flavor,
-                name=_pool_name(image, flavor),
-            )
-            _POOLS[key] = pool
-        return pool
+    return Sandbox
 
 
 class _LocalAuthProxy:
@@ -281,16 +255,20 @@ class _LocalAuthProxy:
 class HFSandboxProvider(ContainerProvider):
     """Run an OpenEnv server on Hugging Face infrastructure.
 
-    The server runs in a `huggingface_hub` sandbox pool, which bills its hosts as
-    Hugging Face Jobs. `start_container()` returns a local proxy URL that adds the
+    The server runs in a dedicated `huggingface_hub` sandbox, billed as a Hugging
+    Face Job. `start_container()` returns a local proxy URL that adds the
     Hugging Face auth headers, so any `EnvClient` can connect to it unchanged.
 
     Args:
         image (`str`):
-            Image to run, for example `hf.co/spaces/openenv/coding_env`. It must
-            provide a `server` command that serves OpenEnv on port 8000.
+            Image to run, for example `cr.hf.co/openenv/openenv-echo-env:latest`.
+        command (`str`, *optional*, defaults to `"cd /app/env && uvicorn server.app:app --host 0.0.0.0 --port 8000"`):
+            Shell command that serves OpenEnv on port 8000, the CMD of the env
+            Dockerfile template by default. It runs with HTTP keep-alive turned off
+            (`UVICORN_TIMEOUT_KEEP_ALIVE=0`), which the sandbox proxy needs.
         env_vars (`dict[str, str]`, *optional*):
-            Environment variables for the server.
+            Environment variables for the server, passed as Job secrets so their
+            values are not shown in the Job's metadata.
         flavor (`str`, *optional*, defaults to `"cpu-basic"`):
             Hugging Face hardware flavor of the sandbox hosts.
     """
@@ -299,10 +277,12 @@ class HFSandboxProvider(ContainerProvider):
         self,
         *,
         image: str,
+        command: str = _DEFAULT_COMMAND,
         env_vars: dict[str, str] | None = None,
         flavor: str = "cpu-basic",
     ):
         self.image = image
+        self.command = command
         self.env_vars = env_vars
         self.flavor = flavor
         self._sandbox: Any = None
@@ -333,19 +313,18 @@ class HFSandboxProvider(ContainerProvider):
 
         effective_image = self.image if image is None else image
         effective_env = self.env_vars if env_vars is None else env_vars
-        pool = _get_pool(effective_image, self.flavor)
-        self._sandbox = pool.create(env=effective_env)
+        Sandbox = _get_sandbox_cls()
+        self._sandbox = Sandbox.create(
+            effective_image, flavor=self.flavor, secrets=effective_env
+        )
         try:
-            if not hasattr(self._sandbox, "proxy_url_for") or not hasattr(
-                self._sandbox, "proxy_headers"
-            ):
-                raise RuntimeError(
-                    "HFSandboxProvider requires a huggingface_hub version with "
-                    "Sandbox.proxy_url_for and Sandbox.proxy_headers support."
-                )
+            # Started as a sandbox background process, so it counts as activity
+            # for the sandbox's idle timeout.
             self._sandbox.run(
-                _SERVER_COMMAND,
+                self.command,
                 shell=True,
+                background=True,
+                env={"UVICORN_TIMEOUT_KEEP_ALIVE": "0"},
             )
             self._proxy = _LocalAuthProxy(
                 target_url=self._sandbox.proxy_url_for(_DEFAULT_PORT, "/"),
