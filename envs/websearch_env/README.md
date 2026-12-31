@@ -13,13 +13,13 @@ tags:
 
 # Web Search Environment
 
-A web search environment that searches the web with Google Search API (via Serper.dev).
+Search the web with Serper (default), Keenable or Context.dev.
 
 ## Prerequisites
 
 ### API Key Setup
 
-This environment requires a Serper.dev API key to function. 
+For the default provider, configure a Serper.dev API key.
 
 1. **Get your API Key:**
    - Visit [Serper.dev](https://serper.dev/) and sign up for an account
@@ -52,6 +52,24 @@ export KEENABLE_API_KEY="your-keenable-api-key"
 ```
 
 For Docker, pass both with `-e`; for Hugging Face Spaces, add `KEENABLE_API_KEY` as a secret and `WEBSEARCH_PROVIDER` as a variable. Results come back in the same `WebContent` shape, and `snippet_only`/full-page expansion work the same way. Without `WEBSEARCH_PROVIDER` (or with `WEBSEARCH_PROVIDER=serper`), nothing changes.
+
+### Optional: limit evaluation sources with Context.dev
+
+To run an episode against selected publishers, set `WEBSEARCH_PROVIDER=contextdev`
+and supply `CONTEXT_DEV_API_KEY` as a server secret. Optionally set
+`CONTEXT_DEV_DOMAINS=example.org,example.com` to restrict results to those
+hosts and their subdomains. Use up to 100 comma-separated hostnames, without
+schemes or paths. A blank or unset value means no filter. Other providers
+ignore this setting.
+
+For Docker, pass the settings with `-e`. On Hugging Face Spaces, store
+`CONTEXT_DEV_API_KEY` as a secret and set `WEBSEARCH_PROVIDER` and optionally
+`CONTEXT_DEV_DOMAINS` as variables.
+
+Each search sends the query (1–500 characters), result count and optional
+[domain filter](https://docs.context.dev/search/filters.md) to Context.dev.
+This provider returns `WebContent` with the title, URL and description. It
+does not download pages, even in full-page mode, or switch providers on error.
 
 ## Quick Start
 
@@ -98,20 +116,20 @@ docker build -t web_search-env:latest -f server/Dockerfile .
 
 ## Deploying to Hugging Face Spaces
 
-From `envs/websearch_env/`:
+For the default Serper provider, from `envs/websearch_env/`:
 
 ```bash
 openenv push --repo-id my-org/websearch-env --secret SERPER_API_KEY=your-api-key-here
 ```
 
-The environment doesn't work without `SERPER_API_KEY`. `--secret` stores it as a Space secret and never logs it. See the [`openenv push` reference](https://openenv.github.io/OpenEnv/main/reference/cli#openenv.cli.commands.push) for all options. The Space serves the web UI at `/web`, the API docs at `/docs` and a health check at `/health`.
+`--secret` stores the key as a Space secret. For the other providers, use the secrets and variables above instead. See the [`openenv push` reference](https://openenv.github.io/OpenEnv/main/reference/cli#openenv.cli.commands.push) for all options. The Space serves the web UI at `/web`, the API docs at `/docs` and a health check at `/health`.
 
 ## Environment Details
 
 ### Action
-**WebSearchAction**: Contains a single field
+**WebSearchAction**:
 - `query` (str) - The query to search for
-- `temp_api_key` (str) - Temporary API key for the configured provider (Serper.dev by default) if not set in environment variables.
+- `temp_api_key` (str, optional) - A key for the selected provider that overrides the server key for one direct action. The Python `WebSearchEnv` client sends only the query; configure the key on the server when using it.
 
 ### Observation
 **WebSearchObservation**: Contains the echo response and metadata
