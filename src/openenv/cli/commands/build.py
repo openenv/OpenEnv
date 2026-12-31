@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Annotated
 
@@ -216,31 +217,28 @@ def _build_docker_image(
     """Build Docker image for the environment with smart context detection."""
 
     # Detect build context (standalone vs in-repo)
-    build_mode, detected_context, repo_root = _detect_build_context(env_path)
+    build_mode, _, repo_root = _detect_build_context(env_path)
 
     console.print(f"[bold cyan]Build mode detected:[/bold cyan] {build_mode}")
 
-    # Use detected context unless explicitly overridden
-    if context_path is None:
-        context_path = detected_context
+    with ExitStack() as stack:
+        if context_path is not None:
+            build_dir = context_path
+        else:
+            temp_dir = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            if build_mode == "standalone":
+                build_dir = _prepare_standalone_build(env_path, temp_dir)
+            else:
+                build_dir = _prepare_inrepo_build(env_path, repo_root, temp_dir)
 
-    # Create temporary build directory
-    with tempfile.TemporaryDirectory() as temp_dir_str:
-        temp_dir = Path(temp_dir_str)
-
-        # Prepare build directory based on mode
-        if build_mode == "standalone":
-            build_dir = _prepare_standalone_build(env_path, temp_dir)
-        else:  # in-repo
-            build_dir = _prepare_inrepo_build(env_path, repo_root, temp_dir)
-
-        # Determine Dockerfile path
         if dockerfile is None:
-            # Look for Dockerfile in server/ subdirectory
-            dockerfile = build_dir / "server" / "Dockerfile"
-            if not dockerfile.exists():
-                # Fallback to root of build directory
-                dockerfile = build_dir / "Dockerfile"
+            root_file = build_dir / "Dockerfile"
+            server_file = build_dir / "server" / "Dockerfile"
+            # Prefer the context root for explicit contexts and server/ for scaffolds.
+            if context_path is not None and root_file.is_file():
+                dockerfile = root_file
+            else:
+                dockerfile = server_file if server_file.is_file() else root_file
 
         if not dockerfile.exists():
             console.print(
@@ -346,11 +344,13 @@ def build(
         ),
     ] = None,
     context: Annotated[
-        str | None,
+        Path | None,
         typer.Option(
             "--context",
             "-c",
-            help="Build context path (default: <env_path>/server)",
+            exists=True,
+            file_okay=False,
+            help="Use this directory as the Docker build context without staging the environment",
         ),
     ] = None,
     dockerfile: Annotated[
@@ -358,7 +358,7 @@ def build(
         typer.Option(
             "--dockerfile",
             "-f",
-            help="Path to Dockerfile (default: <context>/Dockerfile)",
+            help="Dockerfile path (default: server/Dockerfile, or Dockerfile for --context)",
         ),
     ] = None,
     no_cache: Annotated[
@@ -441,15 +441,13 @@ def build(
 
     build_args = _parse_build_args(build_arg)
 
-    # Convert string paths to Path objects
-    context_path_obj = Path(context) if context else None
     dockerfile_path_obj = Path(dockerfile) if dockerfile else None
 
     # Build Docker image
     success = _build_docker_image(
         env_path=env_path_obj,
         tag=tag,
-        context_path=context_path_obj,
+        context_path=context,
         dockerfile=dockerfile_path_obj,
         build_args=build_args if build_args else None,
         no_cache=no_cache,

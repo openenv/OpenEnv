@@ -4,7 +4,10 @@
 
 import builtins
 from pathlib import Path
+from unittest.mock import patch
 
+import pytest
+from openenv.cli.__main__ import app
 from openenv.cli.commands.build import (
     _detect_build_context,
     _docker_build_command,
@@ -13,6 +16,7 @@ from openenv.cli.commands.build import (
     _prepare_standalone_build,
     tomllib,
 )
+from typer.testing import CliRunner
 
 
 def test_detect_build_context_uses_envs_child_as_in_repo(tmp_path: Path) -> None:
@@ -159,3 +163,44 @@ def test_inrepo_build_preserves_environment_dependencies(tmp_path):
         dependencies = tomllib.load(f)["project"]["dependencies"]
     assert dependencies == ["openenv-echo-env", "openenv @ file:///app/env/openenv"]
     assert not (built / "uv.lock").exists()
+
+
+@pytest.mark.parametrize("custom_dockerfile", [False, True])
+def test_build_uses_explicit_context(tmp_path, monkeypatch, custom_dockerfile):
+    monkeypatch.chdir(tmp_path)
+    env = Path("demo_env")
+    (env / "server").mkdir(parents=True)
+    (env / "openenv.yaml").write_text("name: demo_env\n")
+    (env / "server" / "Dockerfile").write_text("FROM scratch\n")
+    context = Path("alternate")
+    (context / "server").mkdir(parents=True)
+    (context / "server" / "Dockerfile").write_text("FROM scratch\n")
+    dockerfile = Path("Customfile") if custom_dockerfile else context / "Dockerfile"
+    dockerfile.write_text("FROM scratch\n")
+    args = ["build", str(env), "--context", str(context)]
+    if custom_dockerfile:
+        args.extend(["--dockerfile", str(dockerfile)])
+
+    with patch("openenv.cli.commands.build._run_command") as run:
+        run.return_value.returncode = 0
+        result = CliRunner().invoke(app, args)
+
+    assert result.exit_code == 0, result.output
+    command = run.call_args.args[0]
+    assert Path(command[-1]).resolve() == context.resolve()
+    assert Path(command[command.index("-f") + 1]).resolve() == dockerfile.resolve()
+
+
+@pytest.mark.parametrize("invalid", ["missing", "Dockerfile"])
+def test_build_rejects_invalid_context_before_docker(tmp_path, invalid):
+    (tmp_path / "openenv.yaml").write_text("name: demo_env\n")
+    (tmp_path / "Dockerfile").write_text("FROM scratch\n")
+    with patch("openenv.cli.commands.build._run_command") as run:
+        run.return_value.returncode = 0
+        result = CliRunner().invoke(
+            app, ["build", str(tmp_path), "-c", str(tmp_path / invalid)]
+        )
+
+    assert result.exit_code == 2
+    assert "--context" in result.output
+    run.assert_not_called()
