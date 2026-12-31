@@ -46,7 +46,6 @@ STATIC_PENDING = {
     "static.sbom",
     "static.oci_labels",
     "static.dependency_pinning",
-    "static.task_distribution_pinning",
 }
 
 

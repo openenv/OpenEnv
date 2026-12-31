@@ -116,7 +116,7 @@ def test_valid_package_names_unimplemented_static_checks():
         "episode_timeout_s": 60.0,
     }
     assert by_id.pop("static.timeout_ceiling").status is CheckStatus.PASS
-    assert len(by_id) == 7
+    assert len(by_id) == 6
     assert all(
         r.check_id.startswith("static.")
         and r.status is CheckStatus.SKIP

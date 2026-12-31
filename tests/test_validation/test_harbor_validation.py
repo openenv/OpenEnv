@@ -446,6 +446,7 @@ def test_success_grades_semantic_checks_with_native_raw_evidence(
         "semantic.floor_gap",
     }
     found = statuses(report)
+    assert "static.task_distribution_pinning" not in found
     assert {check for check, status in found.items() if status is CheckStatus.PASS} == (
         passed
     )
@@ -1061,8 +1062,10 @@ def test_excessive_episode_timeout_blocks_harbor_trials(task, boundary):
 def test_static_and_skip_build_do_not_start_trials(task, boundary):
     static = run_validation(task, max_level=Level.STATIC)
     assert result(static, "static.manifest").status is CheckStatus.PASS
+    assert "static.task_distribution_pinning" not in statuses(static)
     report = run_validation(task, skip_build=True)
     assert result(report, "runtime.startup").status is CheckStatus.SKIP
+    assert "static.task_distribution_pinning" not in statuses(report)
     assert not boundary.trials
 
 

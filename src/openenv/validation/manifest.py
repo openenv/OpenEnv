@@ -205,7 +205,7 @@ class TaskDistributionPin(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    generator_seed: int | None = None
+    generator_seed: int | None = Field(default=None, strict=True)
     dataset_version: str | None = None
     generator_model: str | None = None
 
