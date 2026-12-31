@@ -32,7 +32,6 @@ import os
 from pathlib import Path
 
 import pandas as pd
-
 from openenv.core.env_server import create_app
 
 # Support both in-repo and standalone imports
@@ -46,6 +45,45 @@ except ImportError as e:
     # Standalone imports (when running via uvicorn server.app:app)
     from models import FinRLAction, FinRLObservation
     from server.finrl_environment import FinRLEnvironment
+
+
+def _trading_days(dates):
+    # Infer slash order from the entire series, never from a shuffled first row.
+    days = pd.to_datetime(dates, format="%Y-%m-%d", errors="coerce")
+    if days.notna().all():
+        return days
+    mdy = pd.to_datetime(dates, format="%m/%d/%Y", errors="coerce")
+    dmy = pd.to_datetime(dates, format="%d/%m/%Y", errors="coerce")
+    if mdy.notna().all() and dmy.notna().all() and not mdy.equals(dmy):
+        raise ValueError("Ambiguous trading dates. Use YYYY-MM-DD.")
+    if mdy.isna().any() and dmy.isna().any():
+        raise ValueError("Invalid trading dates. Use YYYY-MM-DD.")
+    return dmy if mdy.isna().any() else mdy
+
+
+def _load_stock_data(data_path, stock_dim):
+    # Preserve literal symbols like NA and 001 without changing numeric NA handling.
+    df = pd.read_csv(data_path, converters={"tic": str.encode})
+    df["tic"] = df["tic"].str.decode("utf-8")
+    days = _trading_days(df["date"].astype(str)) if stock_dim > 1 else df["date"]
+    keys = pd.MultiIndex.from_arrays([days, df["tic"]])
+    if (
+        df.empty
+        or days.isna().any()
+        or df["tic"].str.strip().eq("").any()
+        or df["tic"].nunique() != stock_dim
+        or keys.has_duplicates
+        or len(df) != days.nunique() * stock_dim
+    ):
+        raise ValueError("Expected one row per ticker on every trading day")
+
+    # Single-stock files already have one step per row. For multiple stocks,
+    # df.loc[day, :] must list prices in the same ticker order on every day.
+    if stock_dim > 1:
+        df.index = keys
+        df = df.sort_index()
+        df.index = df.index.get_level_values(0).factorize()[0]
+    return df
 
 
 def load_finrl_config():
@@ -70,8 +108,7 @@ def load_finrl_config():
         if "data_path" in config:
             data_path = config["data_path"]
             print(f"Loading stock data from: {data_path}")
-            df = pd.read_csv(data_path)
-            config["df"] = df
+            config["df"] = _load_stock_data(data_path, config["stock_dim"])
             del config["data_path"]  # Remove path from config
 
         # Import FinRL environment class
