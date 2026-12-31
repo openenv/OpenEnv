@@ -1558,6 +1558,22 @@ def test_semantic_ceiling_does_not_claim_semantic_execution(package):
     )
 
 
+def test_semantic_ceiling_missing_oracle_fails_oracle_max(package):
+    path = package / "openenv.yaml"
+    document = yaml.safe_load(path.read_text())
+    document["validation"]["capabilities"].pop("oracle")
+    path.write_text(yaml.safe_dump(document))
+
+    report = run_validation(package, max_level=Level.SEMANTIC, skip_build=True)
+
+    # RFC 008: no oracle is a graded FAIL, not a SKIP.
+    oracle_max = next(r for r in report.results if r.check_id == "semantic.oracle_max")
+    assert oracle_max.status is CheckStatus.FAIL
+    assert oracle_max.evidence == ["the package has no oracle declaration"]
+    assert "validation.capabilities.oracle" in oracle_max.remediation
+    assert report.verdict.value == "fail"
+
+
 def test_runner_checks_empty_tools_and_omits_undeclared_optional_capabilities(
     package, monkeypatch, baseline_only
 ):
