@@ -51,7 +51,7 @@ class SFTExportStats:
             Rollouts whose capture is unusable (a `[FATAL]` finding, a trace that doesn't match the capture, or a
             failed export), never exported.
         empty_reply (`int`):
-            Rollouts whose last reply has neither text nor tool calls.
+            Rollouts whose last reply has neither non-whitespace text nor tool calls.
         malformed_tool_call (`int`):
             Rollouts with a tool call whose arguments aren't a JSON object.
         ended_on_tool_call (`list[str]`):
@@ -266,7 +266,7 @@ def export_sft(
         if turn is None:
             stats.no_agent_turn += 1
             continue
-        if not turn.text and not turn.tool_calls:
+        if not turn.text.strip() and not turn.tool_calls:
             stats.empty_reply += 1
             continue
         row = to_sft_row(result, reward_key)

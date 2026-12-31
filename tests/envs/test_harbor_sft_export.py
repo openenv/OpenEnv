@@ -169,6 +169,18 @@ def test_empty_reply_and_malformed_tool_calls_are_skipped():
     assert (stats.empty_reply, stats.malformed_tool_call) == (1, 2)
 
 
+def test_whitespace_only_reply_needs_a_tool_call():
+    tool = rollout(last_reply="  ", finish_reason="tool_calls")
+    tool["turns"][-1]["tool_calls"] = [call("bash", {"command": "ls"}, nested=False)]
+    rows, stats = sft.export_sft(
+        [rollout(last_reply="\n \t"), tool, rollout(last_reply="  42\n")]
+    )
+    assert stats.empty_reply == 1
+    assert len(rows) == 2
+    assert rows[0]["messages"][-1]["tool_calls"][0]["function"]["name"] == "bash"
+    assert rows[1]["messages"][-1]["content"] == "  42\n"
+
+
 def test_no_filter_by_default():
     rows, stats = sft.export_sft(
         [rollout(reward=0.0), rollout(reward=1.0), rollout(reward=None)]
