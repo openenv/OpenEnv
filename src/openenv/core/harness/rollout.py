@@ -642,6 +642,7 @@ class MCPHarnessAdapter(HarnessAdapter):
                 )
             )
 
+            assistant_index = len(messages) - 1
             if not step_result.response.tool_calls:
                 result.done = True
                 break
@@ -656,8 +657,7 @@ class MCPHarnessAdapter(HarnessAdapter):
                     and total_tool_calls >= run_limits.max_total_tool_calls
                 ):
                     result.metrics["truncated"] = True
-                    result.messages = list(messages)
-                    return result
+                    break
 
                 tool_result = session.call_tool(tool_call.name, dict(tool_call.args))
                 total_tool_calls += 1
@@ -692,7 +692,15 @@ class MCPHarnessAdapter(HarnessAdapter):
                     result.done = True
                     break
 
-            if result.done:
+            if result.done or result.metrics.get("truncated"):
+                # The raw model event keeps every proposal. In the saved chat,
+                # keep only the calls that received a tool reply before the stop.
+                assistant = messages[assistant_index]
+                replies = len(messages) - assistant_index - 1
+                if replies:
+                    del assistant["tool_calls"][replies:]
+                else:
+                    assistant.pop("tool_calls", None)
                 break
 
         result.messages = list(messages)
