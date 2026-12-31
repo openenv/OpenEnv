@@ -16,9 +16,7 @@ def main():
     env_vars = {
         "BROWSER_SANDBOX": "hf",
         "BROWSER_MAX_STEPS": os.getenv("BROWSER_MAX_STEPS", "20"),
-        "BROWSER_ACTION_WAIT_SECONDS": os.getenv(
-            "BROWSER_ACTION_WAIT_SECONDS", "1.5"
-        ),
+        "BROWSER_ACTION_WAIT_SECONDS": os.getenv("BROWSER_ACTION_WAIT_SECONDS", "1.5"),
         "BROWSER_EXPLICIT_WAIT_SECONDS": os.getenv(
             "BROWSER_EXPLICIT_WAIT_SECONDS", "3"
         ),
@@ -26,6 +24,7 @@ def main():
 
     with HFSandboxProvider(
         image=image,
+        command="uvicorn helium_browser_env.server.app:app --host 0.0.0.0 --port 8000",
         flavor="cpu-basic",
         env_vars=env_vars,
     ) as provider:

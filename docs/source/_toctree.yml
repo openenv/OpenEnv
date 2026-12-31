@@ -25,6 +25,8 @@
       title: Async vs Sync
     - local: guides/runtime-providers
       title: Runtime Providers
+    - local: guides/container-images
+      title: Container Images
     - local: guides/task-api
       title: The Task API
     - local: guides/customizing-web-ui
