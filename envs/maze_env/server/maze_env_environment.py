@@ -104,7 +104,7 @@ class MazeEnvironment(Environment[MazeAction, MazeObservation, MazeState]):
 
         Args:
             seed (`int`, *optional*):
-                Random seed for environment initialization.
+                Optional non-negative integer. The maze is deterministic.
             start_cell (`tuple[int, int]` or `list[int]`, *optional*):
                 Starting cell (col, row) for the agent. A JSON reset request
                 sends it as a `[col, row]` list.
@@ -115,7 +115,10 @@ class MazeEnvironment(Environment[MazeAction, MazeObservation, MazeState]):
             MazeObservation with initial maze state
         """
         if seed is not None:
-            np.random.seed(seed)
+            if not isinstance(seed, (int, np.integer)):
+                raise TypeError("seed must be an integer")
+            if seed < 0:
+                raise ValueError("seed must be non-negative")
 
         # Maze compares cells as tuples, and JSON delivers a list.
         self.env.reset(
