@@ -98,31 +98,36 @@ def rollout_reward(result: HarborRolloutResult, reward_key: str = "") -> float |
     return None
 
 
-def _normalize_tool_calls(
-    calls: Iterable[dict[str, Any]],
-) -> list[dict[str, Any]] | None:
-    """OpenAI-style tool calls with `arguments` as a dict, or `None` if a call's arguments aren't a JSON object.
+def _normalize_tool_calls(calls: Any) -> list[dict[str, Any]] | None:
+    """OpenAI-style tool calls with `arguments` as a dict, or `None` for a malformed call.
 
     Captured replies carry flat `{name, arguments}` and request messages nest them under `function`, and providers
     send `arguments` as a JSON string. Chat templates such as Qwen3.5's iterate over the arguments, so they're parsed.
     A call whose arguments don't parse to an object would teach the student a malformed call, so the row is dropped.
     """
+    if not isinstance(calls, (list, tuple)):
+        return None
     out = []
     for call in calls:
+        if not isinstance(call, dict):
+            return None
         fn = call.get("function", call)
-        args = fn.get("arguments")
+        if not isinstance(fn, dict):
+            return None
+        name = fn.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return None
+        args = fn.get("arguments", {})
         if isinstance(args, str):
             try:
                 args = json.loads(args) if args.strip() else {}
             except json.JSONDecodeError:
                 return None
-        if args is None:
-            args = {}
         if not isinstance(args, dict):
             return None
         normalized = {
             "type": "function",
-            "function": {"name": fn.get("name", ""), "arguments": args},
+            "function": {"name": name, "arguments": args},
         }
         if call.get("id"):
             normalized["id"] = call["id"]
@@ -202,7 +207,7 @@ def to_sft_row(
         reply["tool_calls"] = turn.tool_calls
     messages = [dict(m) for m in turn.request_messages] + [reply]
     for message in messages:
-        if message.get("role") == "assistant" and message.get("tool_calls"):
+        if message.get("role") == "assistant" and message.get("tool_calls") is not None:
             message["tool_calls"] = _normalize_tool_calls(message["tool_calls"])
             if message["tool_calls"] is None:
                 return None
