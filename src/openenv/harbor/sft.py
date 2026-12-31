@@ -24,6 +24,7 @@ rows, stats = export_sft(results, min_reward=1.0)
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -44,7 +45,7 @@ class SFTExportStats:
         below_min_reward (`int`):
             Rollouts graded below `min_reward`.
         ungraded (`int`):
-            Rollouts with no reward, dropped when `min_reward` is set.
+            Rollouts with a missing or non-finite reward, dropped when `min_reward` is set.
         no_agent_turn (`int`):
             Rollouts with no agent call to the model.
         capture_failed (`int`):
@@ -231,7 +232,7 @@ def export_sft(
         results (`Iterable` of [`HarborRolloutResult`] or `dict`):
             Rollouts, as returned by `run_batch` or read back from `openenv harbor rollout --out`.
         min_reward (`float`, *optional*):
-            Keep only rollouts graded at least this. Ungraded rollouts are dropped too. Unset, every usable rollout
+            Keep only rollouts with a finite reward at least this high. Unset, every usable rollout
             becomes a row, with its reward on it. Rollouts whose capture is unusable, whose last reply is empty
             or that hold a malformed tool call are never exported, and [`SFTExportStats`] counts them.
         reward_key (`str`, *optional*, defaults to `""`):
@@ -274,7 +275,7 @@ def export_sft(
             stats.malformed_tool_call += 1
             continue
         if min_reward is not None:
-            if row["reward"] is None:
+            if row["reward"] is None or not math.isfinite(row["reward"]):
                 stats.ungraded += 1
                 continue
             if row["reward"] < min_reward:
