@@ -40,8 +40,10 @@ try:
         """,
         test_code="""
         using Test
-        @test multiply(3, 4) == 12
-        @test multiply(5, 6) == 30
+        @testset "multiply" begin
+            @test multiply(3, 4) == 12
+            @test multiply(5, 6) == 30
+        end
         """
     )
 
@@ -78,7 +80,7 @@ docker build -t julia-env:latest -f server/Dockerfile .
 
 **JuliaAction**: Contains two fields for Julia code execution
 - `core_code` (str) - The main Julia code to execute (e.g., function definitions)
-- `test_code` (str) - Test code using Julia's `Test` module (e.g., `@test` statements)
+- `test_code` (str) - Test code using Julia's `Test` module. Put the `@test` statements inside a `@testset`: Julia prints no summary for passing tests outside one, so they are not counted
 
 ### Observation
 
@@ -188,10 +190,12 @@ try:
         """,
         test_code="""
         using Test
-        @test fibonacci(0) == 0
-        @test fibonacci(1) == 1
-        @test fibonacci(5) == 5
-        @test fibonacci(10) == 55
+        @testset "fibonacci" begin
+            @test fibonacci(0) == 0
+            @test fibonacci(1) == 1
+            @test fibonacci(5) == 5
+            @test fibonacci(10) == 55
+        end
         """
     )
 

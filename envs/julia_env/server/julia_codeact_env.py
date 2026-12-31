@@ -208,9 +208,18 @@ class JuliaCodeActEnv(Environment):
 
         start_time = time.time()
 
-        # Single execution: Run core_code + test_code together (if test_code provided)
+        # Single execution: Run core_code + test_code together (if test_code provided).
+        # The markers keep core_code from printing a test report that counts, or passing
+        # by ending the process before the tests are done.
+        tests_start = f"tests-start-{uuid.uuid4().hex}"
+        tests_end = f"tests-end-{uuid.uuid4().hex}"
         if action.test_code:
-            combined_code = action.core_code + "\n\n" + action.test_code
+            combined_code = (
+                f"{action.core_code}\n\n"
+                f'println("\\n{tests_start}"); println(stderr, "\\n{tests_start}")\n'
+                f"{action.test_code}\n"
+                f'println("\\n{tests_end}")\n'
+            )
         else:
             combined_code = action.core_code
 
@@ -275,10 +284,24 @@ class JuliaCodeActEnv(Environment):
             )
             raise
 
-        # Parse test results from execution output
-        tests_passed, tests_failed = self._parse_test_results(
-            full_result.stdout, full_result.stderr
+        # Parse test results from the output written after the tests started
+        stdout, tests_started, test_stdout = full_result.stdout.partition(
+            f"\n{tests_start}\n"
         )
+        stderr, _, test_stderr = full_result.stderr.partition(f"\n{tests_start}\n")
+        test_stdout, tests_finished, trailing_stdout = test_stdout.partition(
+            f"\n{tests_end}\n"
+        )
+        tests_passed, tests_failed = self._parse_test_results(test_stdout, test_stderr)
+
+        # A failing plain @test, a crash or an early exit stops the run without a
+        # summary for it, so it would otherwise look like every test passed.
+        if tests_started and not tests_finished and tests_failed == 0:
+            tests_failed = 1
+
+        # Report the output without the markers
+        full_result.stdout = stdout + test_stdout + trailing_stdout
+        full_result.stderr = stderr + test_stderr
 
         # Infer compilation status from execution
         # If tests ran, code compiled successfully

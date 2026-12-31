@@ -268,7 +268,9 @@ class JuliaExecutor:
                 with tempfile.NamedTemporaryFile(
                     mode="w", suffix=".jl", delete=False, encoding="utf-8"
                 ) as f:
-                    f.write(code)
+                    # Julia has read the whole script by the time it runs, so it can be
+                    # deleted first. The code must not read it: it also holds the tests.
+                    f.write(f"rm(PROGRAM_FILE); {code}")
                     code_file = f.name
                 if os.geteuid() == 0:  # Julia runs as nobody (see julia_sandbox)
                     os.chown(code_file, UNPRIVILEGED_UID, UNPRIVILEGED_UID)
