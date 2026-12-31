@@ -106,21 +106,29 @@ class OpenEnvYamlParser:
                 ) from exc
 
         try:
-            model = NormalizedManifestV2 if has_execution else NormalizedManifest
-            manifest = model.model_validate(data)
+            if has_execution:
+                return NormalizedManifestV2.model_validate(data)
+            manifest = NormalizedManifest.model_validate(data)
         except ValidationError as exc:
             raise ManifestError(
                 _format_validation_error(exc),
                 remediation=SCHEMA_REMEDIATION,
             ) from exc
 
-        # Schema v1 accepts infinities, which cannot round-trip in a JSON report.
-        resources = manifest.resources
-        errors = [
-            f"resources.{field} must be finite"
-            for field in ("cpu", "episode_timeout_s")
-            if not math.isfinite(getattr(resources, field))
-        ]
+        # Schema v1 accepts non-finite numbers, which cannot round-trip in a JSON report.
+        errors, pending = set(), [("", manifest.model_dump())]
+        while pending:
+            path, value = pending.pop()
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    # YAML judge parameters can contain numeric keys and sets.
+                    if isinstance(key, float):
+                        pending.append((path, key))
+                    pending.append((f"{path}.{key}" if path else str(key), child))
+            elif isinstance(value, (list, tuple, set)):
+                pending.extend((path, child) for child in value)
+            elif isinstance(value, float) and not math.isfinite(value):
+                errors.add(f"{path} must be finite")
         if errors:
-            raise ManifestError(errors, remediation=SCHEMA_REMEDIATION)
+            raise ManifestError(sorted(errors), remediation=SCHEMA_REMEDIATION)
         return manifest
