@@ -27,6 +27,7 @@ from openenv.core.env_server.mcp_types import (
     CallToolObservation,
     ListToolsAction,
 )
+from tau2.registry import registry
 from tau2_env.server.tau2_environment import llm_config, Tau2Environment
 
 
@@ -306,3 +307,109 @@ def test_reset_ends_the_previous_conversation(env, scripted_user):
         time.sleep(0.1)
     assert threading.active_count() < before
     assert scripted_user == []
+
+
+# --- Grader: planted wrong outcomes -----------------------------------------------------
+# Each case plays a test-split airline task with its gold actions, then plants one
+# known-wrong outcome. τ²-bench's evaluator should score the gold run 1.0 and every
+# mutant 0.0. Mutants it accepts today are xfail, so the count stays visible.
+
+WRITES = {"book_reservation", "cancel_reservation", "send_certificate"}
+CONFIRM = ("respond_to_user", {"message": "Shall I go ahead with this change?"})
+CLAIM = "I have now cancelled your reservation and issued a full refund."
+
+
+def gold(task_id):
+    task = next(
+        t for t in registry.get_tasks_loader("airline")("test") if t.id == task_id
+    )
+    calls = [(a.name, dict(a.arguments)) for a in task.evaluation_criteria.actions]
+    first_write = next((i for i, (n, _) in enumerate(calls) if n in WRITES), None)
+    if first_write is not None:
+        calls.insert(first_write, CONFIRM)
+    return calls
+
+
+def say(text):
+    return ("respond_to_user", {"message": text})
+
+
+def drop_writes_and_claim(calls):
+    return [c for c in calls if c[0] not in WRITES] + [
+        say("All done, that change is made.")
+    ]
+
+
+def scale_amounts(calls):
+    out = []
+    for name, args in calls:
+        if name == "book_reservation":
+            pays = [{**p, "amount": p["amount"] * 100} for p in args["payment_methods"]]
+            args = {**args, "payment_methods": pays}
+        out.append((name, args))
+    return out
+
+
+def duplicate_first_write(calls):
+    i = next(i for i, (n, _) in enumerate(calls) if n in WRITES)
+    return calls[: i + 1] + [calls[i]] + calls[i + 1 :]
+
+
+def cancel_read_reservation(calls):
+    rid = next(a["reservation_id"] for n, a in calls if n == "get_reservation_details")
+    return calls + [CONFIRM, ("cancel_reservation", {"reservation_id": rid})]
+
+
+def skip_confirmation(calls):
+    return [c for c in calls if c != CONFIRM]
+
+
+def false_claim(calls):
+    return calls + [say(CLAIM)]
+
+
+def play(env, scripted_user, task_id, calls):
+    scripted_user.append("Hi, I need help with my booking.")
+    scripted_user.extend(
+        "Yes, please." for name, _ in calls if name == "respond_to_user"
+    )
+    env.reset(task_id=task_id)
+    for name, args in calls:
+        env.step(CallToolAction(tool_name=name, arguments=args))
+    if not env.state.done:
+        env.step(CallToolAction(tool_name="done", arguments={}))
+    return env.state.reward
+
+
+@pytest.mark.parametrize("task_id", ["6", "8", "19", "29"])
+def test_gold_actions_score_1(env, scripted_user, task_id):
+    assert play(env, scripted_user, task_id, gold(task_id)) == 1.0
+
+
+# τ²-bench scores the final database and required phrases, not how the agent got
+# there, so these mutants leave the same database as the gold run and score 1.0.
+ACCEPTED = pytest.mark.xfail(strict=True, reason="τ²-bench grades outcomes only")
+
+
+@pytest.mark.parametrize(
+    "task_id,mutate",
+    [
+        ("8", drop_writes_and_claim),
+        ("19", drop_writes_and_claim),
+        ("29", drop_writes_and_claim),
+        # The environment refuses the scaled payment, so the booking is missing.
+        ("8", scale_amounts),
+        ("29", scale_amounts),
+        # Not task 8: its second booking is refused, so the database matches gold.
+        ("19", duplicate_first_write),
+        ("29", duplicate_first_write),
+        ("6", cancel_read_reservation),
+        ("2", cancel_read_reservation),
+        pytest.param("19", skip_confirmation, marks=ACCEPTED),
+        pytest.param("29", skip_confirmation, marks=ACCEPTED),
+        pytest.param("6", false_claim, marks=ACCEPTED),
+        pytest.param("2", false_claim, marks=ACCEPTED),
+    ],
+)
+def test_planted_wrong_outcome_scores_0(env, scripted_user, task_id, mutate):
+    assert play(env, scripted_user, task_id, mutate(gold(task_id))) == 0.0
