@@ -92,6 +92,8 @@ class ChessEnvironment(Environment):
         Returns:
             Initial observation of the board state.
         """
+        # Parse the position before changing the current game's RNG or trajectory.
+        board = chess.Board(fen) if fen else chess.Board()
         if seed is not None:
             self._rng = random.Random(seed)
         self._reset_rubric()
@@ -99,11 +101,7 @@ class ChessEnvironment(Environment):
         with _MOONFISH_LOCK:
             BOARD_EVALUATION_CACHE.clear()
 
-        if fen:
-            self._board = chess.Board(fen)
-        else:
-            self._board = chess.Board()
-
+        self._board = board
         episode_id = episode_id or str(uuid.uuid4())
 
         # Determine agent color

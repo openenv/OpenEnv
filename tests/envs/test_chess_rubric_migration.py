@@ -73,6 +73,22 @@ class TestRubricTrajectoryAccumulation:
 
         assert len(env.rubric.trajectory) == 4
 
+    def test_invalid_fen_preserves_credit_for_earlier_moves(self):
+        env = ChessEnvironment(opponent=None, agent_color="white", gamma=0.5)
+        env.reset(episode_id="game")
+        env.step(ChessAction(move="f2f3"))
+        env.step(ChessAction(move="e7e5"))
+
+        with pytest.raises(ValueError):
+            env.reset(fen="invalid", episode_id="other")
+
+        env.step(ChessAction(move="g2g4"))
+        obs = env.step(ChessAction(move="d8h4"))
+        assert env.state.episode_id == "game"
+        assert obs.done and obs.reward == -1.0
+        assert obs.metadata["discounted_rewards"] == [-0.125, -0.25, -0.5, -1.0]
+        assert env.rubric.compute_step_rewards() == obs.metadata["discounted_rewards"]
+
     def test_trajectory_clears_on_reset(self):
         """Rubric trajectory clears between episodes."""
         env = ChessEnvironment(opponent=None, agent_color="white")
