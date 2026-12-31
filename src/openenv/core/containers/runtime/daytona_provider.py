@@ -227,10 +227,11 @@ class DaytonaProvider(ContainerProvider):
         Args:
             image (`str`, *optional*):
                 Registry image reference (e.g. `"python:3.12-slim"`), `"snapshot:<name>"`
-                for an image already registered in the Daytona project (Daytona v0
-                snapshots are migrated as images of the same name), or the
+                for an image registered on Daytona v2 (pulled or built there), or the
                 `"dockerfile:<path>"` reference returned by [`~DaytonaProvider.image_from_dockerfile`].
-                Used when `start_container()` is called without an image.
+                Used when `start_container()` is called without an image. Daytona copies
+                v0 snapshots to v2, but as of December 2026 they could not be started
+                there yet: pull or build the image on v2 instead.
             env_vars (`dict[str, str]`, *optional*):
                 Environment variables to use when `start_container()` is called
                 without explicit `env_vars`.
@@ -544,7 +545,7 @@ class DaytonaProvider(ContainerProvider):
         Args:
             image (`str`, *optional*):
                 Registry image reference (e.g. `"python:3.12-slim"`), `"snapshot:<name>"`
-                for an image already registered in the Daytona project, or the
+                for an image registered on Daytona v2, or the
                 `"dockerfile:<path>"` reference returned by [`~DaytonaProvider.image_from_dockerfile`].
                 May be omitted when supplied to the constructor.
             port (`int`, *optional*):
@@ -565,7 +566,7 @@ class DaytonaProvider(ContainerProvider):
             daytona.v2.QueueTimeoutError: If Daytona found no free capacity for
                 the sandbox within `create_timeout`.
         """
-        from daytona.v2 import SandboxTerminalStateError
+        from daytona.v2 import ImageNotFoundError, SandboxTerminalStateError
 
         if port is not None and port != 8000:
             raise ValueError(
@@ -680,6 +681,15 @@ class DaytonaProvider(ContainerProvider):
                 create_timeout_seconds=create_timeout_seconds,
                 **kwargs,
             )
+        except ImageNotFoundError as error:
+            if not effective_image.startswith("snapshot:"):
+                raise
+            # v2 lists a snapshot copied from v0 as ready, but does not find it here.
+            raise ValueError(
+                f"Daytona v2 found no image {source!r} to start. `snapshot:<name>` "
+                "needs an image that was pulled or built on v2. A snapshot copied "
+                "from Daytona v0 is listed there, but could not be started yet."
+            ) from error
         except SandboxTerminalStateError as error:
             # Daytona keeps the failed sandbox for a day and returns it again to
             # a retry with the same name, so delete it.

@@ -194,10 +194,12 @@ provider = DaytonaProvider(image=image)
 ```
 
 `image` is a registry reference (imported into your Daytona project on first
-use), `"snapshot:<name>"` for an image already in the project, or the
-`"dockerfile:<path>"` reference from `image_from_dockerfile()`, which uploads
-the build context and builds it on Daytona. Daytona reuses the image when the
-Dockerfile and build context are unchanged.
+use), `"snapshot:<name>"` for an image registered on Daytona v2 (pulled or built
+there), or the `"dockerfile:<path>"` reference from `image_from_dockerfile()`,
+which uploads the build context and builds it on Daytona. Daytona reuses the
+image when the Dockerfile and build context are unchanged. Daytona copies v0
+snapshots to v2, but as of December 2026 they could not be started there yet:
+pull or build the image on v2 instead.
 
 Daytona runs the image's `CMD` when the sandbox starts and cannot stop it. If it
 keeps running, it is used as the server. Pass `cmd=` to start the server from an

@@ -302,13 +302,14 @@ _fake_daytona = types.ModuleType("daytona")
 _fake_daytona.Daytona = _FakeDaytona
 _fake_daytona.DaytonaConfig = _FakeConfig
 
-# start_container imports this error type. Tests that raise it use the real one.
+# start_container imports these error types. Tests that raise them use the real ones.
 _fake_v2 = types.ModuleType("daytona.v2")
-_fake_v2.SandboxTerminalStateError = (
-    _real_v2.SandboxTerminalStateError
-    if _real_v2
-    else type("SandboxTerminalStateError", (Exception,), {})
-)
+for _error in ("ImageNotFoundError", "SandboxTerminalStateError"):
+    setattr(
+        _fake_v2,
+        _error,
+        getattr(_real_v2, _error) if _real_v2 else type(_error, (Exception,), {}),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -507,6 +508,23 @@ class TestCreateErrors:
         with pytest.raises(_real_v2.QueueTimeoutError):
             provider.start_container("echo-env:latest")
         provider._daytona.delete.assert_called_once_with("sbx_queued")
+
+    def test_unknown_snapshot_name_says_what_to_do(self, provider):
+        """v2 lists a snapshot copied from v0 as ready, but starting it answers 404."""
+        error = provider._daytona.create_error = _real_v2.ImageNotFoundError(
+            "image 'my-snap' not found", status_code=404, code="IMAGE_NOT_FOUND"
+        )
+        with pytest.raises(ValueError, match="pulled or built on v2") as exc_info:
+            provider.start_container("snapshot:my-snap")
+        assert "'my-snap'" in str(exc_info.value)
+        assert exc_info.value.__cause__ is error
+
+    def test_other_missing_images_keep_the_sdk_error(self, provider):
+        provider._daytona.create_error = _real_v2.ImageNotFoundError(
+            "image 'img_pulled' not found", status_code=404, code="IMAGE_NOT_FOUND"
+        )
+        with pytest.raises(_real_v2.ImageNotFoundError):
+            provider.start_container("echo-env:latest")
 
     def test_limit_exceeded_is_not_retried(self, provider):
         """A refused create made no sandbox, so there is nothing to delete."""
