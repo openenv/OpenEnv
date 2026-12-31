@@ -153,6 +153,8 @@ Each message in the conversation has:
 Rewards are determined by the underlying TextArena game. For example:
 - **Wordle-v0**: Positive reward for winning, includes reward signals for green/yellow letter matches
 
+Once the game ends, further `step()` calls before the next `reset()` return the final observation again (`done=True`, same reward) and play no move, so a finished game is scored only once.
+
 ## Advanced Usage
 
 ### Connecting to an Existing Server

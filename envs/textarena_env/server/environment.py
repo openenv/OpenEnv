@@ -184,6 +184,8 @@ class TextArenaEnvironment(Environment):
 
         self._reward_providers: List[RewardProvider] = build_reward_providers(env_id)
         self._last_reward_signals: Dict[str, float] = {}
+        # Kept once the game ends; later steps return it again until reset().
+        self._final_observation: Optional[TextArenaObservation] = None
 
         # Initialize environment state - TextArena envs require reset() to be called
         # before step() can be used, as the internal state object isn't created until reset.
@@ -223,6 +225,7 @@ class TextArenaEnvironment(Environment):
         self._state.last_reward = 0.0
         self._state.last_info = {}
         self._last_reward_signals = {}
+        self._final_observation = None
         self._state.raw_state = self._snapshot_state()
 
         observation = self._build_observation()
@@ -234,6 +237,11 @@ class TextArenaEnvironment(Environment):
     def step(self, action: TextArenaAction) -> TextArenaObservation:  # type: ignore[override]
         if not isinstance(action, TextArenaAction):
             raise TypeError(f"Expected TextArenaAction, received {type(action)!r}")
+
+        # Once the game is over no move is played and nothing is scored: return
+        # the final observation again until reset().
+        if self._final_observation is not None:
+            return self._final_observation.model_copy(deep=True)
 
         with self._session_rng():
             done, info = self._ta_env.step(action.message)
@@ -266,6 +274,9 @@ class TextArenaEnvironment(Environment):
                 "reward_signals": reward_signals,
             }
         self._state.raw_state = self._snapshot_state()
+
+        if observation.done:
+            self._final_observation = observation.model_copy(deep=True)
 
         return observation
 
