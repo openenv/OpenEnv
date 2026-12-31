@@ -66,6 +66,21 @@ by `static.manifest`. The separate `static.timeout_ceiling` check compares the
 declared timeout with the selected policy's maximum (3,600 seconds in the bundled
 policies).
 
+To use a grader from a trusted installed Python package, register it in the
+`openenv.validation.graders` entry-point group. Start with the shipped JSON
+severity policy (`v1` for static and `v2` for runtime), give the copy its own
+`policy_version`, and add the grader's check ID, level, and severity as a
+`local` entry. The grader's check ID and `Level` enum member must match the
+policy entry. The runner reserves `runtime.startup`, and native Harbor tasks
+also reserve their built-in runtime and semantic checks.
+
+```bash
+openenv validate ./my_env --level static --policy-file ./policy.json --json
+```
+
+Registry-based grading covers static checks and served-package runtime checks.
+Native Harbor runs its runtime and semantic checks through its trial runner.
+
 For served packages, runtime validation requires Docker and a `validation.execution` declaration in
 `openenv.yaml`. The declaration points to a bounded JSON replay plan containing
 one reset and a sequence of actions. The validator builds an immutable image,

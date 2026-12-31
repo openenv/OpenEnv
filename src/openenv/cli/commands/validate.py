@@ -20,6 +20,7 @@ from openenv.validation import (
     load_policy,
     PolicyError,
     run_validation,
+    SeverityPolicy,
     SignatureError,
     UnsupportedPackageError,
     ValidationReport,
@@ -246,6 +247,13 @@ def validate(
             help="User or organization that owns the --sandbox hf-sandbox jobs",
         ),
     ] = None,
+    policy_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--policy-file",
+            help="Read a JSON severity policy and enable installed graders for package validation",
+        ),
+    ] = None,
 ) -> None:
     """
     Validate a local package or a running OpenEnv server.
@@ -300,6 +308,15 @@ def validate(
         raise typer.Exit(EXIT_FAIL)
     hf_sandbox = sandbox == "hf-sandbox"
     running_url = url is not None or (target is not None and _looks_like_url(target))
+    if policy_file is not None:
+        if policy_version is not None:
+            typer.echo(
+                "Error: --policy-file cannot be combined with --policy", err=True
+            )
+            raise typer.Exit(EXIT_FAIL)
+        if running_url:
+            typer.echo("Error: --policy-file requires a package", err=True)
+            raise typer.Exit(EXIT_FAIL)
     if hf_sandbox and (space is not None or running_url):
         typer.echo(
             "Error: --sandbox cannot be combined with --space or a running URL",
@@ -374,6 +391,9 @@ def validate(
         raise typer.Exit(EXIT_UNSUPPORTED)
 
     try:
+        policy = load_policy(policy_version) if policy_version else None
+        if policy_file is not None:
+            policy = SeverityPolicy.model_validate_json(policy_file.read_bytes())
         if output is not None and not output.parent.is_dir():
             raise OSError("report output directory does not exist")
         with ExitStack() as stack:
@@ -404,7 +424,8 @@ def validate(
                 package_root,
                 max_level=_LEVELS[level],
                 skip_build=skip_build,
-                policy=load_policy(policy_version) if policy_version else None,
+                policy=policy,
+                load_grader_entry_points=policy_file is not None,
                 provider=provider,
                 artifacts_dir=(
                     output.parent / (output.stem + ".artifacts") if output else None
