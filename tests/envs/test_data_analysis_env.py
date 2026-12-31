@@ -99,6 +99,23 @@ def test_grade_answer_edge_cases():
     assert grading.grade_answer(row(atol=float("nan")), GOLD)[0] == 1.0
 
 
+@pytest.mark.parametrize(
+    "text,gold,wrong",
+    [
+        ("Final answer: **Paris**.", "Paris", "Paris**"),
+        ("Answer: **__yes__**.", "yes", "__yes__"),
+        ('Answer: "__name__".', "__name__", "name"),
+        ("Answer: region_.", "region_", "region"),
+        ("Answer: `__name__`.", "__name__", "name"),
+        ('Answer: "North", "South".', '"North", "South"', 'North", "South'),
+    ],
+)
+def test_grade_answer_with_trailing_period(text, gold, wrong):
+    candidate = extract_answer(text)
+    assert grading.grade_answer(row(answer=gold), candidate) == (1.0, "exact")
+    assert grading.grade_answer(row(answer=wrong), candidate)[0] == 0.0
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux prctl")
 def test_grader_helper_is_not_dumpable():
     """It holds gold answers: another process of the same uid must not read its memory."""
@@ -129,6 +146,34 @@ def test_model_text_is_never_executed(tmp_path):
         ("<think>Answer: 1</think>Answer: 2", "2"),
         ("<think>never closed Answer: 1", None),
         ("Answer:\n\n  `north, south`", "north, south"),
+        ('Answer: "yes".', "yes"),
+        ('Final answer: **"Paris"**.', "Paris"),
+        ('Answer: "_yes_".', "yes"),
+        ("Answer: **`__name__`**.", "__name__"),
+        ('Answer: "__name__".', "__name__"),
+        ("Answer: **__init__**.", "__init__"),
+        ('Answer: **"__all__"**.', "__all__"),
+        ("Answer: __Paris__.", "Paris"),
+        ('Answer: "__Paris__".', "Paris"),
+        ('Answer: **"__blue__"**.', "blue"),
+        ("Answer: **`__yes__`**.", "__yes__"),
+        ("Answer: **__len__**.", "__len__"),
+        ('Answer: "__getattr__".', "__getattr__"),
+        ('Answer: "__version__".', "__version__"),
+        ('Answer: "__value__".', "value"),
+        ('Answer: "__हिन्दी__".', "हिन्दी"),
+        ("Answer: **__call__**.", "__call__"),
+        ('Answer: "__total_count__".', "__total_count__"),
+        ('Answer: "__New York__".', "New York"),
+        ('Answer: **"North", "South"**.', '"North", "South"'),
+        ('"U.S.".', "U.S."),
+        ("**Answer:** **Paris**.", "Paris"),
+        ("**Answer:** A**.", "A**"),
+        ("Answer: A*.", "A*"),
+        ("Answer: **A***.", "A*"),
+        ("Answer: `region_`.", "region_"),
+        ("Answer: 'North', 'South'.", "'North', 'South'"),
+        ('Answer: "".\nParis', '""'),
         ("42", "42"),
         ("", None),
     ],
