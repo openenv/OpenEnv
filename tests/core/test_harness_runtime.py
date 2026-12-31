@@ -244,6 +244,39 @@ class TestSessionMCPBridge:
         assert call_response["result"]["data"]["reward"] == 1.0
         assert call_response["result"]["done"] is True
 
+    def test_tool_call_after_done_keeps_the_final_result(self):
+        env = FakeSyncEnv()
+        session = StepEnvSessionAdapter(
+            client=env,
+            tool_specs=[
+                Tool(name=name, description=name, input_schema={"type": "object"})
+                for name in ("finish", "advance")
+            ],
+            action_builder=lambda name, arguments: name,
+            initial_messages_builder=lambda result, task: [],
+        )
+        bridge = SessionMCPBridge(session)
+
+        def call(request_id, name):
+            return bridge.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": {}},
+                }
+            )["result"]
+
+        assert call(1, "finish")["done"] is True
+        late = call(2, "advance")
+
+        assert late["done"] is True
+        assert late["error"]
+        assert env.step_calls == ["finish"]
+        verify_result = session.verify(transcript=[])
+        assert verify_result.env_reward == 1.0
+        assert verify_result.done is True
+
     def test_unknown_method_returns_jsonrpc_error(self):
         env = FakeSyncEnv()
         session = StepEnvSessionAdapter(
