@@ -180,9 +180,11 @@ provider = ACASandboxProvider(
 
 ### DaytonaProvider
 
-Runs the server in a Daytona cloud sandbox. Install with
-`pip install openenv[daytona]`. Requires the `DAYTONA_API_KEY` environment
-variable.
+Runs the server in a Daytona cloud sandbox through the Daytona v2 API. Install
+with `pip install openenv[daytona]` (Daytona SDK 2.20 or newer). Requires the
+`DAYTONA_API_KEY` environment variable; keys created on Daytona v0 work too. The
+v2 API runs on Daytona Cloud only: for a self-hosted Daytona or a custom
+`DAYTONA_API_URL`, stay on OpenEnv 1.2.1 or older with `daytona<1`.
 
 ```python
 from openenv.core.containers.runtime.daytona_provider import DaytonaProvider
@@ -190,6 +192,29 @@ from openenv.core.containers.runtime.daytona_provider import DaytonaProvider
 image = DaytonaProvider.image_from_dockerfile("envs/echo_env/server/Dockerfile")
 provider = DaytonaProvider(image=image)
 ```
+
+`image` is a registry reference (imported into your Daytona project on first
+use), `"snapshot:<name>"` for an image registered on Daytona v2 (pulled or built
+there), or the `"dockerfile:<path>"` reference from `image_from_dockerfile()`,
+which uploads the build context and builds it on Daytona. Daytona reuses the
+image when the Dockerfile and build context are unchanged. Daytona copies v0
+snapshots to v2, but as of December 2026 they could not be started there yet:
+pull or build the image on v2 instead.
+
+Daytona runs the image's `CMD` when the sandbox starts and cannot stop it. If it
+keeps running, it is used as the server. Pass `cmd=` to start the server from an
+image whose `CMD` does something else: `cmd` starts once the `CMD` exits, or
+after 30 seconds next to a `CMD` that keeps running without using port 8000. If
+the `CMD` serves port 8000 itself, `start_container()` raises `RuntimeError`.
+
+When Daytona has no free capacity, the image build and the sandbox wait in a
+queue. `create_timeout` (default `300` seconds) limits that wait: a sandbox that
+has not started by then is deleted, and `start_container()` raises, for example
+`daytona.v2.QueueTimeoutError`.
+
+A sandbox is deleted after `auto_stop_interval` idle minutes (default `15`,
+`0` disables) or `max_lifetime_seconds` after creation (default `86400`),
+whichever comes first. Raise `max_lifetime_seconds` for longer sessions.
 
 Full examples: [`examples/daytona_tbench2_simple.py`](https://github.com/openenv/OpenEnv/blob/main/examples/daytona_tbench2_simple.py)
 and [`examples/daytona_tbench2_concurrent.py`](https://github.com/openenv/OpenEnv/blob/main/examples/daytona_tbench2_concurrent.py).

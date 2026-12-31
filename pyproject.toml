@@ -41,7 +41,9 @@ dependencies = [
 # `pip install openenv` includes the full runtime; the extras below are
 # optional integrations.
 daytona = [
-    "daytona>=0.136.0,<3",
+    # DaytonaProvider uses the Daytona v2 API (`Daytona().v2`). 2.20 is the first
+    # SDK release that handles sandboxes queued for capacity.
+    "daytona>=2.20.0,<3",
     "pyyaml>=6.0",
 ]
 aca = [
