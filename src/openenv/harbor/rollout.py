@@ -751,14 +751,15 @@ async def run_rollout(
 
             # Calls the harness's own trace does not count as agent steps are auxiliary; drop them so
             # they cannot be credited with the reward earned by solving the task.
-            if report.aux_node_ids:
-                aux = set(report.aux_node_ids)
+            aux = set(report.aux_node_ids)
+            if aux:
                 for sequence in document["sequences"]:
                     if sequence["role"] != "agent":
                         continue
                     nodes = set(sequence["node_ids"])
                     if nodes <= aux:
                         sequence["role"] = "auxiliary"
+                        sequence["trainable"] = False
                     elif nodes & aux:
                         # Detection is per node; demotion was per sequence, so a sequence MIXING an
                         # auxiliary node with real agent turns stayed `agent` in full and shipped the aux
@@ -772,7 +773,24 @@ async def run_rollout(
                         # trust. Anything else would either discard real turns or train on an aux call.
                         _mask_out_nodes(document, sequence, nodes & aux)
 
+                # export_session counted supervision before the auxiliary calls
+                # were identified. Recount once, without reversing a failed validation.
+                trainable_rows = [
+                    row for row in document["sequences"] if row["trainable"]
+                ]
+                stats["n_trainable_sequences"] = len(trainable_rows)
+                stats["n_trainable_tokens"] = sum(
+                    row["n_trainable"] for row in trainable_rows
+                )
+                document["trainable"] = bool(trainable_rows) and document["trainable"]
+
             result.turns = turns_from_document(document)
+            # A mixed path keeps its auxiliary turns as context. Text export
+            # selects the last agent reply by role, independent of logprobs.
+            for turn in result.turns:
+                if turn.node_id in aux:
+                    turn.role = "auxiliary"
+
             # Counted over the DEDUPED turns, not over sequences.
             #
             # `stats["n_trainable_tokens"]` sums `n_trainable` per sequence, and forked paths share their
