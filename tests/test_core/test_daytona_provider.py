@@ -100,9 +100,11 @@ class _FakeProcessHandle:
         self._service = service
 
     def wait(self, *, timeout=None):
-        self._service.wait_calls.append((self.id, timeout))
-        reason = self._service.wait_reasons.get(self.id, "timed_out")
-        return _FakeWaitResult(reason=reason)
+        waits = self._service.wait_calls
+        waits.append((self.id, timeout))
+        exits_after = self._service.entrypoint_exits_after
+        running = exits_after is None or len(waits) <= exits_after
+        return _FakeWaitResult(reason="timed_out" if running else "exited")
 
     def logs(self, *, cursor=None, limit=None, encoding="text"):
         frames = self._service.logs.get(self.id, [])
@@ -113,8 +115,8 @@ class _FakeProcessService:
     def __init__(self):
         self.started = []
         self.wait_calls = []
-        # The image CMD exits at once unless a test says otherwise.
-        self.wait_reasons = {"entrypoint": "exited"}
+        # Waits that time out before the image CMD exits; None: it never does.
+        self.entrypoint_exits_after = 0
         self.states = {}
         self.logs = {}
 
@@ -134,6 +136,13 @@ class _FakePortsService:
         self.url = SIGNED_URL
         self.signed_calls = []
         self.exposed = []
+        # Checks that find port 8000 free before it is taken; None: it stays free.
+        self.taken_after = None
+        self.checked = []
+
+    def is_in_use(self, port, /):
+        self.checked.append(port)
+        return self.taken_after is not None and len(self.checked) > self.taken_after
 
     def signed_preview_link(self, port, /, *, expires_in_seconds=None):
         self.signed_calls.append((port, expires_in_seconds))
@@ -819,7 +828,7 @@ class TestImageEntrypoint:
     def test_running_entrypoint_is_the_server(self):
         """An image CMD that keeps running serves the env; nothing else starts."""
         p = DaytonaProvider(api_key="k")
-        p._daytona.sandbox.process.wait_reasons["entrypoint"] = "timed_out"
+        p._daytona.sandbox.process.entrypoint_exits_after = None
         p.start_container("echo-env:latest")
         assert p._daytona.sandbox.process.started == []
         assert p._daytona.sandbox.exec_calls == []
@@ -829,30 +838,52 @@ class TestImageEntrypoint:
         provider.start_container("echo-env:latest")
         assert provider._daytona.sandbox.process.wait_calls == [("entrypoint", 3.0)]
 
-    def test_explicit_cmd_waits_for_entrypoint(self):
-        """An explicit cmd waits for the image CMD so the two cannot race."""
+    @pytest.mark.parametrize("exits_after", [0, 4])
+    def test_explicit_cmd_starts_once_the_image_cmd_exits(self, exits_after):
+        """An image CMD that takes longer than the grace period is waited for."""
         p = DaytonaProvider(api_key="k", cmd="python -m myserver")
+        process = p._daytona.sandbox.process
+        process.entrypoint_exits_after = exits_after
         p.start_container("img:latest")
-        assert p._daytona.sandbox.process.wait_calls == [("entrypoint", 3.0)]
-        assert p._daytona.sandbox.process.started == ["python -m myserver"]
+        assert process.wait_calls == [("entrypoint", 3.0)] * (exits_after + 1)
+        assert process.started == ["python -m myserver"]
 
-    def test_explicit_cmd_fails_when_entrypoint_still_running(self):
-        """A running image CMD cannot be stopped, so overriding it fails fast."""
+    def test_explicit_cmd_starts_next_to_an_idle_image_cmd(self):
+        """`sleep infinity` or a server on another port does not block cmd."""
         p = DaytonaProvider(api_key="k", cmd="python -m myserver")
-        p._daytona.sandbox.process.wait_reasons["entrypoint"] = "timed_out"
+        process = p._daytona.sandbox.process
+        process.entrypoint_exits_after = None
+        p.start_container("img:latest")
+        assert process.wait_calls == [("entrypoint", 3.0)] * 10
+        assert process.started == ["python -m myserver"]
+        assert p._server_process == "proc_1"
+
+    @pytest.mark.parametrize(
+        "exits_after, taken_after",
+        [
+            pytest.param(None, 0, id="image server"),
+            pytest.param(None, 3, id="slow image server"),
+            pytest.param(0, 0, id="daemon left by an exited image CMD"),
+        ],
+    )
+    def test_explicit_cmd_fails_when_port_8000_is_taken(self, exits_after, taken_after):
+        """The image CMD cannot be stopped, so cmd cannot replace its server."""
+        p = DaytonaProvider(api_key="k", cmd="python -m myserver")
         sandbox = p._daytona.sandbox
-        with pytest.raises(RuntimeError, match="protected 'entrypoint' process"):
+        sandbox.process.entrypoint_exits_after = exits_after
+        sandbox.ports.taken_after = taken_after
+        with pytest.raises(RuntimeError, match="Port 8000 is already in use"):
             p.start_container("img:latest")
+        assert sandbox.ports.checked == [8000] * (taken_after + 1)
         assert sandbox.process.started == []
         assert sandbox.deleted
         assert p._sandbox is None
 
-    def test_kwargs_cmd_fails_when_entrypoint_still_running(self):
-        p = DaytonaProvider(api_key="k")
-        p._daytona.sandbox.process.wait_reasons["entrypoint"] = "timed_out"
-        with pytest.raises(RuntimeError, match="protected 'entrypoint' process"):
-            p.start_container("img:latest", cmd="python -m myserver")
-        assert p._daytona.sandbox.process.started == []
+    def test_kwargs_cmd_fails_when_port_8000_is_taken(self, provider):
+        provider._daytona.sandbox.ports.taken_after = 0
+        with pytest.raises(RuntimeError, match="Port 8000 is already in use"):
+            provider.start_container("img:latest", cmd="python -m myserver")
+        assert provider._daytona.sandbox.process.started == []
 
 
 # ---------------------------------------------------------------------------
@@ -1342,7 +1373,7 @@ class TestServerCrashDetection:
         import requests
 
         p = self._crashed_provider(process_id="entrypoint")
-        p._daytona.sandbox.process.wait_reasons["entrypoint"] = "timed_out"
+        p._daytona.sandbox.process.entrypoint_exits_after = None
         url = p.start_container("img:latest")
         with patch("requests.get", side_effect=requests.ConnectionError("refused")):
             with pytest.raises(RuntimeError, match="broken_server"):

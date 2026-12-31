@@ -35,6 +35,10 @@ except ImportError:
 # Seconds to wait for the image's CMD to exit before treating it as the server.
 _ENTRYPOINT_GRACE_S = 3.0
 
+# An explicit cmd waits up to this many grace periods (30 s) for the image's CMD
+# to exit or to take port 8000, then starts next to it.
+_ENTRYPOINT_MAX_ROUNDS = 10
+
 # Dockerfile written into the build context while it is uploaded.
 _BUILD_DOCKERFILE_NAME = ".openenv-daytona.Dockerfile"
 _BUILD_CONTEXT_LOCKS: Dict[str, threading.Lock] = {}
@@ -222,11 +226,11 @@ class DaytonaProvider(ContainerProvider):
             on_snapshot_create_logs (`Callable[[str], None]`, *optional*):
                 Called with chunks of build output while a `"dockerfile:"` image builds.
             cmd (`str`, *optional*):
-                Shell command that starts the server inside the sandbox.
-                Daytona already runs the image ENTRYPOINT/CMD as a protected
-                `entrypoint` process that cannot be stopped. Pass `cmd` only
-                when that process exits; a still-running image server raises
-                `RuntimeError` instead of starting a second process.
+                Shell command that starts the server inside the sandbox, for
+                images whose ENTRYPOINT/CMD does not serve port 8000. Daytona
+                always runs the image ENTRYPOINT/CMD, as a protected `entrypoint`
+                process that cannot be stopped; when it serves port 8000,
+                `start_container()` raises `RuntimeError`.
             create_timeout (`float`, *optional*, defaults to `300`):
                 Seconds to wait for the image to be ready and for the sandbox to start.
                 Heavy images (e.g. with Playwright/Chromium) may need more.
@@ -492,17 +496,18 @@ class DaytonaProvider(ContainerProvider):
         protected `entrypoint` process that cannot be stopped or killed. When
         no `cmd` is given and that process is still running after a few
         seconds, it is used as the server (OpenEnv images start the server
-        from their CMD). When a `cmd` is given, the provider waits for the
-        entrypoint to exit and then starts `cmd`; if the entrypoint is still
-        running, `start_container` raises `RuntimeError` rather than launching
-        a second server on port 8000. Otherwise the server command is resolved
-        in order and started in the background:
+        from their CMD). Otherwise the server command is resolved in order and
+        started in the background:
 
         1. `cmd` key in `**kwargs` (popped before forwarding).
         2. Explicit `cmd` passed to the constructor.
         3. Auto-discovered from `openenv.yaml` inside the sandbox.
         4. `CMD` parsed from the Dockerfile (when *image* came from
            `image_from_dockerfile`).
+
+        An explicit `cmd` needs port 8000. It starts as soon as the image's
+        ENTRYPOINT/CMD has exited, or after 30 seconds next to one that keeps
+        running without using the port.
 
         Args:
             image (`str`, *optional*):
@@ -521,6 +526,10 @@ class DaytonaProvider(ContainerProvider):
 
         Returns:
             `str`: Signed HTTPS preview URL for port 8000 (the base_url), valid for 24 hours.
+
+        Raises:
+            RuntimeError: If the sandbox does not start in time, or if `cmd` is
+                given and the image's ENTRYPOINT/CMD serves port 8000.
         """
         if port is not None and port != 8000:
             raise ValueError(
@@ -636,30 +645,36 @@ class DaytonaProvider(ContainerProvider):
                 self._sandbox.ports.expose(8000, public=True)
 
             entrypoint = self._sandbox.process.connect("entrypoint")
-            entrypoint_running = (
-                entrypoint.wait(timeout=_ENTRYPOINT_GRACE_S).reason == "timed_out"
-            )
-            if cmd is None and entrypoint_running:
+            if cmd is not None:
+                # The entrypoint is a protected process (kill() raises
+                # ProtectedProcessError), so cmd cannot replace a server that it
+                # runs. Give a slow one time to take the port.
+                for _ in range(_ENTRYPOINT_MAX_ROUNDS):
+                    waited = entrypoint.wait(timeout=_ENTRYPOINT_GRACE_S)
+                    if self._sandbox.ports.is_in_use(8000):
+                        raise RuntimeError(
+                            "Port 8000 is already in use by the image "
+                            "ENTRYPOINT/CMD, which Daytona runs as a protected "
+                            "process that cannot be stopped. Omit cmd to use it "
+                            "as the server, or use an image whose CMD leaves "
+                            "port 8000 free."
+                        )
+                    if waited.reason != "timed_out":
+                        break
+            elif entrypoint.wait(timeout=_ENTRYPOINT_GRACE_S).reason != "timed_out":
+                # The image CMD exited, so it is not the server.
+                try:
+                    cmd = self._discover_server_cmd(self._sandbox)
+                except ValueError:
+                    # Fall back to CMD parsed from Dockerfile (if available).
+                    if parsed_cmd:
+                        cmd = parsed_cmd
+                    else:
+                        raise
+
+            if cmd is None:
                 self._server_process = "entrypoint"
             else:
-                if entrypoint_running:
-                    # The v2 entrypoint is a protected process: kill() raises
-                    # ProtectedProcessError, so an override cannot replace it.
-                    raise RuntimeError(
-                        "Daytona is already running the image ENTRYPOINT/CMD as "
-                        "the protected 'entrypoint' process, which cannot be "
-                        "stopped. Omit cmd to use that process as the server, "
-                        "or use an image whose CMD exits."
-                    )
-                if cmd is None:
-                    try:
-                        cmd = self._discover_server_cmd(self._sandbox)
-                    except ValueError:
-                        # Fall back to CMD parsed from Dockerfile (if available).
-                        if parsed_cmd:
-                            cmd = parsed_cmd
-                        else:
-                            raise
                 self._server_process = self._sandbox.process.start(cmd).id
 
             # The token is embedded in the signed URL itself, so no extra

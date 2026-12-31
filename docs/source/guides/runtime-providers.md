@@ -195,9 +195,13 @@ provider = DaytonaProvider(image=image)
 use), `"snapshot:<name>"` for an image already in the project, or the
 `"dockerfile:<path>"` reference from `image_from_dockerfile()`, which uploads
 the build context and builds it on Daytona. Daytona reuses the image when the
-Dockerfile and build context are unchanged. The image's `CMD` runs when the
-sandbox starts as a protected process that cannot be stopped; pass `cmd=`
-only when that process exits.
+Dockerfile and build context are unchanged.
+
+Daytona runs the image's `CMD` when the sandbox starts and cannot stop it. If it
+keeps running, it is used as the server. Pass `cmd=` to start the server from an
+image whose `CMD` does something else: `cmd` starts once the `CMD` exits, or
+after 30 seconds next to a `CMD` that keeps running without using port 8000. If
+the `CMD` serves port 8000 itself, `start_container()` raises `RuntimeError`.
 
 A sandbox is deleted after `auto_stop_interval` idle minutes (default `15`,
 `0` disables) or `max_lifetime_seconds` after creation (default `86400`),
