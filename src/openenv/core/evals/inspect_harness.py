@@ -13,6 +13,7 @@ from openenv.core.evals.base import EvalHarness
 
 _NON_EMPTY_EVAL_KWARGS = ("task_args", "model_args")
 _OPTIONAL_EVAL_KWARGS = (
+    "limit",
     "max_samples",
     "max_connections",
     "temperature",
@@ -44,7 +45,8 @@ class InspectAIHarness(EvalHarness):
     | ``model_base_url``       | str|None | None            | Override provider base URL        |
     | ``task``                 | str|None | ``dataset`` arg | Task file path or task string     |
     | ``task_args``            | dict     | ``{}``          | Arguments to pass to the task     |
-    | ``max_samples``          | int|None | None            | Limit samples per task            |
+    | ``limit``                | int/tuple| None            | Sample count or (start, stop)     |
+    | ``max_samples``          | int|None | None            | Parallel samples per task         |
     | ``max_connections``      | int|None | None            | Max concurrent model connections  |
     | ``temperature``          | float|None| None           | Model generation temperature      |
     | ``max_tokens``           | int|None | None            | Max generation tokens             |
