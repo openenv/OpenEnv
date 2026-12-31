@@ -12,7 +12,7 @@ Prerequisites
 
        docker build \
            -f envs/kernrl/server/Dockerfile \
-           -t kernrl:latest .
+           -t kernrl:latest envs/kernrl
 
 2. Set your Hugging Face token or OpenAI API key::
 

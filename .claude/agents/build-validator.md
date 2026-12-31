@@ -44,8 +44,9 @@ docker build -t openenv-base:latest -f src/openenv/core/containers/images/Docker
 ### 5. Environment Images (if specified)
 
 If specific environments are mentioned, build their Docker images:
+Match the context to the Dockerfile. For `COPY . /app/env`, pass the environment folder as below. For `COPY` paths relative to the repository root, use `.` instead.
 ```bash
-docker build -t <env>-env:latest -f envs/<env>_env/server/Dockerfile .
+docker build -t <env>-env:latest -f envs/<env>_env/server/Dockerfile envs/<env>_env
 ```
 
 ## Output Format

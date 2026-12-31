@@ -10,7 +10,7 @@ Prerequisites
 -------------
 1. Build the TextArena Docker image::
 
-       docker build -f envs/textarena_env/server/Dockerfile -t textarena-env:latest .
+       docker build -f envs/textarena_env/server/Dockerfile -t textarena-env:latest envs/textarena_env
 
 2. Set your Hugging Face token::
 
