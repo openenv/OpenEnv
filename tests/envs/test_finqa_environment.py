@@ -471,6 +471,12 @@ class TestPercentagePointsNotation:
 class TestMultiValueYearKeyMatching:
     """Test year-keyed order-independent matching and LaTeX whitespace handling."""
 
+    def test_one_box_per_year(self):
+        """Match values by year even when each value has its own box (#1971)."""
+        reference = r"2024: \boxed{0.632}, 2023: \boxed{1.074}"
+        assert compute_reward("2023: 1.074, 2024: 0.632", reference) == 1.0
+        assert compute_reward("2023: 0.632, 2024: 1.074", reference) == 0.0
+
     def test_year_key_order_independence(self):
         """Year-labeled values match regardless of order; wrong values still fail."""
         gt = r"\boxed{2022: 0.100, 2023: 0.500, 2024: 0.900}"
