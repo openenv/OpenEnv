@@ -429,6 +429,25 @@ class TestPrecisionEdgeCases:
 class TestPercentagePointsNotation:
     """Test percentage points notation fallback (Bug fix #2)."""
 
+    @pytest.mark.parametrize(
+        ("prediction", "reference"),
+        [
+            ("0.2%", "20%"),
+            (r"\boxed{-0.2\%}", r"\boxed{-20\%}"),
+            ("4.5%, 0.2%", r"\boxed{4.5} \boxed{20\%}"),
+        ],
+    )
+    def test_explicit_percentages_do_not_match_percentage_points(
+        self, prediction, reference
+    ):
+        assert compute_reward(prediction, reference) == 0.0
+
+    def test_mixed_percentage_and_points_use_their_own_units(self):
+        reference = r"\boxed{4.5} \boxed{20\%}"
+        assert compute_reward("4.5%, 20%", reference) == 1.0
+        assert compute_reward("4.5%, 0.2", reference) == 1.0
+        assert compute_reward("4.5%", r"\boxed{4.5\text{\%}}") == 1.0
+
     def test_percentage_points_basic(self):
         """Test that '4.5%' matches '4.500' (both mean 4.5 percentage points)."""
         # Walmart tax rate differential example
