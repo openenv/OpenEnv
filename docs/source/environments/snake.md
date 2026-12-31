@@ -28,6 +28,7 @@ The Snake environment wraps the marlenv Snake-v1 environment to provide a clean 
 - Snake dies when its head hits a wall or its own body
 - Snake grows by one unit when it eats a fruit
 - Episode ends when the snake dies or reaches maximum steps
+- Until `reset()`, further `step()` calls return a copy of the final observation, including its reward, without advancing the game or changing the score
 - Rewards can be customized for: eating fruits, survival time, and death penalty
 
 ## Quick Start
