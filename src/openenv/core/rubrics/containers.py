@@ -211,9 +211,7 @@ class Gate(Rubric):
     def forward(self, action: Any, observation: Any) -> float:
         """Return child score if >= threshold, else 0. Sync version."""
         score = self.rubric(action, observation)
-        if score < self.threshold:
-            return 0.0
-        return score
+        return score if score >= self.threshold else 0.0
 
     def __call__(self, action: Any, observation: Any):
         """Override to handle async child."""
@@ -231,7 +229,7 @@ class Gate(Rubric):
         else:
             # Child is sync
             self._run_forward_pre_hooks(action, observation, start=ran)
-            result = 0.0 if score < self.threshold else score
+            result = score if score >= self.threshold else 0.0
             return self._finish_forward(action, observation, result)
 
     async def _call_async(self, action, observation, score_coro, ran=0):
@@ -241,7 +239,7 @@ class Gate(Rubric):
         score = self.rubric(action, observation) if score_coro is None else score_coro
         if inspect.iscoroutine(score):
             score = await score
-        result = 0.0 if score < self.threshold else score
+        result = score if score >= self.threshold else 0.0
         return await self._finish_forward_async(action, observation, result)
 
 

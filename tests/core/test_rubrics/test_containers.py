@@ -132,6 +132,14 @@ class TestGate:
         result = rubric("action", "obs")
         assert result == 0.0
 
+    def test_nan_score_stops_sequential(self):
+        gate = Gate(FixedRubric(float("nan")), threshold=0.5)
+        downstream = CountingRubric()
+
+        assert Sequential(gate, downstream)("action", "obs") == 0.0
+        assert downstream.call_count == 0
+        assert gate.forward("action", "obs") == 0.0
+
     def test_gate_passes_at_threshold(self):
         """Returns score when exactly at threshold."""
         rubric = Gate(FixedRubric(0.5), threshold=0.5)
