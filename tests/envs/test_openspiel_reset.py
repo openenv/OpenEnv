@@ -13,6 +13,7 @@ import pytest
 # Skip entire module if OpenSpiel is not installed
 pytest.importorskip("open_spiel", reason="open_spiel is not installed")
 
+import pyspiel
 from openspiel_env.models import OpenSpielAction
 from openspiel_env.server.openspiel_environment import OpenSpielEnvironment
 
@@ -104,3 +105,32 @@ class TestResetSeed:
         assert (obs.info_state, obs.legal_actions, obs.opponent_last_action) == (
             expected[0]
         )
+
+
+@pytest.mark.skipif(
+    "hanabi" not in pyspiel.registered_names(), reason="Hanabi not built"
+)
+@pytest.mark.parametrize("agent_player", [0, 2])
+def test_autoplay_keeps_rewards_from_every_turn(agent_player):
+    env = OpenSpielEnvironment(
+        "hanabi",
+        agent_player=agent_player,
+        opponent_policy="first",
+        game_params={"players": 3},
+    )
+    obs = env.reset(seed=1)
+    total = obs.reward or 0.0
+    assert total == env._ospiel_env.get_state.returns()[agent_player]
+    while not obs.done:
+        obs = env.step(OpenSpielAction(action_id=obs.legal_actions[0]))
+        total += obs.reward
+        assert total == env._ospiel_env.get_state.returns()[agent_player]
+
+
+@pytest.mark.parametrize("moves, reward", [([3, 4, 5], 1.0), ([4, 5, 8], -1.0)])
+def test_terminal_reward_on_agent_or_opponent_turn(moves, reward):
+    env = OpenSpielEnvironment("tic_tac_toe", opponent_policy="first")
+    assert env.reset().reward is None
+    for move in moves:
+        obs = env.step(OpenSpielAction(action_id=move))
+    assert obs.done and obs.reward == reward

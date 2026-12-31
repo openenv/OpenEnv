@@ -263,8 +263,16 @@ class OpenSpielEnvironment(Environment):
             )
             self._last_opponent_action = opp_action
 
-            # Apply opponent action
+            # Keep rewards from all turns up to the next agent decision.
+            previous_rewards = time_step.rewards
             time_step = self._ospiel_env.step([opp_action])
+            if previous_rewards is not None:
+                time_step = time_step._replace(
+                    rewards=[
+                        prev + reward
+                        for prev, reward in zip(previous_rewards, time_step.rewards)
+                    ]
+                )
             self._state.step_count += 1
 
         return time_step
