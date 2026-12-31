@@ -95,9 +95,8 @@ for a, b in pairs:
     reply = tokenizer.decode(
         out[0, inputs["input_ids"].shape[1] :], skip_special_tokens=True
     ).strip()
-    match = re.fullmatch(r"#### (\d+)", reply)
-    formatted += match is not None
-    correct += match is not None and int(match.group(1)) == a + b
+    formatted += re.fullmatch(r"#### \d+", reply) is not None
+    correct += reply == f"#### {a + b}"
 
 accuracy = correct / len(pairs)
 emit(
