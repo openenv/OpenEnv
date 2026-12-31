@@ -315,7 +315,9 @@ class MCPClientBase(EnvClient[Any, Observation, State]):
                     raise RuntimeError(f"list_tools failed: {message}")
                 if "result" in data and "tools" in data["result"]:
                     tools = [_tool_from_payload(t) for t in data["result"]["tools"]]
-                    self._tools_cache = tools
+                    # A response can arrive after close() ended its session.
+                    if session_id == self._production_session_id:
+                        self._tools_cache = tools
                     return tools
             except Exception:
                 # If HTTP request fails, return empty list
@@ -432,6 +434,7 @@ class MCPClientBase(EnvClient[Any, Observation, State]):
                     finally:
                         self._production_session_id = None
             finally:
+                self._tools_cache = None
                 try:
                     if self._http_client is not None:
                         try:

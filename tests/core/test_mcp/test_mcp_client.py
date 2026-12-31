@@ -310,6 +310,40 @@ class TestMCPToolClient:
         assert client.step.call_count == 2
 
     @pytest.mark.asyncio
+    async def test_close_invalidates_cached_tools(self):
+        client = MCPToolClient(base_url="http://localhost:8000")
+        client._production_mcp_request = AsyncMock(
+            side_effect=[
+                {"result": {"session_id": "first"}},
+                {"result": {"tools": [{"name": "old"}]}},
+                {"result": {}},  # Close the first session.
+                {"result": {"session_id": "second"}},
+                {"result": {"tools": [{"name": "new"}]}},
+            ]
+        )
+
+        assert [tool.name for tool in await client.list_tools()] == ["old"]
+        await client.close()
+        assert [tool.name for tool in await client.list_tools()] == ["new"]
+        client._production_mcp_request.assert_awaited_with(
+            "tools/list", {"session_id": "second"}
+        )
+
+    @pytest.mark.asyncio
+    async def test_late_tool_list_does_not_repopulate_closed_session(self):
+        client = MCPToolClient(base_url="http://localhost:8000")
+
+        async def request(method, params=None):
+            if method == "tools/list":
+                await client.close()
+                return {"result": {"tools": [{"name": "old"}]}}
+            return {"result": {"session_id": "first"}}
+
+        client._production_mcp_request = request
+        assert [tool.name for tool in await client.list_tools()] == ["old"]
+        assert client._tools_cache is None
+
+    @pytest.mark.asyncio
     async def test_get_tool_found(self, mock_tools):
         """Test get_tool returns tool when found."""
         client = MCPToolClient.__new__(MCPToolClient)
