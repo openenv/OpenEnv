@@ -255,6 +255,28 @@ def test_message_prefix_links_an_eval_conversation_into_one_root():
     assert graph.get("c").parent_id == "b"
 
 
+def test_eval_parent_uses_conversation_length_when_system_messages_disappear():
+    graph = RolloutGraph()
+    system = [{"role": "system", "content": f"rule {i}"} for i in range(2)]
+    start = [{"role": "user", "content": "go"}]
+    graph.add_turn(eval_node("a", system + start, "first"))
+    second = [
+        *start,
+        {"role": "assistant", "content": "first"},
+        {"role": "user", "content": "continue"},
+    ]
+    graph.add_turn(eval_node("b", second, "second"))
+    third = [
+        *second,
+        {"role": "assistant", "content": "second"},
+        {"role": "user", "content": "finish"},
+    ]
+    graph.add_turn(eval_node("c", third, "done"))
+
+    assert [turn.node_id for turn in graph.path_to("c")] == ["a", "b", "c"]
+    assert graph.get("a").request_messages == system + start
+
+
 def test_an_unrelated_eval_conversation_is_still_its_own_root():
     """A subagent starts from a fresh system prompt and must not be grafted onto the main chain."""
     graph = RolloutGraph()
