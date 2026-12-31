@@ -250,6 +250,9 @@ class RolloutGraph:
     """
 
     def __init__(self) -> None:
+        # Exact ingest diagnostics for calls retained as masked context. The wire format
+        # combines them with session failures in one list of strings.
+        self.masked_turn_findings: set[str] = set()
         self._nodes: dict[str, TurnNode] = {}
         self._order: list[str] = []
         self._children: dict[str, list[str]] = {}

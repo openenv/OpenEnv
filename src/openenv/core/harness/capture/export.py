@@ -28,11 +28,16 @@ on the harnesses nobody had profiled yet.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 from .validate import check_rollout, check_sequence
 
 AGENT, AUXILIARY, DISCARDED = "agent", "auxiliary", "discarded"
+
+
+def _has_fatal_findings(findings: list[str], *, masked: Collection[str] = ()) -> bool:
+    return any(f.startswith("[FATAL]") and f not in masked for f in findings)
 
 
 def _assign_roles(graph, sequences, *, trainable_capture: bool = True) -> list[str]:
@@ -203,6 +208,8 @@ def export_session(
     ]
 
     trainable_rows = [r for r in rows if r["trainable"]]
+    # A failed call may never reach the graph, leaving earlier rows individually valid.
+    validation = [str(f) for f in rollout_report.findings] + session.findings
     return {
         "session_id": session.session_id,
         "metadata": session.metadata,
@@ -215,8 +222,10 @@ def export_session(
             "n_trainable_tokens": sum(r["n_trainable"] for r in trainable_rows),
         },
         "sequences": rows,
-        "validation": [str(f) for f in rollout_report.findings] + session.findings,
-        "trainable": bool(trainable_rows) and rollout_report.ok,
+        "validation": validation,
+        "trainable": bool(trainable_rows)
+        and rollout_report.ok
+        and not _has_fatal_findings(validation, masked=graph.masked_turn_findings),
         # Why this rollout is or is not trainable, travelling with the data rather than living only
         # in the server's log. A consumer that reads `trainable` alone is safe; one that wants to
         # explain an empty `sequences` list to a human needs these two.
