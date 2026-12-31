@@ -251,6 +251,42 @@ def test_descriptions_and_requirements_are_source_declarations(
     )
 
 
+@pytest.mark.parametrize(
+    "requirement", ["openenv-core[core]>=0.2.2", "openenv_core>=0.2.1"]
+)
+def test_legacy_openenv_core_requirement_is_a_framework_requirement(
+    repository: Path, tmp_path: Path, requirement: str
+) -> None:
+    (repository / "envs/echo_env/pyproject.toml").write_text(
+        '[project]\nname="openenv-echo_env"\ndescription="Echo messages."\n'
+        f'dependencies=["openenv-chess-env>=0.1", "{requirement}"]\n'
+    )
+    commit(repository)
+    path = tmp_path / "catalog.json"
+    write_catalog(build(repository), path)
+    snapshot = load_catalog(path)
+    entry = next(item for item in snapshot.entries if item.data.name == "echo_env")
+    assert snapshot.complete
+    assert entry.data.framework_requirement == requirement
+    assert entry.metadata["provenance"]["framework_requirement"] == (
+        "envs/echo_env/pyproject.toml#project.dependencies"
+    )
+
+
+def test_mixed_framework_names_require_explicit_resolution(repository: Path) -> None:
+    (repository / "envs/echo_env/pyproject.toml").write_text(
+        '[project]\nname="openenv-echo_env"\ndescription="Echo messages."\n'
+        'dependencies=["openenv>=0.3.1", "openenv-core>=0.2.2"]\n'
+    )
+    commit(repository)
+    snapshot = build(repository)
+    assert not snapshot.complete
+    assert any(
+        issue.code == "invalid_metadata" and issue.path == "envs/echo_env"
+        for issue in snapshot.issues
+    )
+
+
 def test_reviewable_declarations_provide_search_hints_and_tools(
     repository: Path,
 ) -> None:

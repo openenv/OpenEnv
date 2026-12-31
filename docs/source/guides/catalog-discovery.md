@@ -172,7 +172,7 @@ rules require semantic validation:
 | Artifact binding | Every artifact's `uri`, `path` and `revision` must equal the selected `data.source` tuple |
 | Agent-tool declaration | `source_revision` must equal the environment revision. Agent-tool protocols must be unique |
 | License | Parse an SPDX expression or the explicit `other`/`unknown` sentinel. Evidence URLs must be credential-free HTTPS references |
-| Framework requirement | Parse the declared package requirement and verify that its normalized package name is `openenv`. This is not runtime compatibility evidence |
+| Framework requirement | Parse the declared package requirement and verify that its normalized package name is `openenv` or the earlier `openenv-core`. Multiple declarations, including both names together, require explicit resolution. This is not runtime compatibility evidence |
 | Entry identity | Require the canonical `urn:air:` prefix and the selected full source revision suffix. Within a snapshot, the publisher must also match |
 | Capabilities | Require a source-bound agent-tool declaration. Known simulation-control names are forbidden regardless of case |
 | Snapshot | Check source and publisher consistency, unique identities and paths, direct-child inventory scope, complete accounting and the snapshot digest before trusting a refresh |

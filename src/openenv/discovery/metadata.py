@@ -17,6 +17,7 @@ from pydantic import Field, field_validator
 from .errors import CatalogError
 from .models import (
     NonEmpty,
+    OPENENV_DISTRIBUTIONS,
     ProfileModel,
     RelativePath,
     RepresentativeQueries,
@@ -181,7 +182,7 @@ def framework_requirement(project: dict[str, Any]) -> str | None:
             raise MetadataError(
                 "invalid_metadata", "Invalid package dependency declaration"
             ) from error
-        if canonicalize_name(parsed.name) == "openenv":
+        if canonicalize_name(parsed.name) in OPENENV_DISTRIBUTIONS:
             requirements.append(dependency)
     if len(requirements) > 1:
         raise MetadataError(
