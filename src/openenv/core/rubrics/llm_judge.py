@@ -92,8 +92,8 @@ class LLMJudge(Rubric):
         if match is None:
             return self.default_score
         try:
-            # Use first capture group if present, otherwise full match
-            text = match.group(1) if match.lastindex else match.group(0)
+            # Use the first capture group that matched, otherwise full match
+            text = next((g for g in match.groups() if g is not None), match.group(0))
             score = float(text)
         except (ValueError, IndexError):
             return self.default_score
