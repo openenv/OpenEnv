@@ -1,5 +1,5 @@
 spec_version: 1
-name: __ENV_NAME__
+name: '__ENV_NAME__'
 version: 0.1.0
 type: space
 runtime: fastapi
