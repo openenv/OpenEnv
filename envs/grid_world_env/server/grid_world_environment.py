@@ -71,7 +71,13 @@ class GridWorldEnvironment(Environment):
             done=False,
         )
 
-    def step(self, action: GridWorldAction) -> GridWorldObservation:
+    def step(
+        self,
+        action: GridWorldAction,
+        timeout_s: Optional[float] = None,
+        **kwargs: Any,
+    ) -> GridWorldObservation:
+        """Apply one move synchronously. The optional timeout has no effect."""
         # Increment step counter in the base State
         self._state.step_count += 1
         # =============================================

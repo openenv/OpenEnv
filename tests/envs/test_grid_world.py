@@ -56,6 +56,21 @@ def test_grid_world_web_playground():
     assert env.render_web({}) is None
 
 
+def test_step_async_moves_once_per_action():
+    env = GridWorldEnvironment()
+    env.reset(episode_id="async-game")
+    right = GridWorldAction(action=MoveAction.RIGHT)
+    down = GridWorldAction(action=MoveAction.DOWN)
+
+    first = asyncio.run(env.step_async(right))
+    second = asyncio.run(env.step_async(down, timeout_s=1.0))
+
+    assert (first.x, first.y) == (0, 1)
+    assert (second.x, second.y) == (1, 1)
+    assert env.state.step_count == 2
+    assert env.state.episode_id == "async-game"
+
+
 class TestResetSeed:
     """reset(seed=..., episode_id=...) must be accepted.
 

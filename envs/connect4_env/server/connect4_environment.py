@@ -53,7 +53,13 @@ class Connect4Environment(Environment):
         )
         return self._make_observation()
 
-    def step(self, action: Connect4Action):
+    def step(
+        self,
+        action: Connect4Action,
+        timeout_s: Optional[float] = None,
+        **kwargs: Any,
+    ) -> Connect4Observation:
+        """Apply one move synchronously. The optional timeout has no effect."""
         col = action.column
         # reward = 0.0
         done = False
