@@ -41,14 +41,15 @@ from openenv.core.harness.capture.validate import FATAL, INFO, Report, WARN
 
 
 def load_atif(trial_dir: str | Path) -> dict[str, Any] | None:
-    """Read `agent/trajectory.json` from a Harbor trial dir. None if the agent emitted none."""
+    """Read the ATIF object from a Harbor trial dir, if available."""
     path = Path(trial_dir) / "agent" / "trajectory.json"
     if not path.is_file():
         return None
     try:
-        return json.loads(path.read_text())
+        trace = json.loads(path.read_text())
     except Exception:  # noqa: BLE001 - a malformed trace must not break a good rollout
         return None
+    return trace if isinstance(trace, dict) else None
 
 
 def _pi_session_as_atif(trial_dir: Path) -> dict[str, Any] | None:
