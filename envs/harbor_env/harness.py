@@ -584,10 +584,6 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
                     continue
                 self._by_instruction[key] = index
             if collisions:
-                # Last-write-wins here would be invisible and wrong: two tasks with identical
-                # instructions produce two dataset rows that both resolve to one index, so a group
-                # trains on a task it was not given while every log line looks normal. Keeping the
-                # first and saying how many were shadowed at least makes it findable.
                 logger.warning(
                     "%d task(s) share an instruction with an earlier task and are unreachable "
                     "through prompt lookup; the first occurrence wins",
@@ -599,16 +595,23 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
         """Dataset rows for a trainer: the instruction as the prompt, plus columns worth logging.
 
         All `num_generations` of a group share a row, so they all get the same task and the group
-        baseline is well formed without any seed plumbing.
+        baseline is well formed without any seed plumbing. When tasks share an instruction, only
+        the task that `create()` resolves is included. `tasks()` still lists every selected task.
         """
-        return [
-            {
-                "prompt": [{"role": "user", "content": t.get("instruction") or ""}],
-                "task_name": t.get("task_name") or "",
-                "task_index": int(t.get("index", i)),
-            }
-            for i, t in enumerate(self.tasks())
-        ]
+        rows = []
+        for i, task in enumerate(self.tasks()):
+            instruction = task.get("instruction") or ""
+            task_index = int(task.get("index", i))
+            if self._by_instruction.get(instruction_id(instruction)) != task_index:
+                continue
+            rows.append(
+                {
+                    "prompt": [{"role": "user", "content": instruction}],
+                    "task_name": task.get("task_name") or "",
+                    "task_index": task_index,
+                }
+            )
+        return rows
 
     def create(
         self,
