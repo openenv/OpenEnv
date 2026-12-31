@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -518,6 +519,19 @@ class TestLocalREPLEnv:
             result = env.execute("print(f'FINAL({x})')")
             assert result.done
             assert env.state().final_answer == "42"
+
+    def test_execution_time_when_wall_clock_moves_backwards(self):
+        with LocalREPLEnv() as env:
+            env.reset()
+            # Only the executor sees the clock adjustment.
+            with patch("repl_env.server.python_executor.time") as clock:
+                clock.time.side_effect = [100.0, 98.0]
+                clock.perf_counter.side_effect = [5.0, 5.25]
+                result = env.execute("x = 42")
+
+            assert result.observation.result.success
+            assert result.observation.result.execution_time == 0.25
+            assert env.state().total_execution_time == 0.25
 
     def test_local_mode_with_context(self):
         """Test local mode with context."""

@@ -248,7 +248,7 @@ class PythonExecutor:
             Dictionary with stdout, stderr, locals_snapshot, execution_time,
             success, and exception fields
         """
-        start_time = time.time()
+        start_time = time.perf_counter()
         try:
             result = self._request({"op": "exec", "code": code})
         except RuntimeError as e:
@@ -259,7 +259,7 @@ class PythonExecutor:
                 "success": False,
                 "exception": str(e),
             }
-        result["execution_time"] = time.time() - start_time
+        result["execution_time"] = time.perf_counter() - start_time
         return result
 
     def reset(self) -> None:
