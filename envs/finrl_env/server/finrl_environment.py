@@ -11,11 +11,9 @@ Wraps FinRL's StockTradingEnv to conform to the OpenEnv interface.
 """
 
 from typing import Any
-
 from uuid import uuid4
 
 import numpy as np
-
 from openenv.core.env_server.interfaces import Environment
 from openenv.core.env_server.types import State
 
@@ -157,12 +155,15 @@ class FinRLEnvironment(Environment):
             reward=0.0,
         )
 
-    def step(self, action: FinRLAction) -> FinRLObservation:  # type: ignore[override]
+    def step(
+        self, action: FinRLAction, timeout_s: float | None = None, **kwargs: Any
+    ) -> FinRLObservation:
         """
         Execute a trading action in the environment.
 
         Args:
             action: FinRLAction containing the trading actions for each stock
+            timeout_s: Accepted for OpenEnv compatibility. FinRL steps synchronously.
 
         Returns:
             FinRLObservation with new state, reward, and done flag
