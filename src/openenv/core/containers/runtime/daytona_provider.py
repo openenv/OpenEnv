@@ -16,7 +16,7 @@ import shlex
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any, Callable, Dict, Iterator, Optional
 
 from ._server_config import parse_dockerfile_cmd, parse_openenv_app_field
@@ -38,6 +38,10 @@ _ENTRYPOINT_GRACE_S = 3.0
 # An explicit cmd waits up to this many grace periods (30 s) for the image's CMD
 # to exit or to take port 8000, then starts next to it.
 _ENTRYPOINT_MAX_ROUNDS = 10
+
+# Seconds to keep waiting after Daytona's own deadline for a create has passed,
+# so that its error (e.g. QueueTimeoutError) reaches the caller.
+_CREATE_DEADLINE_MARGIN_S = 15
 
 # Dockerfile written into the build context while it is uploaded.
 _BUILD_DOCKERFILE_NAME = ".openenv-daytona.Dockerfile"
@@ -212,7 +216,8 @@ class DaytonaProvider(ContainerProvider):
             public (`bool`, *optional*, defaults to `False`):
                 Expose port 8000 publicly, so the preview URL works without a token.
             resources (`daytona.v2.Resources`, *optional*):
-                Sandbox size. CPU is in cores (1 core = 2 vCPUs), memory and disk in GiB.
+                Sandbox size, e.g. `Resources(cpu=2, memory_mib=4096, disk_mib=10240)`.
+                CPU is in cores (1 core = 2 vCPUs).
             auto_stop_interval (`int`, *optional*, defaults to `15`):
                 Minutes without activity before the sandbox is deleted. `0` disables
                 the idle timeout.
@@ -233,7 +238,10 @@ class DaytonaProvider(ContainerProvider):
                 `start_container()` raises `RuntimeError`.
             create_timeout (`float`, *optional*, defaults to `300`):
                 Seconds to wait for the image to be ready and for the sandbox to start.
-                Heavy images (e.g. with Playwright/Chromium) may need more.
+                Heavy images (e.g. with Playwright/Chromium) may need more. This also
+                limits how long Daytona queues them when it has no free capacity: a
+                sandbox that has not started by then is deleted and
+                `start_container()` raises.
         """
         from daytona import Daytona, DaytonaConfig
 
@@ -530,7 +538,11 @@ class DaytonaProvider(ContainerProvider):
         Raises:
             RuntimeError: If the sandbox does not start in time, or if `cmd` is
                 given and the image's ENTRYPOINT/CMD serves port 8000.
+            daytona.v2.QueueTimeoutError: If Daytona found no free capacity for
+                the sandbox within `create_timeout`.
         """
+        from daytona.v2 import SandboxTerminalStateError
+
         if port is not None and port != 8000:
             raise ValueError(
                 f"DaytonaProvider only supports port 8000 (got {port}). "
@@ -551,6 +563,11 @@ class DaytonaProvider(ContainerProvider):
 
         # CMD parsed from Dockerfile (populated for "dockerfile:" images).
         parsed_cmd: Optional[str] = None
+
+        # Daytona queues work that finds no free capacity, for up to a day by
+        # default. This limit keeps an image build or a sandbox from starting
+        # after this call has given up.
+        create_timeout_seconds = int(self._create_timeout)
 
         if effective_image.startswith("snapshot:"):
             source = effective_image[len("snapshot:") :]
@@ -588,6 +605,7 @@ class DaytonaProvider(ContainerProvider):
                         meta["context_dir"],
                         dockerfile=_BUILD_DOCKERFILE_NAME,
                         region=self._target,
+                        create_timeout_seconds=create_timeout_seconds,
                     )
                 finally:
                     tmp_path.unlink(missing_ok=True)
@@ -609,7 +627,10 @@ class DaytonaProvider(ContainerProvider):
             source = built.id
         else:
             source = self._daytona.images.pull(
-                effective_image, region=self._target, timeout=self._create_timeout
+                effective_image,
+                region=self._target,
+                timeout=self._create_timeout,
+                create_timeout_seconds=create_timeout_seconds,
             ).id
 
         lifecycle_policy: Dict[str, Any] = {
@@ -624,21 +645,29 @@ class DaytonaProvider(ContainerProvider):
             # from the project's lifecycle defaults.
             lifecycle_policy["idle_expiry_seconds"] = -1
 
-        self._sandbox = self._daytona.create(
-            source,
-            env=effective_env_vars,
-            resources=self._resources,
-            lifecycle_policy=lifecycle_policy,
-            region=self._target,
-            wait_seconds=int(self._create_timeout),
-            **kwargs,
-        )
+        try:
+            self._sandbox = self._daytona.create(
+                source,
+                env=effective_env_vars,
+                resources=self._resources,
+                lifecycle_policy=lifecycle_policy,
+                region=self._target,
+                wait_seconds=create_timeout_seconds + _CREATE_DEADLINE_MARGIN_S,
+                create_timeout_seconds=create_timeout_seconds,
+                **kwargs,
+            )
+        except SandboxTerminalStateError as error:
+            # Daytona keeps the failed sandbox for a day and returns it again to
+            # a retry with the same name, so delete it.
+            with suppress(Exception):
+                self._daytona.delete(error.sandbox_id)
+            raise
 
         try:
             if self._sandbox.state != "started":
                 raise RuntimeError(
-                    f"Daytona sandbox {self._sandbox.id} is {self._sandbox.state}: "
-                    f"{self._sandbox.error}"
+                    f"Daytona sandbox {self._sandbox.id} did not start within "
+                    f"{create_timeout_seconds} s (state: {self._sandbox.state})."
                 )
 
             if self._public:
@@ -684,7 +713,9 @@ class DaytonaProvider(ContainerProvider):
             )
             self._preview_url = signed.url
         except Exception:
-            self.stop_container()
+            # A failed cleanup must not hide why the start failed.
+            with suppress(Exception):
+                self.stop_container()
             raise
 
         return self._preview_url

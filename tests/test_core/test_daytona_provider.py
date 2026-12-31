@@ -156,7 +156,6 @@ class _FakeSandbox:
     def __init__(self):
         self.id = "sbx_fake"
         self.state = "started"
-        self.error = None
         self.process = _FakeProcessService()
         self.ports = _FakePortsService()
         self.exec_fn = _default_exec
@@ -176,14 +175,38 @@ class _FakeImagesService:
         self.calls = []
         self.build_status = "ready"
 
-    def pull(self, image, /, *, region=None, timeout=None):
-        self.calls.append(("pull", image, {"region": region, "timeout": timeout}))
+    def pull(
+        self,
+        image,
+        /,
+        *,
+        region=None,
+        timeout=None,
+        create_timeout_seconds=None,
+    ):
+        options = {
+            "region": region,
+            "timeout": timeout,
+            "create_timeout_seconds": create_timeout_seconds,
+        }
+        self.calls.append(("pull", image, options))
         return _FakeImage(id="img_pulled")
 
-    def build_from_context(self, context, /, *, dockerfile="Dockerfile", region=None):
-        self.calls.append(
-            ("build", context, {"dockerfile": dockerfile, "region": region})
-        )
+    def build_from_context(
+        self,
+        context,
+        /,
+        *,
+        dockerfile="Dockerfile",
+        region=None,
+        create_timeout_seconds=None,
+    ):
+        options = {
+            "dockerfile": dockerfile,
+            "region": region,
+            "create_timeout_seconds": create_timeout_seconds,
+        }
+        self.calls.append(("build", context, options))
         # Captured at call time: the provider removes the file afterwards.
         context_path = pathlib.Path(context)
         self.uploaded_dockerfile = (context_path / dockerfile).read_text()
@@ -213,6 +236,8 @@ class _FakeV2Client:
         self.images = _FakeImagesService()
         self.sandbox = _FakeSandbox()
         self.create_calls = []
+        self.create_error = None
+        self.deleted = []
 
     def create(
         self,
@@ -226,11 +251,17 @@ class _FakeV2Client:
         lifecycle_policy=None,
         region=None,
         wait_seconds=60,
+        create_timeout_seconds=None,
     ):
         call = dict(locals())
         del call["self"]
         self.create_calls.append(call)
+        if self.create_error is not None:
+            raise self.create_error
         return self.sandbox
+
+    def delete(self, sandbox, /, *, timeout=60):
+        self.deleted.append(sandbox)
 
 
 class _FakeConfig:
@@ -250,12 +281,20 @@ class _FakeDaytona:
 @dataclasses.dataclass
 class _FakeResources:
     cpu: float | None = None
-    memory: float | None = None
+    memory_mib: int | None = None
 
 
 _fake_daytona = types.ModuleType("daytona")
 _fake_daytona.Daytona = _FakeDaytona
 _fake_daytona.DaytonaConfig = _FakeConfig
+
+# start_container imports this error type. Tests that raise it use the real one.
+_fake_v2 = types.ModuleType("daytona.v2")
+_fake_v2.SandboxTerminalStateError = (
+    _real_v2.SandboxTerminalStateError
+    if _real_v2
+    else type("SandboxTerminalStateError", (Exception,), {})
+)
 
 
 # ---------------------------------------------------------------------------
@@ -264,6 +303,7 @@ _fake_daytona.DaytonaConfig = _FakeConfig
 @pytest.fixture(autouse=True)
 def _install_fake_daytona(monkeypatch):
     monkeypatch.setitem(sys.modules, "daytona", _fake_daytona)
+    monkeypatch.setitem(sys.modules, "daytona.v2", _fake_v2)
 
 
 @pytest.fixture()
@@ -320,12 +360,6 @@ class TestStartContainer:
         assert provider._daytona.images.calls[0][:2] == ("pull", "echo-env:latest")
         assert _create_call(provider)["image"] == "img_pulled"
 
-    def test_pull_and_create_use_create_timeout(self):
-        p = DaytonaProvider(api_key="k", create_timeout=600)
-        p.start_container("echo-env:latest")
-        assert p._daytona.images.calls[0][2]["timeout"] == 600
-        assert _create_call(p)["wait_seconds"] == 600
-
     def test_snapshot_prefix_creates_from_image_name(self, provider):
         """'snapshot:<name>' creates from the project image of that name."""
         url = provider.start_container("snapshot:my-snap")
@@ -376,14 +410,99 @@ class TestStartContainer:
         assert p._daytona.images.calls[0][2]["region"] == "eu"
         assert _create_call(p)["region"] == "eu"
 
-    def test_sandbox_not_started_raises_and_deletes(self, provider):
-        provider._daytona.sandbox.state = "error"
-        provider._daytona.sandbox.error = "boot failed"
+
+# ---------------------------------------------------------------------------
+# Tests: create_timeout and Daytona's capacity queue
+# ---------------------------------------------------------------------------
+class TestCreateTimeout:
+    def test_bounds_the_pull_and_the_sandbox(self):
+        """create_timeout limits Daytona's queue as well as the client's wait."""
+        p = DaytonaProvider(api_key="k", create_timeout=600)
+        p.start_container("echo-env:latest")
+        options = p._daytona.images.calls[0][2]
+        assert options["timeout"] == options["create_timeout_seconds"] == 600
+        assert _create_call(p)["create_timeout_seconds"] == 600
+
+    def test_bounds_the_image_build(self, tmp_path):
+        p = DaytonaProvider(api_key="k", create_timeout=600)
+        p.start_container(_dockerfile_image(tmp_path), cmd="python serve.py")
+        assert p._daytona.images.calls[0][2]["create_timeout_seconds"] == 600
+
+    def test_client_outwaits_the_daytona_deadline(self, provider):
+        """Daytona's own error reaches the caller only if the client waits longer."""
+        provider.start_container("echo-env:latest")
+        call = _create_call(provider)
+        assert call["wait_seconds"] > call["create_timeout_seconds"] == 300
+
+    def test_queued_sandbox_raises_and_is_deleted(self, provider):
+        """create() returns the handle of a sandbox that is still waiting."""
         sandbox = provider._daytona.sandbox
-        with pytest.raises(RuntimeError, match="is error: boot failed"):
+        sandbox.state = "queued"
+        with pytest.raises(RuntimeError, match=r"within 300 s \(state: queued\)"):
             provider.start_container("echo-env:latest")
         assert sandbox.deleted
         assert provider._sandbox is None
+
+    def test_failed_cleanup_keeps_the_start_error(self, provider):
+        sandbox = provider._daytona.sandbox
+        sandbox.state = "queued"
+        sandbox.delete = MagicMock(side_effect=ConnectionError("API unreachable"))
+        with pytest.raises(RuntimeError, match="did not start"):
+            provider.start_container("echo-env:latest")
+        sandbox.delete.assert_called_once()
+
+
+@pytest.mark.skipif(_real_v2 is None, reason="daytona SDK is not installed")
+class TestCreateErrors:
+    """What create() raises, with the real SDK's error types."""
+
+    @staticmethod
+    def _queue_timeout():
+        return _real_v2.QueueTimeoutError(
+            "sbx_queued",
+            "error",
+            raw_state="failed",
+            reason="queue_timed_out",
+            operation="create",
+        )
+
+    def test_queue_timeout_surfaces_and_is_not_retried(self, provider):
+        error = provider._daytona.create_error = self._queue_timeout()
+        with pytest.raises(_real_v2.QueueTimeoutError, match="timed out in the queue"):
+            provider.start_container("echo-env:latest")
+        assert len(provider._daytona.create_calls) == 1
+        assert provider._daytona.deleted == [error.sandbox_id]
+        assert provider._sandbox is None
+
+    def test_boot_timeout_surfaces_and_deletes_the_sandbox(self, provider):
+        provider._daytona.create_error = _real_v2.SandboxTerminalStateError(
+            "sbx_slow", "error", reason="boot_timed_out", operation="create"
+        )
+        with pytest.raises(
+            _real_v2.SandboxTerminalStateError, match="boot_timed_out"
+        ) as exc_info:
+            provider.start_container("echo-env:latest")
+        assert not isinstance(exc_info.value, _real_v2.QueueTimeoutError)
+        assert provider._daytona.deleted == ["sbx_slow"]
+
+    def test_failed_cleanup_keeps_the_queue_timeout(self, provider):
+        provider._daytona.create_error = self._queue_timeout()
+        provider._daytona.delete = MagicMock(
+            side_effect=_real_v2.RequestTimeoutError("delete timed out")
+        )
+        with pytest.raises(_real_v2.QueueTimeoutError):
+            provider.start_container("echo-env:latest")
+        provider._daytona.delete.assert_called_once_with("sbx_queued")
+
+    def test_limit_exceeded_is_not_retried(self, provider):
+        """A refused create made no sandbox, so there is nothing to delete."""
+        provider._daytona.create_error = _real_v2.LimitExceededError(
+            "running quota reached", status_code=429, code="LIMIT_EXCEEDED"
+        )
+        with pytest.raises(_real_v2.LimitExceededError):
+            provider.start_container("echo-env:latest")
+        assert len(provider._daytona.create_calls) == 1
+        assert provider._daytona.deleted == []
 
 
 # ---------------------------------------------------------------------------
@@ -571,14 +690,14 @@ class TestApiKeyFromEnv:
 # ---------------------------------------------------------------------------
 class TestResources:
     def test_resources_passed_to_create(self):
-        resources = _FakeResources(cpu=4, memory=8)
+        resources = _FakeResources(cpu=4, memory_mib=8192)
         p = DaytonaProvider(api_key="k", resources=resources)
         p.start_container("echo-env:latest")
         assert _create_call(p)["resources"] is resources
 
     def test_resources_passed_for_snapshot(self):
         """v2 sizes sandboxes created from any image, snapshots included."""
-        resources = _FakeResources(cpu=4, memory=8)
+        resources = _FakeResources(cpu=4, memory_mib=8192)
         p = DaytonaProvider(api_key="k", resources=resources)
         p.start_container("snapshot:my-snap")
         assert _create_call(p)["resources"] is resources
@@ -1037,7 +1156,11 @@ class TestStartContainerWithDockerfilePrefix:
             (
                 "build",
                 str(tmp_path),
-                {"dockerfile": ".openenv-daytona.Dockerfile", "region": None},
+                {
+                    "dockerfile": ".openenv-daytona.Dockerfile",
+                    "region": None,
+                    "create_timeout_seconds": 300,
+                },
             ),
             ("get", "img_built", {"wait": "ready", "timeout": 300}),
         ]
@@ -1072,7 +1195,7 @@ class TestStartContainerWithDockerfilePrefix:
 
     def test_dockerfile_prefix_with_resources(self, tmp_path):
         """dockerfile: + resources are both forwarded."""
-        resources = _FakeResources(cpu=4, memory=8)
+        resources = _FakeResources(cpu=4, memory_mib=8192)
         p = DaytonaProvider(api_key="k", resources=resources)
         p.start_container(_dockerfile_image(tmp_path), cmd="python serve.py")
         assert _create_call(p)["resources"] is resources
@@ -1448,7 +1571,7 @@ def _real_sdk_pairs():
 # Attributes the provider reads that the fakes set in __init__.
 _FAKE_INSTANCE_ATTRIBUTES = {
     _FakeV2Client: ["images"],
-    _FakeSandbox: ["id", "state", "error", "process", "ports"],
+    _FakeSandbox: ["id", "state", "process", "ports"],
     _FakeProcessHandle: ["id"],
 }
 

@@ -182,7 +182,9 @@ provider = ACASandboxProvider(
 
 Runs the server in a Daytona cloud sandbox through the Daytona v2 API. Install
 with `pip install openenv[daytona]` (Daytona SDK 2.20 or newer). Requires the
-`DAYTONA_API_KEY` environment variable; keys created on Daytona v0 work too.
+`DAYTONA_API_KEY` environment variable; keys created on Daytona v0 work too. The
+v2 API runs on Daytona Cloud only: for a self-hosted Daytona or a custom
+`DAYTONA_API_URL`, stay on OpenEnv 1.2.1 or older with `daytona<1`.
 
 ```python
 from openenv.core.containers.runtime.daytona_provider import DaytonaProvider
@@ -202,6 +204,11 @@ keeps running, it is used as the server. Pass `cmd=` to start the server from an
 image whose `CMD` does something else: `cmd` starts once the `CMD` exits, or
 after 30 seconds next to a `CMD` that keeps running without using port 8000. If
 the `CMD` serves port 8000 itself, `start_container()` raises `RuntimeError`.
+
+When Daytona has no free capacity, the image build and the sandbox wait in a
+queue. `create_timeout` (default `300` seconds) limits that wait: a sandbox that
+has not started by then is deleted, and `start_container()` raises, for example
+`daytona.v2.QueueTimeoutError`.
 
 A sandbox is deleted after `auto_stop_interval` idle minutes (default `15`,
 `0` disables) or `max_lifetime_seconds` after creation (default `86400`),
