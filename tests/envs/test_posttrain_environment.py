@@ -2038,6 +2038,39 @@ def test_queued_old_submit_cannot_cancel_new_score(env, api, monkeypatch):
         release.set()
 
 
+@pytest.mark.parametrize(
+    "tool", ["budget", "jobs_status", "jobs_wait", "jobs_cancel", "jobs_logs"]
+)
+def test_tool_read_during_reset(env, api, monkeypatch, tool):
+    env.reset(task_id="t0_artifact", episode_id="old")
+    source = submit_job(env)["job_id"]
+    api.finish(source, logs=["training complete"])
+    old = env._broker
+    original = env._call
+
+    def reset_after_admission(fn, ownership=None):
+        def read():
+            env.reset(task_id="t0_arithmetic_format", episode_id="new")
+            return fn()
+
+        return original(read, ownership)
+
+    monkeypatch.setattr(env, "_call", reset_after_admission)
+    arguments = {} if tool == "budget" else {"job_id": source}
+    data, _ = call(env, tool, **arguments)
+    assert "error" not in data
+    if tool == "jobs_logs":
+        assert data["logs"] == "training complete"
+    else:
+        assert data["remaining_usd"] == old.remaining_micro_usd() / 1e6
+        if tool == "budget":
+            assert data["budget_usd"] == TASKS["t0_artifact"].budget_usd
+        else:
+            assert data["artifact"]["uri"] == f"openenv-artifact://old/{source}/outputs"
+    assert env.state.episode_id == "new" and env.state.step_count == 0
+    assert not env._broker.jobs
+
+
 @pytest.mark.parametrize("tool", ["jobs_submit", "dev_evaluate"])
 def test_tool_result_keeps_old_budget_after_reset(env, api, monkeypatch, tool):
     env.reset(task_id="t0_artifact", episode_id="old")
