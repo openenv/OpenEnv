@@ -28,6 +28,17 @@ def _make_env():
 class TestResetSeed:
     """reset(seed=...) must make the fire reproducible."""
 
+    def test_starting_fires_are_distinct(self):
+        env = _make_env()
+        # Both initial draws for this seed land on the same cell.
+        first = env.reset(seed=13)
+        assert first.burning_count == first.grid.count(2) == 2
+        assert env.reset(seed=13).grid == first.grid
+
+    def test_starting_fires_are_limited_by_grid_size(self):
+        env = WildfireEnvironment(width=2, height=2, init_sources=5)
+        assert env.reset(seed=0).grid == [2, 2, 2, 2]
+
     @staticmethod
     def _observations_after_seed(env, seed, steps=3):
         """One seeded reset, `steps` waits, then one unseeded reset."""

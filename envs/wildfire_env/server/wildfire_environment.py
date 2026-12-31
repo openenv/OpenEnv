@@ -156,13 +156,20 @@ class WildfireEnvironment(Environment):
             1.0, max(0.0, self.init_humidity + self.rng.uniform(-0.05, 0.05))
         )
 
-        # Place initial fires
-        for _ in range(self.init_sources):
+        # Keep the original coordinate draws so seeds without collisions replay
+        # the same fires and consume the same amount of randomness.
+        collisions = 0
+        for _ in range(min(self.init_sources, len(grid))):
             x = self.rng.randrange(w)
             y = self.rng.randrange(h)
             i = idx(x, y, w)
-            # Safety check: ensure index is within grid bounds
-            if 0 <= i < len(grid):
+            if grid[i] == 2:
+                collisions += 1
+            grid[i] = 2
+
+        if collisions:
+            fuel = [i for i, cell in enumerate(grid) if cell == 1]
+            for i in self.rng.sample(fuel, collisions):
                 grid[i] = 2
 
         # Initialize burn timers before creating state
