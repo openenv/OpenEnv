@@ -125,6 +125,12 @@ def test_model_text_is_never_executed(tmp_path):
     [
         ("The mean is 4.\nAnswer: 4.5", "4.5"),
         ("Final answer: **Paris**", "Paris"),
+        ("Answer: 41. Final answer: 42", "42"),
+        ("Answer: 41. _Final answer_: 42", "42"),
+        ("Answer: 41. __Final answer:__ 42", "42"),
+        ("Answer: key_Final answer: keep", "key_Final answer: keep"),
+        ("Final answer: 41; correction, FINAL ANSWER：\n\n42", "42"),
+        ("Answer: keep the word answer: here", "keep the word answer: here"),
         ("so \\boxed{\\text{yes}}", "yes"),
         ("<think>Answer: 1</think>Answer: 2", "2"),
         ("<think>never closed Answer: 1", None),
@@ -135,6 +141,12 @@ def test_model_text_is_never_executed(tmp_path):
 )
 def test_extract_answer(text, expected):
     assert extract_answer(text) == expected
+
+
+def test_grade_corrected_answer():
+    candidate = extract_answer("Answer: 41. Final answer: 42")
+    assert grading.grade_answer(row(answer="42"), candidate)[0] == 1.0
+    assert grading.grade_answer(row(answer="41"), candidate)[0] == 0.0
 
 
 # --- Tasks -------------------------------------------------------------------------------------
