@@ -23,6 +23,7 @@ is never forwarded, and that it never enters the capture graph.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -197,6 +198,82 @@ def test_completion_that_reaches_max_tokens_is_forwarded(app_and_engine):
     assert response.json()["choices"][0]["finish_reason"] == "length"
     assert session.budget_stop_count == 0
     assert session.graph.stats()["n_turns"] == 1
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_responses_reports_the_output_cap_without_losing_the_turn(
+    app_and_engine, stream
+):
+    app, engine = app_and_engine
+    session = app.state.registry.create(max_model_calls=17)
+    engine.completion = _cut_at(16)
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/responses",
+            headers={"Authorization": f"Bearer {session.session_id}"},
+            json={
+                "model": "test-model",
+                "input": "hi",
+                "max_output_tokens": 16,
+                "stream": stream,
+            },
+        )
+
+    assert response.status_code == 200
+    assert session.budget_stop_count == 0
+    assert session.graph.stats()["n_turns"] == 1
+    if stream:
+        events = [
+            json.loads(line[6:])
+            for line in response.text.splitlines()
+            if line.startswith("data: ")
+        ]
+        assert events[-1]["type"] == "response.incomplete"
+        payload = events[-1]["response"]
+        done = next(e for e in events if e["type"] == "response.output_item.done")
+        assert done["item"] == payload["output"][0]
+    else:
+        payload = response.json()
+    assert payload["status"] == "incomplete"
+    assert payload["incomplete_details"] == {"reason": "max_output_tokens"}
+    assert payload["output"][0]["status"] == "incomplete"
+    assert payload["output"][0]["content"][0]["text"] == "partial"
+    assert payload["usage"]["output_tokens"] == 16
+
+
+@pytest.mark.parametrize(
+    "delta, statuses",
+    [
+        ({"content": "partial"}, ["completed", "incomplete"]),
+        ({"tool_calls": [{"index": 0, "id": "call_1"}]}, ["completed"]),
+    ],
+)
+def test_responses_keeps_finished_items_and_trailing_usage_at_the_output_cap(
+    delta, statuses
+):
+    from openenv.core.harness.capture.dialects.openai_responses import (
+        ResponsesStreamState,
+    )
+
+    state = ResponsesStreamState("test-model")
+    events = state.process_chunk(
+        {"choices": [{"delta": {"reasoning_content": "done"}}]}, is_first=True
+    )
+    events += state.process_chunk(
+        {"choices": [{"delta": delta, "finish_reason": "length"}]}
+    )
+    # Items already sent to the client cannot change during finalization.
+    events = json.loads(json.dumps(events))
+    events += state.process_chunk({"choices": [], "usage": {"completion_tokens": 16}})
+    events += state.finalize()
+
+    response = events[-1]["response"]
+    assert events[-1]["type"] == "response.incomplete"
+    assert response["usage"]["output_tokens"] == 16
+    assert [item["status"] for item in response["output"]] == statuses
+    assert [
+        e["item"] for e in events if e["type"] == "response.output_item.done"
+    ] == response["output"]
 
 
 @pytest.mark.parametrize(
