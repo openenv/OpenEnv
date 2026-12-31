@@ -50,7 +50,7 @@ def parse_number(text: str, convert_percent: bool = True) -> Optional[float]:
     - Percentages: "20.9%", "20.9 %"
     - Fractions: "1/2", "3/4"
     - Thousands separators: "1,234.56"
-    - Negative numbers in parens: "(100)"
+    - Negative numbers in parens: "(100)", "(5.2%)", "(5.2)%"
 
     Args:
         text: String to parse
@@ -77,6 +77,8 @@ def parse_number(text: str, convert_percent: bool = True) -> Optional[float]:
         # Handle percentage (including LaTeX escaped \%)
         if "%" in text or "\\%" in text:
             text = text.replace("\\%", "").replace("%", "").strip()
+            if text.startswith("(") and text.endswith(")"):
+                text = "-" + text[1:-1]
             if convert_percent:
                 return float(text.replace(",", "")) / 100
             else:
