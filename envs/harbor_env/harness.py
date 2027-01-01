@@ -375,9 +375,14 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
     Args:
         server_url (`str`):
             Root of a running `harbor_env` server, e.g. `http://localhost:8000`. Several roots,
-            comma-separated, spread rollouts over several servers of the same dataset: each new
-            session goes to the server with the fewest sessions open from this process, the next
-            in turn on a tie. Task metadata comes from the first.
+            comma-separated, spread rollouts over servers of the same dataset. By default, each
+            new session goes to the server with the fewest open sessions from this factory.
+            Ties rotate. Task metadata comes from the first server.
+        server_capacities (`list[int]`, *optional*):
+            One positive session limit per URL, in order. For example, pass `[1, 3]` for two
+            dedicated servers with `MAX_CONCURRENT_ENVS` set to 1 and 3. The factory minimizes
+            `(open_sessions + 1) / capacity`. These are routing hints. Other factories' sessions
+            are invisible and each server still enforces its own limit.
         split (`str`, *optional*):
             Which dataset the server should draw tasks from. Defaults to the server's first.
         llm_url (`str`, *optional*):
@@ -424,6 +429,7 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
         self,
         server_url: str,
         *,
+        server_capacities: list[int] | None = None,
         split: str = "",
         llm_url: str = "",
         model: str = "",
@@ -449,6 +455,16 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
         if not all(self.server_urls):
             raise ValueError("server_url contains an empty server URL")
         self.server_url = self.server_urls[0]
+        if server_capacities is not None and (
+            len(server_capacities) != len(self.server_urls)
+            or any(type(c) is not int or c <= 0 for c in server_capacities)
+        ):
+            raise ValueError(
+                "server_capacities must contain one positive integer per server URL"
+            )
+        self._server_capacities = (
+            tuple(server_capacities) if server_capacities is not None else None
+        )
         # Rollouts on a slower server last longer, so handing servers out in turn piles sessions up
         # there. Counting open sessions here is enough: one process creates all of them.
         self._open = [0] * len(self.server_urls)
@@ -535,7 +551,18 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
         with _servers_lock:
             n = len(self.server_urls)
             first = self._next_server
-            i = min(range(n), key=lambda k: (self._open[k], (k - first) % n))
+            # Count the incoming session too. A server with room scores at most one,
+            # while an already full server scores above one.
+            capacities = self._server_capacities
+            i = min(
+                range(n),
+                key=lambda k: (
+                    (self._open[k] + 1) / capacities[k]
+                    if capacities is not None
+                    else self._open[k],
+                    (k - first) % n,
+                ),
+            )
             self._next_server = (i + 1) % n
             self._open[i] += 1
         try:
