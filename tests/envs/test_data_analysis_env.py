@@ -108,6 +108,10 @@ def test_grade_answer(task, candidate, reward):
         (row(answer="7.101150e-116", reward_mode="numeric"), "0", 0.0),
         (row(answer="0.04", reward_mode="numeric", atol=0.05), "-0.01", 0.0),
         (row(answer="0.04, 2", reward_mode="list", atol=0.05), "-0.01, 2", 0.0),
+        # A gold equal to atol gets the same rule.
+        (row(answer="0.05", reward_mode="numeric", atol=0.05), "0", 0.0),
+        (row(answer="0.001", reward_mode="numeric", atol=0.001), "0", 0.0),
+        (row(answer="0.05, 2", reward_mode="list", atol=0.05), "0, 2", 0.0),
         # Still accepted: same labels, reordered, within tolerance, or a zero gold.
         (row(answer="hot=80, cold=320"), "cold=320, hot=80", 1.0),
         (row(answer="Phase 1, 45.48"), "phase 1, 45.4801", 1.0),
@@ -122,6 +126,18 @@ def test_grade_answer(task, candidate, reward):
             "Age mean: 29.7, Fare median: 14.45",
             1.0,
         ),
+        # Reordered items with reworded labels still pair up.
+        (
+            row(answer="deceased: 8, 8 survived", reward_mode="list"),
+            "8 survived, 8 deceased",
+            1.0,
+        ),
+        (
+            row(answer="male: 1584, female: 1584", reward_mode="list"),
+            "female: 1584, 1584 male",
+            1.0,
+        ),
+        (row(answer="0.05", reward_mode="numeric", atol=0.05), "0.05", 1.0),
         # A percent answer for a small fractional gold still passes the bridge.
         (row(answer="0.04", reward_mode="numeric", atol=0.05), "4", 1.0),
         # A hyphen between numbers is a separator, not a minus sign.

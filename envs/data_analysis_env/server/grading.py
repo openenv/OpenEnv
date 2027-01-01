@@ -58,8 +58,8 @@ def _words(text: str, grader) -> list:
 
 
 def _close(gold: float, cand: float, atol: float, rtol: float, grader) -> bool:
-    # An atol wider than a nonzero gold would accept 0, so use rtol alone there.
-    if 0 < abs(gold) < atol:
+    # An atol as wide as a nonzero gold would accept 0, so use rtol alone there.
+    if 0 < abs(gold) <= atol:
         return abs(gold - cand) <= rtol * abs(gold)
     return grader._num_close(gold, cand, atol, rtol)
 
@@ -111,7 +111,7 @@ def _strict_grade(grader, r: dict):
     if result.method in ("numeric", "numeric_scaled"):
         g, c = grader._to_float(gold), grader._to_float(cand)
         scaled = (c * 100, c / 100) if result.method == "numeric_scaled" else ()
-        if 0 < abs(g) < atol and not any(
+        if 0 < abs(g) <= atol and not any(
             _close(g, x, atol, rtol, grader) for x in (c, *scaled)
         ):
             result = grader.GradeResult(0.0, "miss")
@@ -128,7 +128,11 @@ def _strict_grade(grader, r: dict):
         gl = [x.strip() for x in re.split(sep, gold) if x.strip()]
         cl = [x.strip() for x in re.split(sep, cand) if x.strip()]
         scaled = result.method == "numeric_scaled"
-        pairings = ((gl, cl), (sorted(gl, key=str.lower), sorted(cl, key=str.lower)))
+
+        def key(item):
+            return _words(item, grader), _numbers(item, grader)
+
+        pairings = ((gl, cl), (sorted(gl, key=key), sorted(cl, key=key)))
         if len(gl) != len(cl) or not any(
             all(_item_match(g, c, atol, rtol, grader, scaled) for g, c in zip(gs, cs))
             for gs, cs in pairings
