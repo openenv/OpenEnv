@@ -174,6 +174,30 @@ class ContainerProvider(ABC):
         return None
 
 
+def _docker_health_ready(base_url: str, timeout_s: float) -> bool:
+    """Share one readiness budget between health probes and retry delays."""
+    import time
+
+    import requests
+
+    deadline = time.monotonic() + timeout_s
+    proxies = {"http": None, "https": None}
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            response = requests.get(
+                f"{base_url}/health", timeout=min(2.0, remaining), proxies=proxies
+            )
+            if response.status_code == 200:
+                return time.monotonic() <= deadline
+        except requests.RequestException:
+            pass
+
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(0.5, remaining))
+    return False
+
+
 class LocalDockerProvider(ContainerProvider):
     """
     Container provider for local Docker daemon.
@@ -346,26 +370,8 @@ class LocalDockerProvider(ContainerProvider):
         Raises:
             TimeoutError: If container doesn't become ready.
         """
-        import time
-
-        import requests
-
-        start_time = time.time()
-        health_url = f"{base_url}/health"
-
-        # Bypass proxy for localhost to avoid proxy issues
-        proxies = {"http": None, "https": None}
-
-        while time.time() - start_time < timeout_s:
-            try:
-                response = requests.get(health_url, timeout=2.0, proxies=proxies)
-                if response.status_code == 200:
-                    return
-            except requests.RequestException:
-                pass
-
-            time.sleep(0.5)
-
+        if _docker_health_ready(base_url, timeout_s):
+            return
         raise TimeoutError(
             f"Container at {base_url} did not become ready within {timeout_s}s"
         )
@@ -597,26 +603,8 @@ class DockerSwarmProvider(ContainerProvider):
         so this only verifies that at least one replica is responding. Some
         replicas may still be starting when this returns.
         """
-        import time
-
-        import requests
-
-        deadline = time.time() + timeout_s
-        health_url = f"{base_url}/health"
-
-        # Bypass proxy for localhost to avoid proxy issues
-        proxies = {"http": None, "https": None}
-
-        while time.time() < deadline:
-            try:
-                response = requests.get(health_url, timeout=2.0, proxies=proxies)
-                if response.status_code == 200:
-                    return
-            except requests.RequestException:
-                pass
-
-            time.sleep(0.5)
-
+        if _docker_health_ready(base_url, timeout_s):
+            return
         raise TimeoutError(
             f"Swarm service at {base_url} did not become ready within {timeout_s}s"
         )
