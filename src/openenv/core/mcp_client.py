@@ -62,9 +62,11 @@ from pydantic import ConfigDict
 
 from .client_types import StepResult
 from .env_client import EnvClient
+from .env_server.exceptions import SessionCapacityError
 from .env_server.mcp_types import (
     CallToolAction,
     CallToolObservation,
+    JsonRpcErrorCode,
     ListToolsAction,
     ListToolsObservation,
     Tool,
@@ -207,18 +209,43 @@ class MCPClientBase(EnvClient[Any, Observation, State]):
     ) -> Dict[str, Any]:
         """Send a JSON-RPC request to HTTP /mcp and return parsed JSON response."""
         client = await self._get_http_client()
+        request_id = self._next_request_id()
         response = await client.post(
             self._production_mcp_url(),
             json={
                 "jsonrpc": "2.0",
                 "method": method,
                 "params": params or {},
-                "id": self._next_request_id(),
+                "id": request_id,
             },
             timeout=self._message_timeout,
         )
         response.raise_for_status()
-        return response.json()
+        data = response.json()
+        if method == "openenv/session/create" and "error" in data:
+            error = data["error"] if isinstance(data["error"], dict) else {}
+            message = error.get("message", "unknown error")
+            failure = RuntimeError(f"Failed to create MCP session: {message}")
+
+            # SERVER_ERROR also covers factory failures. Only a matching create
+            # response with full session counts identifies a capacity refusal.
+            counts = error.get("data")
+            if (
+                data.get("jsonrpc") == "2.0"
+                and type(data.get("id")) is int
+                and data["id"] == request_id
+                and "result" not in data
+                and isinstance(counts, dict)
+                and isinstance(error.get("message"), str)
+                and type(error.get("code")) is int
+                and error["code"] == JsonRpcErrorCode.SERVER_ERROR
+                and counts.keys() == {"active_sessions", "max_sessions"}
+            ):
+                active, limit = counts["active_sessions"], counts["max_sessions"]
+                if type(active) is int and type(limit) is int and active >= limit > 0:
+                    raise failure from SessionCapacityError(active, limit, message)
+            raise failure
+        return data
 
     async def _connect_async(self) -> EnvClient:
         """
@@ -268,10 +295,6 @@ class MCPClientBase(EnvClient[Any, Observation, State]):
                 return self._production_session_id
 
             data = await self._production_mcp_request("openenv/session/create")
-            if "error" in data:
-                message = data.get("error", {}).get("message", "unknown error")
-                raise RuntimeError(f"Failed to create MCP session: {message}")
-
             session_id = data.get("result", {}).get("session_id")
             if not session_id:
                 raise RuntimeError("Failed to create MCP session: missing session_id")
@@ -509,7 +532,9 @@ class MCPToolClient(MCPClientBase):
             The tool's result. The type depends on the tool being called.
 
         Raises:
-            `RuntimeError`: If the server returns an error response.
+            `RuntimeError`: If the server returns an error response. When the server refuses
+                to create a session at capacity, the cause is a `SessionCapacityError` with
+                `active_sessions` and `max_sessions`.
 
         Examples:
 

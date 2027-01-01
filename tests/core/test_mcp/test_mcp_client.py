@@ -10,10 +10,13 @@ These tests verify the MCPToolClient class functionality including:
 4. Error handling for tool failures
 """
 
+import json
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from openenv.core.client_types import StepResult
+from openenv.core.env_server.exceptions import SessionCapacityError
 from openenv.core.env_server.mcp_types import (
     CallToolAction,
     CallToolObservation,
@@ -231,6 +234,78 @@ class TestMCPClientBase:
 
 class TestMCPToolClient:
     """Tests for MCPToolClient class."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("method", "id_offset", "details", "is_capacity"),
+        [
+            (
+                "openenv/session/create",
+                0,
+                {"active_sessions": 3, "max_sessions": 3},
+                True,
+            ),
+            (
+                "openenv/session/create",
+                1,
+                {"active_sessions": 3, "max_sessions": 3},
+                False,
+            ),
+            ("openenv/session/create", 0, {"factory_name": "example"}, False),
+            (
+                "openenv/session/create",
+                0,
+                {"active_sessions": 1, "max_sessions": 3},
+                False,
+            ),
+            (
+                "openenv/session/create",
+                0,
+                {"active_sessions": True, "max_sessions": 1},
+                False,
+            ),
+            ("openenv/session/create", 0, None, False),
+            ("tools/call", 0, {"active_sessions": 3, "max_sessions": 3}, False),
+        ],
+    )
+    async def test_session_capacity_cause(
+        self, method, id_offset, details, is_capacity
+    ):
+        """Only a matching session refusal should expose the server's counts."""
+        client = MCPToolClient(base_url="http://test")
+        session_id = "existing" if method == "tools/call" else None
+        client._production_session_id = session_id
+        requests = []
+
+        def respond(request):
+            payload = json.loads(request.content)
+            requests.append(payload["method"])
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": payload["id"] + id_offset,
+                    "error": {"code": -32000, "message": "busy", "data": details},
+                },
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+            client._http_client = http
+            with pytest.raises(RuntimeError) as exc:
+                await client.call_tool("echo")
+
+        assert requests == [method]
+        assert client._production_session_id == session_id
+        if session_id is None:
+            assert str(exc.value) == "Failed to create MCP session: busy"
+        else:
+            assert str(exc.value) == "Tool 'echo' failed: busy"
+        cause = exc.value.__cause__
+        if is_capacity:
+            assert isinstance(cause, SessionCapacityError)
+            assert (cause.active_sessions, cause.max_sessions) == (3, 3)
+        else:
+            assert cause is None
 
     @pytest.mark.asyncio
     async def test_call_tool_success(self, mock_tools):
