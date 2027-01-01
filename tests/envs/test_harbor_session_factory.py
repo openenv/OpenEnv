@@ -492,6 +492,49 @@ def test_each_session_gets_its_own_client():
     assert a._env is not f._env, "nor share the factory's metadata client"
 
 
+def test_concurrent_rollouts_wait_for_the_prompt_index(monkeypatch):
+    """A second rollout must not reject a valid prompt while the first builds the index."""
+    import pickle
+    from concurrent.futures import ThreadPoolExecutor, wait
+    from threading import Event
+    from unittest.mock import Mock
+
+    factory = harness.HarborSessionFactory("http://a,http://b", split="train-split")
+    # A spawned rollout worker can start with a cold factory.
+    factory = pickle.loads(pickle.dumps(factory))
+    factory._env = Mock(wraps=FakeEnv())
+    indexing = Event()
+    resume = Event()
+    instruction_id = harness.instruction_id
+
+    def pause_indexing(text):
+        if text == "first task" and not indexing.is_set():
+            indexing.set()
+            assert resume.wait(5)
+        return instruction_id(text)
+
+    def create(text):
+        session = factory.create(text)
+        try:
+            return session._task_index
+        finally:
+            session.close()
+
+    monkeypatch.setattr(harness, "instruction_id", pause_indexing)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(create, "first task")
+        try:
+            assert indexing.wait(5)
+            second = pool.submit(create, "second task")
+            # Give a reader of a partially built index a chance to finish early.
+            wait([second], timeout=0.2)
+        finally:
+            resume.set()
+        assert (first.result(), second.result()) == (0, 1)
+    factory._env.get_task_range.assert_called_once()
+    assert factory._open == [0, 0]
+
+
 def test_a_new_session_goes_to_the_server_with_the_fewest_open():
     """Rollouts on a slower server last longer. Handed out in turn, sessions piled up there until it
     ran out of env slots while the other servers had room."""

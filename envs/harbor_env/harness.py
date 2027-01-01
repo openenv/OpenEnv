@@ -495,6 +495,9 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
         self._max_message_size_mb = max_message_size_mb
         self._env: HarborEnv | None = None
         self._split = split
+        # TRL's rollout threads share one factory. Keep metadata I/O out of _servers_lock
+        # so loading one dataset never blocks another factory's slot allocation or release.
+        self._tasks_lock = threading.Lock()
         self._by_instruction: dict[str, int] = {}
         self._tasks: list[dict[str, Any]] = []
 
@@ -509,11 +512,17 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
         The task list and the instruction map are kept: they are plain data, they cost a round trip to
         rebuild, and the child needs the same mapping the parent's dataset was built from.
         """
-        state = dict(self.__dict__)
+        with self._tasks_lock:
+            state = dict(self.__dict__)
+        del state["_tasks_lock"]
         state["_env"] = None
         state["_open"] = [0] * len(self.server_urls)
         state["_next_server"] = 0
         return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._tasks_lock = threading.Lock()
 
     # Built lazily so it is created in whichever process actually uses it, and dropped on pickling by
     # `__getstate__` above.
@@ -554,7 +563,9 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
 
     def tasks(self) -> list[dict[str, Any]]:
         """The tasks this factory can run, fetched once from the server."""
-        if not self._tasks:
+        with self._tasks_lock:
+            if self._tasks:
+                return self._tasks
             env = self._client()
             total = env.num_tasks(self._split)
             if self._indices is not None:
@@ -566,17 +577,13 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
                 # Normalised the same way as the range branch below: `get_task` returns a
                 # `HarborTaskRef` model while `get_task_range` returns dicts, and everything after
                 # this point does `task.get(...)`.
-                self._tasks = [
-                    _as_dict(env.get_task(self._split, i)) for i in self._indices
-                ]
+                tasks = [_as_dict(env.get_task(self._split, i)) for i in self._indices]
             else:
                 stop = min(total, self._num_tasks) if self._num_tasks else total
-                self._tasks = [
-                    _as_dict(t) for t in env.get_task_range(self._split, 0, stop)
-                ]
+                tasks = [_as_dict(t) for t in env.get_task_range(self._split, 0, stop)]
             self._by_instruction = {}
             collisions: dict[str, int] = {}
-            for i, task in enumerate(self._tasks):
+            for i, task in enumerate(tasks):
                 key = instruction_id(task.get("instruction") or "")
                 index = int(task.get("index", i))
                 if key in self._by_instruction:
@@ -593,7 +600,9 @@ class HarborSessionFactory(ResourceSessionFactory[HarborSession]):
                     "through prompt lookup; the first occurrence wins",
                     sum(collisions.values()) - len(collisions),
                 )
-        return self._tasks
+            # Publish only after all prompts can be resolved, even if indexing raises.
+            self._tasks = tasks
+            return self._tasks
 
     def prompt_rows(self) -> list[dict[str, Any]]:
         """Dataset rows for a trainer: the instruction as the prompt, plus columns worth logging.
