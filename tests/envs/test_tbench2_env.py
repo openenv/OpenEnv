@@ -550,6 +550,42 @@ class _FakeContainer:
         return 0, self.exec_output
 
 
+class _LocalShellContainer(_FakeContainer):
+    """Runs exec payloads in a local bash, so shell quoting is exercised for real."""
+
+    def exec_run(self, cmd, workdir=None, stdout=True, stderr=True):
+        result = subprocess.run(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30
+        )
+        return result.returncode, result.stdout
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "cat > a.txt << 'EOF'\nhello\nEOF\ntouch leaked\n",
+        "it's $HOME `id` \\n %s\n",
+        "no trailing newline",
+        "",
+    ],
+)
+def test_docker_write_file_keeps_content_exact(tmp_path: Path, content: str):
+    env = Tbench2DockerEnvironment()
+    env._container = _LocalShellContainer()
+    env._task_dir = tmp_path
+    env._workdir = str(tmp_path)
+    # The server module imports its models as `tbench2_env.models`, so use its class.
+    action = tbench2_env_environment.Tbench2Action(
+        action_type="write_file", file_path="setup.sh", content=content
+    )
+
+    observation = env.step(action)
+
+    assert observation.success, observation.error
+    assert (tmp_path / "setup.sh").read_bytes() == content.encode()
+    assert [p.name for p in tmp_path.iterdir()] == ["setup.sh"]
+
+
 def _tar_names(data: bytes) -> list[str]:
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         return tar.getnames()
