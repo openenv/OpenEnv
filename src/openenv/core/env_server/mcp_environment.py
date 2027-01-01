@@ -84,6 +84,10 @@ MCP_TOOL_CALL_TIMEOUT = 30.0
 VALID_MODES = {"production", "simulation"}
 
 
+class _ToolRaisedTimeout(Exception):
+    """Wraps a TimeoutError raised inside a tool so it isn't read as timeout_s expiring."""
+
+
 def get_server_tools(mcp_server: Any) -> Dict[str, Any]:
     """
     Get tools from a FastMCP server.
@@ -351,6 +355,12 @@ class MCPEnvironment(Environment):
         """
         Decorator for registering mode-aware tools.
 
+        Tools run under `timeout_s` (default `MCP_TOOL_CALL_TIMEOUT`). Sync tools run
+        in a worker thread, so they must not rely on thread-affine state (for example
+        a `sqlite3` connection created on another thread). A sync tool that times out
+        keeps running in its thread until it returns, because threads cannot be
+        cancelled.
+
         Args:
             mode: Optional mode for the tool ("production" or "simulation").
                 If None, tool is available in all modes.
@@ -533,11 +543,22 @@ class MCPEnvironment(Environment):
                 func = mode_info[None]
             elif current_mode in mode_info:
                 func = mode_info[current_mode]
-            try:
+
+            async def invoke():
                 if inspect.iscoroutinefunction(func):
-                    result = await func(**action.arguments)
+                    call = func(**action.arguments)
                 else:
-                    result = func(**action.arguments)
+                    call = asyncio.to_thread(func, **action.arguments)
+                try:
+                    return await call
+                except (asyncio.TimeoutError, TimeoutError) as e:
+                    # A timeout raised by the tool itself (socket, HTTP client)
+                    # is an execution error, not the MCP timeout_s expiring.
+                    # On Python 3.11+ both are the builtin TimeoutError.
+                    raise _ToolRaisedTimeout() from e
+
+            try:
+                result = await asyncio.wait_for(invoke(), timeout=timeout)
                 return CallToolObservation(
                     tool_name=tool_name,
                     result=CallToolResult(
@@ -548,7 +569,18 @@ class MCPEnvironment(Environment):
                         is_error=False,
                     ),
                 )
+            except asyncio.TimeoutError:
+                return CallToolObservation(
+                    tool_name=tool_name,
+                    result=None,
+                    error=ToolError(
+                        error_type=ToolErrorType.TIMEOUT,
+                        message=f"Tool '{tool_name}' timed out after {timeout} seconds",
+                    ),
+                )
             except Exception as e:
+                if isinstance(e, _ToolRaisedTimeout):
+                    e = e.__cause__
                 return CallToolObservation(
                     tool_name=tool_name,
                     result=None,
