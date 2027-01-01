@@ -1,0 +1,2117 @@
+# OpenEnv: Agentic Execution Environments: Environments (part 5 of 6)
+
+## Environments
+
+- [Reasoning Gym](https://openenv.github.io/OpenEnv/v1.2.0/environments/reasoning_gym.md): An OpenEnv environment that integrates the Reasoning Gym library to provide single-step reasoning tasks.
+- [Spatial-Gym](https://openenv.github.io/OpenEnv/v1.2.0/environments/spatial_gym.md): Spatial-Gym turns the SPaRC grid puzzles into a step-by-step environment.
+- [τ²-bench](https://openenv.github.io/OpenEnv/v1.2.0/environments/tau2.md): τ²-bench as an OpenEnv environment.
+- [TBench2](https://openenv.github.io/OpenEnv/v1.2.0/environments/tbench2.md): OpenEnv wrapper for Terminal-Bench 2 tasks.
+- [ThinkingBox](https://openenv.github.io/OpenEnv/v1.2.0/environments/thinkingbox.md): ThinkingBox is an agentic harness for defining isolated MCP tool environments, creating stateful scenarios and test cases, running an LLM agent with simulated-user interaction, and evaluating the…
+- [Unity](https://openenv.github.io/OpenEnv/v1.2.0/environments/unity.md): OpenEnv wrapper for Unity ML-Agents environments.
+- [Wildfire](https://openenv.github.io/OpenEnv/v1.2.0/environments/wildfire.md): A wildfire-control simulation for reinforcement learning.
+- [Agent World Model](https://openenv.github.io/OpenEnv/v1.2.0/environments/agent_world_model.md): AgentWorldModel-1K is a synthetic agentic environment suite containing 1,000 tool-use environments with 10,000 tasks for large-scale RL training.
+- [Pelican SVG](https://openenv.github.io/OpenEnv/v1.2.0/environments/pelican_svg.md): Blind vector drawing, scored.
+- [Post-training](https://openenv.github.io/OpenEnv/v1.2.0/environments/posttrain.md): `posttrain_env` is an MCP environment where the agent post-trains a model on HF Jobs.
+
+### Reasoning Gym
+https://openenv.github.io/OpenEnv/v1.2.0/environments/reasoning_gym.md
+
+# Reasoning Gym Environment
+
+An OpenEnv environment that integrates the [Reasoning Gym](https://github.com/open-thought/reasoning-gym) library to provide single-step reasoning tasks. Each episode presents one question from a configurable dataset, the agent submits an answer, and receives a score.
+
+## Quick Start
+
+The simplest way to use the Reasoning Gym environment is through the `ReasoningGymEnv` class:
+
+```python
+from reasoning_gym_env import ReasoningGymAction, ReasoningGymEnv
+
+try:
+    # Create environment from Docker image
+    env = ReasoningGymEnv.from_docker_image("reasoning_gym-env:latest").sync()
+
+    # Create a dataset with 10 leg_counting questions
+    result = env.reset(
+        dataset_name='leg_counting',
+        seed=42,
+        size=10
+    )
+    print(f"Question: {result.observation.question}")
+    # Question: "How many legs does a cat have?"
+
+    # Submit answer
+    result = env.step(ReasoningGymAction(answer="4"))
+    print(f"Score: {result.observation.score}")  # 1.0 (correct)
+    print(f"Correct answer: {result.observation.correct_answer}")  # "4"
+    print(f"Reward: {result.reward}")  # 1.0
+    print(f"Done: {result.done}")  # True (single-step episodes)
+
+    # Access dataset metadata if available
+    if result.observation.dataset_metadata:
+        print(f"Metadata: {result.observation.dataset_metadata}")  # Dataset-specific info
+
+    # Get next question from same dataset
+    result = env.reset()  # No params = reuse dataset
+    print(f"Next question: {result.observation.question}")
+
+    # Note: First reset() without params creates a default leg_counting dataset
+    # with seed=42 and size=1000 for reproducible, out-of-the-box functionality
+
+finally:
+    # Always clean up
+    env.close()
+```
+
+That's it! The `ReasoningGymEnv.from_docker_image()` method handles:
+
+- Starting the Docker container
+- Waiting for the server to be ready
+- Connecting to the environment
+- Container cleanup when you call `close()`
+
+## Building the Docker Image
+
+Before using the environment, you need to build the Docker image:
+
+```bash
+# From the reasoning_gym_env directory
+docker build -t reasoning_gym-env:latest -f server/Dockerfile .
+```
+
+## Deploying to Hugging Face Spaces
+
+From `envs/reasoning_gym_env/`, run `openenv push` (or `openenv push --repo-id my-org/reasoning-gym-env`). See the [`openenv push` reference](https://openenv.github.io/OpenEnv/main/reference/cli#openenv.cli.commands.push) for all options. The Space serves the web UI at `/web`, the API docs at `/docs`, a health check at `/health` and the WebSocket session endpoint at `/ws`.
+
+## Environment Details
+
+### Episode Structure
+
+Each episode is **single-step**:
+
+1. `reset()` returns a question
+2. `step(answer)` returns score and marks episode as done
+3. `reset()` without params gets next question from same dataset
+
+Only the first answer of an episode is scored. Further `step()` calls before the next `reset()` return the same final observation (`done=True`, same reward) and are not scored.
+
+### Action
+
+**ReasoningGymAction**: Contains the agent's answer
+
+- `answer` (str) - The agent's answer to the current question
+
+### Observation
+
+**ReasoningGymObservation**: Contains the question or result
+
+- `question` (Optional[str]) - The current question (only in reset)
+- `score` (Optional[float]) - Score for the answer, 0.0 to 1.0 (only after step)
+- `correct_answer` (Optional[str]) - The correct answer (only after step)
+- `dataset_metadata` (Optional[Dict]) - Metadata from the reasoning gym dataset entry
+- `done` (bool) - Always True after step (single-step episodes)
+- `reward` (float) - Equal to score (0.0 to 1.0)
+
+### Reward
+
+The reward equals the score returned by the dataset's scoring function:
+
+- Correct answer → score: 1.0
+- Incorrect answer → score: 0.0 to 1.0 (dataset-dependent, may use partial credit)
+
+## Dataset Configuration
+
+### Simple Datasets
+
+Use a single dataset with configuration:
+
+```python
+result = env.reset(
+    dataset_name='leg_counting',
+    seed=42,
+    size=10
+)
+```
+
+Available datasets from reasoning_gym library:
+
+- `leg_counting` - Count legs of various objects
+- `reverse_sort` - Sort lists in reverse order
+- `chess_state_eval` - Chess position evaluation
+- And more (see [Reasoning Gym documentation](https://github.com/open-thought/reasoning-gym))
+
+### Composite Datasets
+
+Mix multiple datasets with custom weights:
+
+```python
+result = env.reset(
+    dataset_name='composite',
+    dataset_specs=[
+        {
+            "name": "leg_counting",
+            "weight": 3,  # 3x more likely
+            "config": {}
+        },
+        {
+            "name": "reverse_sort",
+            "weight": 1,
+            "config": {"min_length": 3, "max_length": 5}
+        }
+    ],
+    seed=42,
+    size=20
+)
+```
+
+### Dataset Persistence
+
+The dataset persists across resets until configuration changes:
+
+```python
+# Create dataset
+result = env.reset(dataset_name='leg_counting', seed=42, size=10)
+question1 = result.observation.question
+
+# Get next question from SAME dataset
+result = env.reset()  # No params = reuse dataset
+question2 = result.observation.question
+
+# Create NEW dataset (different seed)
+result = env.reset(dataset_name='leg_counting', seed=99, size=10)
+question3 = result.observation.question  # From new dataset
+```
+
+## Advanced Usage
+
+### Connecting to an Existing Server
+
+If you already have a Reasoning Gym environment server running, you can connect directly:
+
+```python
+from reasoning_gym_env import ReasoningGymEnv, ReasoningGymAction
+
+# Connect to existing server
+env = ReasoningGymEnv(base_url="http://localhost:8000")
+
+# Use as normal
+result = env.reset(
+    dataset_name='leg_counting',
+    dataset_config={"min_animals": 5, "max_animals": 15}
+    seed=42,
+    size=10
+)
+result = env.step(ReasoningGymAction(answer="4"))
+```
+
+Note: When connecting to an existing server, `env.close()` will NOT stop the server.
+
+### Using the Context Manager
+
+The client supports context manager usage for automatic connection management:
+
+```python
+from reasoning_gym_env import ReasoningGymAction, ReasoningGymEnv
+
+# Connect with context manager (auto-connects and closes)
+with ReasoningGymEnv(base_url="http://localhost:8000") as env:
+    result = env.reset(
+        dataset_name='leg_counting',
+        seed=42,
+        size=5
+    )
+    print(f"Question: {result.observation.question}")
+
+    # Multiple steps with low latency
+    for i in range(5):
+        result = env.step(ReasoningGymAction(answer="4"))
+        print(f"Score: {result.observation.score}")
+        if result.done:
+            result = env.reset()  # Get next question
+```
+
+The client uses WebSocket connections for:
+- **Lower latency**: No HTTP connection overhead per request
+- **Persistent session**: Server maintains your environment state
+- **Efficient for episodes**: Better for many sequential steps
+
+### Concurrent WebSocket Sessions
+
+The server is configured to support multiple concurrent WebSocket connections:
+
+```python
+from reasoning_gym_env import ReasoningGymAction, ReasoningGymEnv
+from concurrent.futures import ThreadPoolExecutor
+
+def run_episode(client_id: int):
+    with ReasoningGymEnv(base_url="http://localhost:8000") as env:
+        result = env.reset(
+            dataset_name='leg_counting',
+            seed=42 + client_id,  # Different seed per client
+            size=10
+        )
+        total_score = 0.0
+        for i in range(10):
+            result = env.step(ReasoningGymAction(answer="4"))
+            total_score += result.observation.score
+            if result.done:
+                result = env.reset()  # Next question
+        return client_id, total_score
+
+# Run 4 episodes concurrently
+with ThreadPoolExecutor(max_workers=4) as executor:
+    results = list(executor.map(run_episode, range(4)))
+    for client_id, score in results:
+        print(f"Client {client_id}: Total score = {score}")
+```
+
+## Development & Testing
+
+### Direct Environment Testing
+
+Test the environment logic directly without starting the HTTP server:
+
+```bash
+# From the reasoning_gym_env directory
+python3 server/reasoning_gym_environment.py
+```
+
+This verifies that:
+
+- Environment resets correctly
+- Step executes actions properly
+- Dataset creation and iteration works
+- Scoring is calculated correctly
+
+### Running Locally
+
+Run the server locally for development:
+
+```bash
+# From the reasoning_gym_env directory
+uvicorn server.app:app --reload
+```
+
+Then test with:
+
+```python
+from reasoning_gym_env import ReasoningGymEnv, ReasoningGymAction
+
+env = ReasoningGymEnv(base_url="http://localhost:8000")
+result = env.reset(dataset_name='leg_counting', seed=42, size=5)
+print(result.observation.question)
+```
+
+## Use Cases
+
+The Reasoning Gym environment is ideal for:
+
+- **LLM Evaluation**: Benchmark reasoning capabilities across diverse tasks
+- **Agent Training**: Train RL agents on reasoning tasks with clear score signals
+- **Curriculum Learning**: Mix datasets with composite configurations for progressive difficulty
+- **Research**: Reproducible environments with seed control for scientific experiments
+- **Educational**: Learn about environment design and agent-environment interaction
+
+## Learn More
+
+- [Reasoning Gym Library](https://github.com/open-thought/reasoning-gym)
+- [OpenEnv Documentation](https://github.com/openenv/OpenEnv)
+- [OpenEnv Environment Design](https://github.com/openenv/OpenEnv/blob/main/README.md)
+
+### Spatial-Gym
+https://openenv.github.io/OpenEnv/v1.2.0/environments/spatial_gym.md
+
+# Spatial-Gym Environment
+
+[Spatial-Gym](https://github.com/lkaesberg/Spatial-Gym) turns the [SPaRC](https://sparc.gipplab.org/) grid puzzles into a step-by-step environment. The agent draws one line from the start node to the exit, one move at a time, and the line has to follow every rule on the board. In the [Spatial-Gym paper](https://arxiv.org/abs/2604.09338), humans solve 98.0% of the test puzzles, and the best model, GPT-OSS 120B, solves 16.0%.
+
+![Spatial-Gym web playground](https://raw.githubusercontent.com/lkaesberg/Spatial-Gym/main/environments/spatial_gym_openenv/assets/spatial-gym-playground.png)
+
+*The `/web` playground mid-episode: the board with the line so far, and one button per legal move.*
+
+This environment serves Spatial-Gym through OpenEnv. It uses the paper's prompts and scoring, with the polyshape and negative polyshape rules stated the way the puzzles were built, and the reward matches the [Prime Intellect version](https://github.com/lkaesberg/Spatial-Gym/tree/main/environments/spatial_gym).
+
+## One episode
+
+- `reset()` loads one puzzle. The observation holds the board, the legal moves, the paper's rules prompt (`system_prompt`) and the paper's message for the first move (`prompt`).
+- `step(SpatialGymAction(action=...))` makes one move: `0`=RIGHT, `1`=UP, `2`=LEFT, `3`=DOWN. A move that is not legal leaves the line where it is but still counts as a step.
+- The episode ends when the line reaches the exit, when no legal move is left, or after `max_steps` moves.
+- The reward is `1.0` when the episode ends with a line that exactly matches one of the puzzle's stored solutions, and `0.0` otherwise. `metadata["rule_status"]` shows which rules the line meets so far.
+
+![A SPaRC puzzle solved one move per step](https://raw.githubusercontent.com/lkaesberg/Spatial-Gym/main/environments/spatial_gym_openenv/assets/spatial-gym-solve.gif)
+
+*A level-5 puzzle solved move by move: the line starts at the big circle and has to reach the exit at the bottom left while following every rule on the board.*
+
+## Quick start
+
+Install the client:
+
+```bash
+pip install "git+https://github.com/openenv/OpenEnv.git#subdirectory=envs/spatial_gym_env"
+```
+
+Connect to a running server, then let a model play one puzzle:
+
+```python
+from spatial_gym_env import SpatialGymAction, SpatialGymEnv
+
+with SpatialGymEnv(base_url="http://localhost:8000").sync() as env:
+    result = env.reset(difficulty=2, seed=0)
+    messages = [
+        {"role": "system", "content": result.observation.system_prompt},
+        {"role": "user", "content": result.observation.prompt},
+    ]
+    while not result.done:
+        reply = my_model(
+            messages
+        )  # your LLM call; the reply ends with "Final: <action>"
+        messages.append({"role": "assistant", "content": reply})
+        result = env.step(SpatialGymAction.from_reply(reply))
+        if not result.done:
+            messages.append({"role": "user", "content": result.observation.prompt})
+    print("solved" if result.reward == 1.0 else "not solved")
+```
+
+`SpatialGymAction.from_reply` reads the move the way the paper did and raises `ValueError` when the reply has none. To run the environment from its Hugging Face Space image with Docker, use `SpatialGymEnv.from_env("<space-id>")` instead of `base_url`.
+
+## Reset options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `puzzle_id` | none | Play this SPaRC puzzle |
+| `difficulty` | all levels | A level from 1 to 5, or a list of levels, to draw the puzzle from |
+| `seed` | none | Makes the draw repeatable |
+| `split` | `"test"` | `"test"` holds the 500 benchmark puzzles, `"train"` 500 more for training |
+| `backtracking` | `False` | Allow stepping back onto the previous node to undo a move |
+| `max_steps` | `100` | The episode ends after this many moves, as in the paper |
+
+## Observation
+
+| Field | Meaning |
+|---|---|
+| `puzzle_id`, `difficulty` | The puzzle and its level |
+| `step` | Moves taken so far |
+| `position` | Current node as `[x, y]` |
+| `path` | The line so far, as `[x, y]` nodes from the start |
+| `legal_actions` | Moves allowed from here |
+| `grid` | Board rows in SPaRC notation; `V` marks visited nodes and `L` the current one |
+| `system_prompt` | Rules and symbol legend from the paper, sent on reset only |
+| `prompt` | The paper's message for the next move, empty once the episode is over |
+| `solved`, `reached_end` | The line matches a stored solution; the line ended on the exit |
+| `done`, `reward` | Episode over; 1.0 for a solved puzzle, else 0.0 |
+
+`state()` returns the episode's puzzle, options, step count and the full path.
+
+## Run it yourself
+
+From `envs/spatial_gym_env/`, start the server with `uv run --project . server` (port 8000; set `ENABLE_WEB_INTERFACE=true` for the playground at `/web`). Build the image with `openenv build`, and deploy a Space with `openenv push` (or `openenv push --repo-id my-org/spatial-gym-env`). See the [`openenv push` reference](https://openenv.github.io/OpenEnv/main/reference/cli#openenv.cli.commands.push) for all options.
+
+The tests download the SPaRC dataset and skip themselves when Spatial-Gym is not installed. From the repository root:
+
+```bash
+PYTHONPATH=src:envs uv run --with "Spatial-Gym>=0.1.5" pytest tests/envs/test_spatial_gym_environment.py -v
+```
+
+The server keeps one environment per WebSocket session, up to `MAX_CONCURRENT_ENVS` (default 8). It downloads the SPaRC dataset from Hugging Face on the first reset of each split.
+
+## Citation
+
+```bibtex
+@misc{kaesberg2026spatialgym,
+  title  = {Mind the Gap Between Spatial Reasoning and Acting! Step-by-Step Evaluation of Agents With Spatial-Gym},
+  author = {Kaesberg, Lars Benedikt and Yang, Tianyu and Bauer, Niklas and Ruas, Terry and Wahle, Jan Philip and Gipp, Bela},
+  year   = {2026},
+  eprint = {2604.09338},
+  archivePrefix = {arXiv}
+}
+
+@inproceedings{kaesberg-etal-2025-sparc,
+  title     = "{SP}a{RC}: A Spatial Pathfinding Reasoning Challenge",
+  author    = "Kaesberg, Lars Benedikt and Wahle, Jan Philip and Ruas, Terry and Gipp, Bela",
+  booktitle = "Proceedings of the 2025 Conference on Empirical Methods in Natural Language Processing",
+  month     = nov,
+  year      = "2025",
+  address   = "Suzhou, China",
+  publisher = "Association for Computational Linguistics",
+  url       = "https://aclanthology.org/2025.emnlp-main.526/",
+  doi       = "10.18653/v1/2025.emnlp-main.526",
+  pages     = "10359--10390"
+}
+```
+
+### τ²-bench
+https://openenv.github.io/OpenEnv/v1.2.0/environments/tau2.md
+
+# τ²-bench Environment
+
+[τ²-bench](https://github.com/sierra-research/tau2-bench) as an OpenEnv environment. Each episode is a customer-service conversation: an LLM-simulated user comes with a request, and the agent has to solve it with the domain's tools while following the domain's policy. The user replies to what the agent says, changes their mind, or pushes for things the policy does not allow. When the conversation ends, τ²-bench's own evaluator scores it, mostly from the final state of the database.
+
+That makes it multi-turn (a real back-and-forth with a user), multi-step (several tool calls per turn), and verifiable. It works for evaluation and as an RL environment.
+
+| Domain | Tasks (train / test) | Tools | Reward |
+|---|---|---|---|
+| `airline` | 30 / 20 | book, cancel, change flights, baggage, certificates… | database state + information given to the user |
+| `retail` | 74 / 40 | orders, returns, exchanges, addresses, payments… | database state + natural-language assertions (judged by an LLM) |
+| `telecom` | 74 / 40 | account and line management; the user also has tools on their phone | assertions on the final state of the account and the phone |
+
+`telecom-workflow`, `banking_knowledge` and `mock` are also available (`banking_knowledge` needs τ²-bench's `knowledge` extra).
+
+## Web UI
+
+The Space opens on a τ²-bench tab. The domain, the split and the simulated customer's model can be changed at the top, and there are four views:
+
+- **Tasks**: an explorer of the split's tasks, with search and filters (changes the database or read-only). A task page shows what the agent does not see (why the customer calls, what they know, how they behave) and what the conversation is scored on.
+- **Run a model**: pick an agent model on Hugging Face Inference Providers (the list shows each model's providers and price) and watch the conversation, with each tool call as a collapsible row and τ²-bench's reward breakdown at the end. A run can be stopped.
+- **Play as the agent**: talk to the simulated customer yourself and call the domain's tools from a form, then see your reward.
+- **Runs**: the runs of your session. Open one to read it again or download it as JSON, or compare two to four side by side.
+
+On a Space, visitors sign in with Hugging Face, and their conversations run on their own [Inference Providers](https://huggingface.co/docs/inference-providers) credits (the Space asks for the `inference-api` scope). Running a conversation requires signing in, and browsing the tasks doesn't.
+
+The runs live in the browser session and are not kept across restarts. The generic OpenEnv playground stays available as a second tab.
+
+## Tools
+
+The agent acts through MCP tools:
+
+- **The domain's tools**, e.g. `get_user_details`, `search_direct_flight`, `book_reservation`. They read and write the task's database.
+- **`respond_to_user(message)`**: says something to the user and returns their reply.
+- **`done()`**: ends the conversation from the agent's side.
+
+The episode ends when the user is done (or the agent calls `done`), and the last observation carries `done=True`, the reward, and τ²-bench's breakdown in `metadata["reward_info"]`.
+
+## The simulated user
+
+The user (and the judge for retail's natural-language assertions) is an LLM. It runs on [Hugging Face Inference Providers](https://huggingface.co/docs/inference-providers) by default, with `deepseek-ai/DeepSeek-V4.1-Flash`:
+
+| `TAU2_USER_PROVIDER` | Credential | Default `TAU2_USER_MODEL` |
+|---|---|---|
+| `hf` (default) | `HF_TOKEN` | `deepseek-ai/DeepSeek-V4.1-Flash` |
+| `openai` | `OPENAI_API_KEY` | `gpt-4.1` |
+| `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-5` |
+
+Any model of the provider works through `TAU2_USER_MODEL` (for `hf`, any [Inference Providers chat model](https://huggingface.co/inference/models)). Non-reasoning models answer fastest, which matters when the user is called thousands of times during training.
+
+> [!NOTE]
+> τ²-bench's published results use `gpt-4.1` as the user. Scores with a different user model are not comparable to the leaderboard.
+
+## Quick start
+
+```python
+from openenv.core.env_server.mcp_types import CallToolAction
+from tau2_env import Tau2Env
+
+async with Tau2Env(base_url="http://localhost:8000") as env:
+    result = await env.reset(task_id="2")
+    print(result.observation.metadata["user_message"])  # the user's opening message
+    policy = result.observation.metadata["policy"]  # what the agent must follow
+
+    tools = await env.list_tools()
+    reply = await env.call_tool(
+        "respond_to_user", message="Happy to help. What's your user id?"
+    )
+    user = await env.call_tool("get_user_details", user_id="noah_muller_9847")
+
+    # `call_tool` returns the tool's output only. `step` also returns whether the
+    # episode is over and, once it is, the reward.
+    result = await env.step(CallToolAction(tool_name="done", arguments={}))
+    print(result.done, result.reward, result.observation.metadata["reward_info"])
+```
+
+`reset()` takes `task_id` to run a given task, or picks one of the split at random (`seed` makes it reproducible). Give the agent the policy as its system prompt. With the default `hf` provider, `reset(hf_token=...)` makes the session's user and judge run on your token, which is how to use a server that has none, like the public Space (`base_url="https://sergiopaniego-tau2-env.hf.space"`).
+
+## Running the server
+
+τ²-bench's tasks, databases and policies live in its repository rather than in the package, so outside Docker fetch them once (the commit matches the `tau2` pin in `pyproject.toml`) and point `TAU2_DATA_DIR` at them:
+
+```bash
+git clone --filter=blob:none --no-checkout https://github.com/sierra-research/tau2-bench
+git -C tau2-bench sparse-checkout set --no-cone data/tau2/domains data/tau2/user_simulator
+git -C tau2-bench checkout 5bfa7e37b36656b37dc6d022156be6563c1007f3
+
+cd envs/tau2_env
+TAU2_DATA_DIR=../../tau2-bench/data HF_TOKEN=hf_... ENABLE_WEB_INTERFACE=true uv run server
+```
+
+The Docker image does this at build time.
+
+| Variable | Default | |
+|---|---|---|
+| `TAU2_DOMAIN` | `airline` | τ²-bench domain |
+| `TAU2_SPLIT` | `test` | `train`, `test` or `base` (all tasks) |
+| `TAU2_USER_PROVIDER` | `hf` | `hf`, `openai` or `anthropic` |
+| `TAU2_USER_MODEL` | the provider's default | model for the user and the judge |
+| `TAU2_DATA_DIR` | set in the Docker image | τ²-bench's `data` folder |
+| `MAX_CONCURRENT_ENVS` | `8` | API sessions at once |
+
+With Docker:
+
+```bash
+docker build -t tau2-env -f envs/tau2_env/server/Dockerfile envs/tau2_env
+docker run -p 8000:8000 -e HF_TOKEN=hf_... tau2-env
+```
+
+On a Space, the UI's runs use each visitor's own token once they sign in, so the Space needs no secret. They always run on Inference Providers, whatever `TAU2_USER_PROVIDER` is. API clients pass their own with `reset(hf_token=...)`, so an `HF_TOKEN` secret is only a fallback for clients that don't, and the UI never uses it. Without credentials the server and the task explorer still run, and `reset()` explains what is missing.
+
+The image starts from a Python 3.12 base rather than `openenv-base`, because τ²-bench requires Python 3.12+.
+
+## Notes
+
+- τ²-bench is installed from GitHub, pinned to a commit. The `tau2` package on PyPI is an unrelated project.
+- To evaluate Claude Code on τ²-bench, see [Evaluate Claude Code in an Environment](https://openenv.github.io/OpenEnv/main/tutorials/claude-code-harness).
+- Train on the `train` split and evaluate on `test`, so training does not leak into the benchmark.
+- litellm has no prices for Inference Providers models, so τ²-bench reports the cost of those runs as $0.
+
+### TBench2
+https://openenv.github.io/OpenEnv/v1.2.0/environments/tbench2.md
+
+# TB2 Environment (Terminal-Bench 2)
+
+OpenEnv wrapper for [Terminal-Bench 2](https://github.com/laude-institute/terminal-bench-2) tasks. Supports two execution modes:
+
+| Mode | Description | Use Case |
+|------|-------------|----------|
+| **Local** | Runs commands in the server process (no Docker) | Hugging Face Spaces, environments without Docker access |
+| **Docker** | Runs each task in its own container | Full TB2.0 fidelity with custom task images |
+
+Try it on the [`openenv/tbench2`](https://huggingface.co/spaces/openenv/tbench2) Space, or connect a client to `https://openenv-tbench2.hf.space`.
+
+## Quick Start
+
+```python
+from tbench2_env import Tbench2Env, Tbench2Action
+
+env = Tbench2Env(base_url="http://localhost:8000")
+result = env.reset(task_id="headless-terminal")
+print(result.observation.instruction)
+
+result = env.step(Tbench2Action(action_type="exec", command="ls -la"))
+print(result.observation.output)
+
+result = env.step(Tbench2Action(action_type="evaluate"))
+print(result.reward, result.done)
+
+env.close()
+```
+
+## Building the Docker Image
+
+Before using the environment, build the Docker image:
+
+```bash
+# From project root
+docker build -t tbench2-env:latest -f envs/tbench2_env/server/Dockerfile envs/tbench2_env
+```
+
+## Environment Details
+
+### Action
+**Tbench2Action**: Controls interaction with the TB2 task session
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `action_type` | str | `"exec"` | Action to perform (`exec`, `write`, `view`, `wait`, `kill`, `write_file`, `evaluate`, `close`) |
+| `command` | str | `""` | Shell command or input to send |
+| `session_id` | str \| None | `None` | Session ID for streaming processes |
+| `block` | bool | `True` | Whether to block until command completes |
+| `wait_seconds` | float \| None | `None` | Time to wait (for `wait` action) |
+| `file_path` | str | `""` | File path (for `write_file` action) |
+| `content` | str | `""` | Content to write (for `write_file` action) |
+
+### Observation
+**Tbench2Observation**: Contains the environment response
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `instruction` | str | Task instruction/prompt from the TB2 task |
+| `output` | str | Command output (stdout/stderr) |
+| `success` | bool | Whether the action succeeded |
+| `error` | str | Error message if action failed |
+| `task_id` | str | Current task identifier |
+| `task_path` | str | Path to the task directory |
+| `session_id` | str \| None | Session ID for streaming processes |
+| `action_type` | str | The action type that produced this observation |
+| `info` | dict | Additional metadata |
+
+**Execution budgets in the `reset` observation.** `reset` reports the time budgets that bound a single env op in `info`, so clients can derive per-message deadlines (budget plus margin) instead of guessing:
+
+| Key | Modes | Description |
+|-----|-------|-------------|
+| `verifier_timeout_sec` | local, Docker | Budget for one `evaluate` call: the task's `task.toml` `[verifier].timeout_sec`, else 900. |
+| `command_timeout_s` | local only | Per-command budget for `exec` (`TB2_COMMAND_TIMEOUT_S`). Docker mode has no server-side per-command timeout, so it does not report one. |
+
+### State
+**Tbench2State**: Server-side state for the task session
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `task_id` | str | Current task identifier |
+| `task_path` | str | Path to the task directory |
+| `session_id` | str | Active session ID |
+| `terminal_ready` | bool | Whether the terminal is ready for commands |
+| `last_action_type` | str | Last action type executed |
+| `last_command` | str | Last command executed |
+| `last_output` | str | Output from last command |
+
+## Execution Modes
+
+### Local Mode (Default)
+
+Commands execute on the server's host, as the server's user, with network access. Sessions share the host, the task folders and the verifier's fixed paths, so local mode serves one session at a time (use Docker mode for concurrent sessions). Ideal for HF Spaces where Docker-in-Docker is unavailable. The agent's shell gets only an allowlist of the server's environment variables (no tokens or keys), and on Linux the server is non-dumpable, so that shell can't read the server's environment through `/proc`. Keep secrets out of files that user can read.
+
+```bash
+# Default - local mode
+python -m tbench2_env.server.app
+
+# Or explicitly set mode
+TB2_MODE=local python -m tbench2_env.server.app
+```
+
+**Note:** Local mode ignores Docker images specified in task.toml. Tasks requiring specific runtime environments may fail.
+
+### Docker Mode
+
+Each task runs in its own Docker container, using the image specified in the task's `task.toml` (tasks that declare no `docker_image` are rejected at reset — there is no host-execution fallback). Agent commands run in the image's own `WORKDIR`, and `evaluate` scores with the task's canonical `tests/test.sh`, staged for exactly the verify window — the same scoring contract as local mode:
+
+```bash
+# Enable Docker mode
+TB2_MODE=docker python -m tbench2_env.server.app
+```
+
+**Requirements:**
+- Docker socket mounted at `/var/run/docker.sock`
+- Sufficient disk space for container images
+- Network access to pull images if not cached
+
+**Environment Variables for Docker Mode:**
+- `TB2_MODE=docker` - Enable Docker-backed execution
+- Docker socket must be accessible (mounted volume)
+
+## Action Types
+
+| Action | Description | Required Fields |
+|--------|-------------|-----------------|
+| `exec` | Run a shell command | `command`, optionally `block`, `session_id` |
+| `write` | Send input to a running session | `session_id`, `command` |
+| `view` | Read pending output | `session_id` |
+| `wait` | Wait for output | `session_id`, optionally `wait_seconds` |
+| `kill` | Terminate a running session | `session_id` |
+| `write_file` | Write content to a file | `file_path`, `content` |
+| `evaluate` | Run pytest tests, return reward | (none) |
+| `close` | Stop and cleanup | (none) |
+
+## Session IDs (Streaming Processes)
+
+`session_id` is **only** required when you start a non-blocking process and want to interact with it (`write`, `view`, `wait`, `kill`). For plain `exec` commands, you can omit it.
+
+Example (Python):
+```python
+# Start a long-running process
+env.step(Tbench2Action(action_type="exec", command="python -i", block=False, session_id="sess1"))
+
+# Send input to it
+env.step(Tbench2Action(action_type="write", session_id="sess1", command="print(2+2)\n"))
+
+# Read its output
+env.step(Tbench2Action(action_type="view", session_id="sess1"))
+```
+
+## Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `TB2_MODE` | `local` | Execution mode: `local` or `docker` |
+| `TB2_TASKS_DIR` | (auto-download) | Path to local Terminal-Bench-2 repo checkout |
+| `TB2_OUTPUT_DIR` | `/tmp/tbench2_env_runs` | Directory for session logs and cache |
+| `TB2_CACHE_DIR` | `$TB2_OUTPUT_DIR/repo_cache` | Where to extract TB2 repo |
+| `TB2_REPO_URL` | (GitHub main.zip) | Repo zip URL for auto-download |
+| `TB2_WITHHOLD_TESTS` | `0` | `1`: `reset()` deletes the task's `tests/` and `solution/` from disk (tests kept in server memory, staged at `/tests` only while scoring). Set for RL training so the agent cannot read the expected outputs or the answer; leave off when `TB2_TASKS_DIR` is a working checkout you don't want modified |
+
+## Reward
+
+Binary reward on `evaluate` action:
+- `1.0` - All pytest tests pass (exit code 0)
+- `0.0` - Tests fail (non-zero exit code)
+
+Intermediate steps return `reward=None`.
+
+## Running the Server
+
+```bash
+# Install dependencies
+uv sync --all-extras
+
+# Local mode (default, for Spaces)
+python -m tbench2_env.server.app --port 8000
+
+# Docker mode (full TB2.0 compatibility)
+TB2_MODE=docker python -m tbench2_env.server.app --port 8000
+
+# With local TB2 repo
+TB2_TASKS_DIR=/path/to/terminal-bench-2 python -m tbench2_env.server.app
+```
+
+## Project Structure
+
+```
+tbench2_env/
+├── __init__.py              # Module exports (Tbench2Env, Tbench2Action, etc.)
+├── README.md                # This file
+├── client.py                # Tbench2Env client implementation
+├── models.py                # Tbench2Action, Tbench2Observation, Tbench2State
+├── openenv.yaml             # OpenEnv configuration
+├── pyproject.toml           # Package dependencies
+└── server/
+    ├── __init__.py          # Server exports
+    ├── app.py               # FastAPI application
+    ├── tbench2_env_environment.py  # Core environment logic
+    └── Dockerfile           # Container image definition
+```
+
+### ThinkingBox
+https://openenv.github.io/OpenEnv/v1.2.0/environments/thinkingbox.md
+
+# ThinkingBox
+
+## Introduction
+
+[ThinkingBox](https://github.com/microsoft/thinkingbox) is an agentic harness for
+defining isolated MCP tool environments, creating stateful scenarios and test
+cases, running an LLM agent with simulated-user interaction, and evaluating
+the resulting backend state, side effects, and response requirements. It can
+support offline evaluation or conversation generation and agentic training
+workflows.
+
+This OpenEnv adapter exposes the public
+[ThinkingBox-Bench](https://arxiv.org/abs/2608.19741) through the standard
+WebSocket reset/step interface. The adapter is currently designed for
+evaluation only. Canonical coverage uses the pinned public benchmark release;
+user-supplied ThinkingBox scenarios can also be evaluated when their executable
+data and external services are provided, but those runs are not canonical
+ThinkingBox-Bench results.
+
+## Quick Start
+
+Start the externally managed ThinkingBox services described under
+[Deployment Boundary](#deployment-boundary), then run the OpenEnv server:
+
+```bash
+OPENENV_TB_CONFIG=/path/to/thinkingbox.yaml \
+uv run --project envs/thinkingbox_env --frozen server
+```
+
+Connect from a trusted harness:
+
+```python
+from thinkingbox_env import ThinkingBoxEnv
+
+async with ThinkingBoxEnv(base_url="http://127.0.0.1:8000") as env:
+    result = await env.reset("file.py:test_name")
+    tools = await env.list_tools()
+    result = await env.call_tool("tool_name", {"argument": "value"})
+    result = await env.submit_message("Final response")
+```
+
+## Examples
+
+- [Public client example](https://github.com/openenv/OpenEnv/blob/main/examples/thinkingbox/example_usage.py):
+  reset a server-visible task and inspect its public task and tool observations
+  without loading benchmark implementation data on the client.
+- [Evaluation wrapper](https://github.com/openenv/OpenEnv/blob/main/examples/thinkingbox/eval_testlist.py):
+  invoke the packaged `thinkingbox-eval` CLI for native model orchestration,
+  repetition IDs, privacy-reviewed canonical JSONL, and strict aggregation.
+
+Run either script from the repository root:
+
+```bash
+uv run --project envs/thinkingbox_env \
+  python examples/thinkingbox/example_usage.py file.py:test_name
+
+uv run --project envs/thinkingbox_env \
+  python examples/thinkingbox/eval_testlist.py \
+  --config /path/to/thinkingbox.yaml \
+  --output results.jsonl
+```
+
+The evaluator's `--config` and `--dataset` paths are local to the trusted
+evaluator. For a remote OpenEnv server, pass the corresponding server-visible
+paths with `--env-config` and `--env-dataset`. Strict `canary` and `full`
+coverage profiles accept only the pinned public benchmark; custom scenario
+bundles use ordinary non-profiled evaluation.
+
+## Environment Details
+
+The adapter preserves native ThinkingBox hydration, history replay, tool
+overrides, parallel tool batches, direct responses, simulated users, effects,
+fixtures, `TestContext`, `TestScript`, `Judge`, error latching, and teardown.
+Final rewards are binary pass/fail; infrastructure failures are reported
+separately and never converted into benchmark failures.
+
+The model-facing action surface contains tool discovery, tool calls, and
+assistant messages. A trusted harness may call `finish()`, but finish is not
+advertised in the public action schema. Private user context, initialization
+state, assertion source, credentials, proxy session identifiers, effects, and
+grading internals remain inside the environment.
+
+`seed` is accepted for OpenEnv API compatibility but intentionally unused
+because tasks are selected deterministically by UID. Concurrent sessions are
+stacked independent environment instances, one trajectory per instance; they
+are not multiplexed trajectories.
+
+Executable assets come from the pinned `thinkingbox-bench-v1.0` release,
+downloaded from
+[`MrSergSanch/thinkingbox-data`](https://github.com/MrSergSanch/thinkingbox-data),
+the copy linked from Microsoft's
+[ThinkingBox post](https://huggingface.co/blog/microsoft/thinkingbox). The
+environment checks the bundle against its pinned SHA-256, so it only accepts
+that release. `microsoft/thinkingbox-data` and the Hugging Face
+`microsoft/ThinkingBox-Bench` viewer dataset are not public at the moment.
+
+## Configuration
+
+The server accepts an ordinary native ThinkingBox YAML configuration through
+`OPENENV_TB_CONFIG` or the reset `config=` argument. The file supplies
+`mcp_proxy`, `orchestrator.agent_model`, `user_model`, `judge_model`,
+`judge_type`, and user-completion behavior; see the
+[ThinkingBox LLM configuration
+guide](https://github.com/microsoft/thinkingbox/blob/main/docs/llm_endpoint_config.md).
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `OPENENV_TB_PROXY_URL` | `http://127.0.0.1:7111` | Session Proxy fallback |
+| `OPENENV_TB_DATASET` | pinned release | Local executable-data override |
+| `OPENENV_TB_DATA_CACHE` | `~/.cache/openenv/thinkingbox_bench` | Verified release cache |
+| `OPENENV_TB_AGENT` | `think` | Native agent definition |
+| `OPENENV_TB_CONFIG` | unset | Native server-side model/proxy config |
+| `OPENENV_TB_PROXY_TIMEOUT` | `120` | Proxy timeout without config override |
+| `OPENENV_TB_DATA_TIMEOUT` | `120` | Release download timeout |
+| `OPENENV_TB_MAX_CONCURRENT_ENVS` | `8` | Independent environment instances |
+
+The client message timeout remains longer than server-side model and episode
+operations so a valid long-running turn is not abandoned prematurely.
+
+## Deployment Boundary
+
+The image starts only the OpenEnv API. It currently needs an externally
+managed ThinkingBox Session Proxy, benchmark MCP servers, Typesense, and agent,
+user-simulator, and judge model endpoints. `GET /health` reports process
+liveness; `GET /ready` reports the observable external dependencies and marks
+scenario-specific Typesense readiness as unobservable from this process.
+
+## Citation
+
+Please cite the paper if ThinkingBox is useful in your experiments.
+
+- Paper: [One Success Isn't Reliability: Thinkingbox, a Sandbox and Benchmark
+  for Agents in Stateful Business Workflows](https://arxiv.org/abs/2608.19741)
+- Framework: [`microsoft/thinkingbox`](https://github.com/microsoft/thinkingbox)
+- Executable benchmark:
+  [`MrSergSanch/thinkingbox-data`](https://github.com/MrSergSanch/thinkingbox-data)
+  (`microsoft/thinkingbox-data` is not public at the moment)
+- Blog post: [ThinkingBox on Hugging Face](https://huggingface.co/blog/microsoft/thinkingbox)
+
+```bibtex
+@misc{li2026successisntreliabilitythinkingbox,
+  title={One Success Isn't Reliability: Thinkingbox, a Sandbox and Benchmark for Agents in Stateful Business Workflows},
+  author={Zhuochun Li and Youngmin Ko and Ali Keramati and Nicola Ferri and Susana Palmaz Lopez Pelaez and Liang-Chun Tsai and Calvin Wang and Mirco Milletari and Tuhin Kundu and Vadim Smolyakov and Kjartan Olafsson and Tommy Guy},
+  year={2026},
+  eprint={2608.19741},
+  archivePrefix={arXiv},
+  primaryClass={cs.CL},
+  url={https://arxiv.org/abs/2608.19741},
+}
+```
+
+### Unity
+https://openenv.github.io/OpenEnv/v1.2.0/environments/unity.md
+
+# Unity ML-Agents Environment
+
+OpenEnv wrapper for [Unity ML-Agents](https://github.com/Unity-Technologies/ml-agents) environments.
+
+![PushBlock](https://raw.githubusercontent.com/openenv/OpenEnv/main/envs/unity_env/assets/unity_pushblock.gif) ![3DBall](https://raw.githubusercontent.com/openenv/OpenEnv/main/envs/unity_env/assets/unity_3dball.gif)
+
+## Supported Environments
+
+| Environment | Action Type | Description |
+|------------|-------------|-------------|
+| **PushBlock** | Discrete (7) | Push a block to a goal position |
+| **3DBall** | Continuous (2) | Balance a ball on a platform |
+| **3DBallHard** | Continuous (2) | Harder version of 3DBall |
+| **GridWorld** | Discrete (5) | Navigate a grid to find goals |
+| **Basic** | Discrete (3) | Simple left/right movement |
+
+More environments may be available depending on the ML-Agents registry version.
+
+## Quick Start
+
+Install the package from the OpenEnv repository and start a server:
+
+```bash
+cd envs/unity_env
+uv sync   # or: pip install -e .
+uv run uvicorn server.app:app --host 0.0.0.0 --port 8000
+```
+
+The first run downloads the Unity binaries (about 500 MB) to `~/.mlagents-cache/`. Run a single worker: Unity environments are not thread-safe.
+
+```python
+from unity_env import UnityAction, UnityEnv
+
+with UnityEnv(base_url="http://localhost:8000").sync() as client:
+    result = client.reset(env_id="PushBlock")
+    print(f"Observation dims: {len(result.observation.vector_observations)}")
+
+    for _ in range(100):
+        result = client.step(UnityAction(discrete_actions=[1]))  # move forward
+        print(f"Reward: {result.reward}, Done: {result.done}")
+        if result.done:
+            result = client.reset()
+```
+
+`reset(env_id=...)` switches environments, for example to `3DBall` with `UnityAction(continuous_actions=[0.5, -0.3])`.
+
+### Without a separate server
+
+`UnityEnv.from_direct()` starts a local server in a subprocess and returns a client connected to it:
+
+```python
+client = UnityEnv.from_direct(
+    env_id="PushBlock",
+    no_graphics=False,   # show the Unity window
+    width=1280,
+    height=720,
+    time_scale=1.0,      # 20.0 for fast training
+    quality_level=5,     # 0-5
+    port=8765,
+)
+```
+
+### Docker
+
+```bash
+cd envs/unity_env
+docker build -f server/Dockerfile -t unity-env:latest .
+docker run -p 8000:8000 -v ~/.mlagents-cache:/root/.mlagents-cache unity-env:latest
+```
+
+The image runs headless (`UNITY_NO_GRAPHICS=1`). The volume keeps the downloaded binaries between runs. To start the container from Python, use `UnityEnv.from_docker_image("unity-env:latest", env_vars={"UNITY_TIME_SCALE": "20"})`.
+
+Docker mode doesn't work on Apple Silicon: the Unity binaries are x86_64 only and Unity's Mono runtime crashes under emulation (`Assertion: should not be reached at tramp-amd64.c`). Use the local server or `from_direct()`, which download native macOS binaries, or an x86_64 Linux machine.
+
+### Example script
+
+[`examples/unity_simple.py`](https://github.com/openenv/OpenEnv/blob/main/examples/unity_simple.py) runs episodes in any of the three modes:
+
+```bash
+python examples/unity_simple.py --direct --env 3DBall --episodes 5
+python examples/unity_simple.py --url http://localhost:8000
+python examples/unity_simple.py --docker --no-graphics --time-scale 20
+```
+
+Other options: `--docker-image`, `--env` (`PushBlock`, `3DBall` or `both` to alternate), `--max-steps`, `--width`, `--height`, `--quality-level`, `--quiet`.
+
+## Actions
+
+**UnityAction** takes `discrete_actions` or `continuous_actions`, depending on the environment.
+
+PushBlock (discrete): `0` no-op, `1` forward, `2` backward, `3` rotate left, `4` rotate right, `5` strafe left, `6` strafe right.
+
+3DBall (continuous): two values in `[-1, 1]`, the X-axis and Z-axis rotation of the platform.
+
+## Observations
+
+**UnityObservation** has `vector_observations` (70 values for PushBlock, 8 for 3DBall), `behavior_name` and `action_spec_info`. Pass `include_visual=True` to `reset()` to also get `visual_observations` as base64-encoded PNG images, where the environment supports them.
+
+`client.state()` returns `env_id`, `episode_id`, `step_count`, `available_envs`, `action_spec` and `observation_spec`.
+
+## Reward
+
+The reward is the ML-Agents environment's own reward for the first agent at each step.
+
+## Configuration
+
+Server environment variables (the `UnityMLAgentsEnvironment` constructor takes the same settings):
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `UNITY_ENV_ID` | `PushBlock` | Default Unity environment |
+| `UNITY_NO_GRAPHICS` | `0` (`1` in the Docker image) | `1` for headless mode |
+| `UNITY_WIDTH` | `1280` | Window width in pixels |
+| `UNITY_HEIGHT` | `720` | Window height in pixels |
+| `UNITY_TIME_SCALE` | `1.0` | Simulation speed multiplier |
+| `UNITY_QUALITY_LEVEL` | `5` | Graphics quality, 0-5 |
+| `UNITY_CACHE_DIR` | `~/.mlagents-cache` | Binary cache directory |
+| `UNITY_INCLUDE_VISUAL` | `0` | `1` to include camera images by default, e.g. so the `/web` playground shows them (needs graphics: `UNITY_NO_GRAPHICS=0`) |
+
+## Limitations
+
+- Binaries are platform-specific (macOS, Linux, Windows).
+- Graphics mode needs a display (X11 on Linux).
+- Only the first agent is used. Multi-agent environments are not supported yet.
+- `mlagents-envs` is installed from the ML-Agents GitHub repository. To use a specific branch, clone [ml-agents](https://github.com/Unity-Technologies/ml-agents) and `pip install -e ./ml-agents-envs`.
+
+## References
+
+- [Unity ML-Agents documentation](https://docs.unity3d.com/Packages/com.unity.ml-agents@4.0/manual/index.html)
+- [ML-Agents GitHub](https://github.com/Unity-Technologies/ml-agents)
+- [Example environments](https://docs.unity3d.com/Packages/com.unity.ml-agents@4.0/manual/Learning-Environment-Examples.html)
+
+### Wildfire
+https://openenv.github.io/OpenEnv/v1.2.0/environments/wildfire.md
+
+# Wildfire Environment
+
+A wildfire-control simulation for reinforcement learning. The agent contains spreading fires with **water** and **firebreaks** under **wind** and **humidity**, with limited resources. The spread model is inspired by the Rothermel surface fire spread model and MITRE Fireline's SimFire.
+
+![Wildfire web playground](https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/openenv/wildfire.png)
+
+*The `/web` playground after a few steps: the spreading fire, a line of firebreaks and the episode stats.*
+
+## Quick Start
+
+Build and run the server from `envs/wildfire_env/`:
+
+```bash
+docker build -t wildfire-env:latest -f server/Dockerfile .
+docker run -p 8000:8000 wildfire-env:latest
+```
+
+The image enables the web interface at `http://localhost:8000/web`.
+
+```python
+from wildfire_env import WildfireAction, WildfireEnv
+
+with WildfireEnv(base_url="http://localhost:8000").sync() as env:
+    result = env.reset()
+    obs = result.observation
+    print(f"Grid: {obs.width}x{obs.height}, Fires: {obs.burning_count}, Water: {obs.remaining_water}")
+
+    result = env.step(WildfireAction(action="water", x=10, y=15))  # water a cell
+    result = env.step(WildfireAction(action="break", x=12, y=15))  # build a firebreak
+    result = env.step(WildfireAction(action="wait"))               # let the fire evolve
+    print(f"Reward: {result.reward:.2f}, Burning: {result.observation.burning_count}")
+```
+
+To run without Docker, `pip install -e envs/wildfire_env` and start `server` (or `python -m wildfire_env.server.app`).
+
+## Grid
+
+The observation's `grid` is a flat list of `width * height` cells. Cell `(x, y)` is `grid[y * width + x]`:
+
+```python
+import numpy as np
+grid_2d = np.array(obs.grid).reshape(obs.height, obs.width)  # grid_2d[y][x]
+```
+
+| Code | Cell | Behavior |
+|------|------|----------|
+| `0` | Ash | Burned out, can't reignite |
+| `1` | Fuel | Can ignite |
+| `2` | Burning | Spreads to neighbors, turns to ash after 3 ticks |
+| `3` | Firebreak | Fire can't cross it |
+| `4` | Water/damp | Can't ignite, reverts to fuel after 6 ticks |
+
+## Actions
+
+**WildfireAction**: `action` (`"water"`, `"break"` or `"wait"`), plus `x` and `y` for water and break.
+
+- `water` uses 1 water unit. It extinguishes a burning cell or dampens fuel (both become `4`).
+- `break` uses 1 firebreak unit and turns the cell into a firebreak (`3`).
+- `wait` does nothing, and the fire keeps spreading.
+
+## Observation
+
+**WildfireObservation**:
+
+- `grid`, `width`, `height`: the grid (see above)
+- `step`: step number (0 after reset)
+- `wind_dir`: `N`, `NE`, `E`, `SE`, `S`, `SW`, `W`, `NW` or `CALM`
+- `humidity`: 0.0 to 1.0, higher means less spread
+- `burning_count`, `burned_count`: cells on fire and ash cells
+- `remaining_water`, `remaining_breaks`: resources left
+- `reward_hint`: same value as the step reward
+- `reward`, `done`
+
+`env.state()` returns a `WildfireState` with `episode_id`, `step_count`, `total_burned`, `total_extinguished`, `last_action` and the full grid and timers.
+
+The episode ends when no cell is burning or after `max_steps` steps (default 128).
+
+## Reward
+
+Each step sums the action reward, the fire dynamics and a time penalty:
+
+| Event | Reward |
+|-------|--------|
+| Water a burning cell | +0.25 |
+| Water a fuel cell | -0.10 |
+| Water a damp, ash or firebreak cell | -0.05 |
+| Firebreak on fuel or a damp cell | +0.15 |
+| Firebreak on a burning cell | -0.02 |
+| Firebreak on ash | -0.02 |
+| Firebreak on a firebreak | -0.01 |
+| Invalid action (unknown, out of bounds, missing coordinates, no resources left) | -0.05 |
+| Fire spread: each extra burning cell after the fire update | -0.15 |
+| Fire shrink: each burning cell fewer after the fire update | +0.10 |
+| Each new ash cell | -0.05 |
+| Every step | -0.01 |
+
+When the episode ends, it adds `0.2 * (1 - burned_ratio)`, plus `0.5 + 0.5 * saved_ratio` if the fire is out.
+
+## Fire Spread
+
+Each burning cell can ignite its 8 neighbors. The ignition probability is `0.30 * (1 - humidity)`, times 2.0 downwind, 0.5 upwind and 1.0 across the wind, and times 0.6 for diagonal neighbors. Humidity varies by ±0.05 around the configured value at each reset.
+
+## Configuration
+
+Set these environment variables before starting the server:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `WILDFIRE_WIDTH` | `16` | Grid width |
+| `WILDFIRE_HEIGHT` | `16` | Grid height |
+| `WILDFIRE_HUMIDITY` | `0.25` | Base humidity |
+| `WILDFIRE_WIND` | random | Fixed wind direction (`N` ... `NW`, `CALM`) |
+| `MAX_CONCURRENT_ENVS` | `8` | Maximum concurrent WebSocket sessions |
+| `ENABLE_WEB_INTERFACE` | `true` in the Docker image | Serve the web interface at `/web` |
+
+```bash
+docker run -p 8000:8000 -e WILDFIRE_WIDTH=32 -e WILDFIRE_HEIGHT=32 -e WILDFIRE_WIND=N wildfire-env:latest
+```
+
+Other settings (`init_sources=2` initial fires, `max_steps=128`, `water_capacity=8`, `break_capacity=50`, `seed=3407`) are constructor arguments of `WildfireEnvironment` in `server/wildfire_environment.py`.
+
+## Web Interface
+
+The web interface shows the grid as colored cells. Click a cell to fill in the coordinates, pick an action and run it. It also shows the remaining resources, wind, humidity and an action log.
+
+## References
+
+- [Rothermel surface fire spread model (USDA Forest Service)](https://www.fs.usda.gov/rm/pubs_series/rmrs/gtr/rmrs_gtr371.pdf)
+- [SimFire (MITRE Fireline)](https://github.com/mitrefireline/simfire)
+- [Reinforcement Learning for Wildfire Mitigation in Simulated Disaster Environments](https://huggingface.co/papers/2311.15925)
+
+## Citation
+
+```bibtex
+@techreport{rothermel2022surface,
+  title     = {The Rothermel Surface Fire Spread Model and Associated Developments},
+  author    = {Andrews, Patricia L. and Rothermel, Richard C.},
+  year      = {2022},
+  institution = {USDA Forest Service},
+  number    = {RMRS-GTR-371},
+  url       = {https://www.fs.usda.gov/rm/pubs_series/rmrs/gtr/rmrs_gtr371.pdf}
+}
+
+@article{tapley2023reinforcement,
+  title   = {Reinforcement Learning for Wildfire Mitigation in Simulated Disaster Environments},
+  author  = {Tapley, A. and Dotter, M. and Doyle, M. and others},
+  journal = {arXiv preprint arXiv:2311.15925},
+  year    = {2023},
+  url     = {https://arxiv.org/abs/2311.15925}
+}
+
+@misc{mitrefireline2023simfire,
+  author = {{MITRE Fireline Project}},
+  title  = {SimFire: Wildfire Simulator for Decision-Support and AI Research},
+  year   = {2023},
+  howpublished = {\url{https://github.com/mitrefireline/simfire}}
+}
+
+@misc{wildfire-openenv-2025,
+  title  = {Wildfire Environment for OpenEnv: Containment-Focused RL Simulation},
+  author = {OpenEnv Contributors},
+  year   = {2025},
+  url    = {https://github.com/openenv/OpenEnv}
+}
+```
+
+### Agent World Model
+https://openenv.github.io/OpenEnv/v1.2.0/environments/agent_world_model.md
+
+# Agent World Model
+
+AgentWorldModel-1K is a synthetic agentic environment suite containing **1,000 tool-use environments** with **10,000 tasks** for large-scale RL training. Each environment is a fully functional MCP server with tools, database state, and verification logic.
+
+## Quick Start
+
+You can interact with the AWM environments at Huggingface Space : [ChilleD/agent_world_model_env](https://huggingface.co/spaces/ChilleD/agent_world_model_env) 🤗.
+
+### 1. Start the Server
+
+```bash
+# From the OpenEnv root directory
+PYTHONPATH=src:envs uv run uvicorn envs.agent_world_model_env.server.app:app --host 0.0.0.0 --port 8899
+```
+
+### 2. Connect with the Client
+
+```python
+import asyncio
+from agent_world_model_env import AWMEnv
+from openenv.core.env_server.mcp_types import CallToolAction, ListToolsAction
+
+async def main():
+    async with AWMEnv(base_url="http://localhost:8899") as env:
+        # Reset to a scenario with a specific task
+        result = await env.reset(scenario="e_commerce_33", task_idx=0)
+        print(f"Task: {result.observation.task}")
+        print(f"Tools available: {result.observation.num_tools}")
+        print(f"Verifier support: {result.observation.has_verifier}")  # {sql: True, code: True}
+
+        # List available tools
+        tools = await env.list_tools()
+        for tool in tools[:3]:
+            print(f"  - {tool.name}: {tool.description}")
+
+        # Call a tool
+        obs = await env.call_tool("search_products", query="headphones")
+        print(f"Result: {obs.tool_result}")
+
+        # Run verification (can be called multiple times with different modes)
+        result = await env.step(CallToolAction(
+            tool_name="verify",
+            arguments={"verifier_mode": "code", "final_answer": "optional answer"}
+        ))
+        print(f"Reward type: {result.observation.reward_type}")
+        print(f"Reward: {result.reward}")
+        print(f"Verify result: {result.observation.verify_result}")
+
+        # End episode (destroys subprocess; set keep_session=True to preserve files)
+        result = await env.step(CallToolAction(tool_name="done", arguments={"keep_session": False}))
+        print(f"Episode done: {result.done}")
+
+asyncio.run(main())
+```
+
+## Environment Details
+
+### Actions
+
+AWM supports two action types:
+
+| Action | Description |
+|--------|-------------|
+| `ListToolsAction()` | List all available MCP tools for the current scenario |
+| `CallToolAction(tool_name, arguments)` | Call a specific tool with arguments |
+
+Special tool names:
+- `"verify"` - Run verifier with `{verifier_mode: "sql"|"code", final_answer: "optional"}` arguments
+- `"done"` - End the episode and destroy subprocess (does NOT run verifier)
+- `"__list_scenarios__"` - List all 1,000 available scenarios and their tasks
+
+### Observation Fields
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `reward` | float | Reward value based on reward_type and config |
+| `reward_type` | str | Outcome classification (see below) |
+| `scenario` | str | Current scenario name |
+| `task` | str | Task description in natural language |
+| `task_idx` | int | Task index (0-9) |
+| `has_verifier` | dict/None | Verifier support: `{sql: bool, code: bool}` or None |
+| `num_tools` | int | Number of tools available |
+| `tool_name` | str | Name of the tool called |
+| `tool_result` | Any | Result from the tool call |
+| `error` | str | Error message if any |
+| `verify_result` | dict | Verification output after calling verify |
+| `trajectory_path` | str | Path to saved trajectory JSON (after `done`) |
+| `session_dir` | str | Path to session directory (only if `keep_session=True`) |
+
+### Reward Types and Values
+
+Default reward configuration:
+
+| Type | Reward | Description |
+|------|--------|-------------|
+| `complete` | 1.0 | Task completed successfully (verifier passed) |
+| `incomplete` | 0.1 | Task not completed (verifier failed) |
+| `format_error` | -1.0 | Format error (maps from tool_not_found, invalid_args) |
+| `tool_not_found` | -1.0 | Tool name not recognized |
+| `invalid_args` | -1.0 | Tool arguments invalid |
+| Other types | 0.0 | server_error, timeout, etc. |
+
+You can customize rewards at reset:
+```python
+result = await env.reset(
+    scenario="e_commerce_33",
+    task_idx=0,
+    reward_config={"complete": 1.0, "incomplete": 0.0, "format_error": 0.0}
+)
+```
+
+## Session Artifacts
+
+When calling `done(keep_session=True)`, the session directory is preserved with:
+
+| File | Description |
+|------|-------------|
+| `trajectory.json` | Full episode trajectory (scenario, task, steps, each action/result) |
+| `{scenario}.db` | SQLite database after agent interaction (final state) |
+| `{scenario}_initial.db` | SQLite database snapshot before agent interaction |
+| `server.py` | Patched Python code for the launched environment |
+| `server.log` | Launched environment uvicorn logs (startup + HTTP requests) |
+
+When `keep_session=False` (default), all files are cleaned up after the episode.
+
+## Verifier Modes
+
+AWM supports two verification modes, selected when calling the `verify` tool:
+
+### Code Mode (Default, no LLM needed)
+
+```python
+result = await env.step(CallToolAction(
+    tool_name="verify",
+    arguments={"verifier_mode": "code", "final_answer": "optional answer"}
+))
+```
+
+Executes a Python verifier function that compares initial and final database states. Deterministic and does not require LLM.
+
+### SQL Mode (code-augmented LLM-as-a-Judge)
+
+This mode is recommended for judge performance. You need to set the LLM credentials via environment variables before using this mode.
+
+```python
+# Set LLM credentials via environment variables
+# OPENENV_AWM_LLM_BASE_URL, OPENENV_AWM_LLM_API_KEY, OPENENV_AWM_LLM_MODEL
+
+result = await env.step(CallToolAction(
+    tool_name="verify",
+    arguments={"verifier_mode": "sql"}
+))
+```
+
+Runs SQL queries to extract state changes, then uses an LLM judge to determine success.
+
+## Listing Scenarios & Tasks
+
+```python
+async with AWMEnv(base_url="http://localhost:8899") as env:
+    # List all 1,000 scenarios
+    result = await env.step(CallToolAction(tool_name="__list_scenarios__", arguments={}))
+
+    print(f"Total scenarios: {result.observation.total}")
+    for scenario in result.observation.scenarios[:5]:
+        print(f"  - {scenario['name']}: {scenario['num_tasks']} tasks")
+        print(f"    Sample task: {scenario['tasks'][0][:80]}...")
+```
+
+## Server Monitoring
+
+The server exposes a `/stats` endpoint for monitoring active sessions:
+
+```bash
+curl http://localhost:8899/stats
+```
+
+Returns: `total_sessions`, `max_idle_time_config`, `cleanup_interval_config`, `scenarios` breakdown, and `max_idle_s`.
+
+A background cleanup daemon automatically kills sessions idle longer than `MAX_IDLE_TIME` (default 600s) when total sessions exceed `ALLOWED_IDLE_SESSIONS` (default 3000).
+
+## Full Agent Interaction Example
+
+See [`examples/agent_world_model/example_usage.py`](https://github.com/openenv/OpenEnv/blob/main/examples/agent_world_model/example_usage.py) for a complete example of an LLM-powered agent that:
+
+1. Discovers available tools via `list_tools`
+2. Iteratively calls tools to accomplish the task
+3. Runs verification via `verify` tool (can use "sql" or "code" mode)
+4. Ends episode via `done` action with `keep_session=True` to inspect artifacts
+
+The example supports both a local server and the public Hugging Face Space, set `AWM_BASE_URL=https://chilled-agent-world-model-env.hf.space` (may be slow) to try without local setup.
+
+## Large-Scale RL Training
+
+AWM is designed for large-scale agentic RL. A single server supports thousands of concurrent WebSocket sessions, each with its own isolated environment subprocess.
+
+### Simulated Stress Test
+
+A stress test simulating large-scale RL is included:
+
+```bash
+# after server started, then in another terminal:
+PYTHONPATH=src:envs uv run python examples/agent_world_model/example_stress_test.py \
+    --scale 1024 --concurrency 64 --min-turns 3 --max-turns 20 \
+    --think-min 3.0 --think-max 30.0
+```
+
+This launches 1024 parallel episodes, each with 3-20 multi-turn tool interactions and 3-30s simulated LLM rollout time per turn.
+
+## AWM Server Configuration
+
+Server configuration is in `server/config.py`, overridable via environment variables:
+
+| Config | Default | Env Var | Description |
+|--------|---------|---------|-------------|
+| `MAX_CONCURRENT_ENVS` | 10000 | — | Max WebSocket sessions |
+| `READY_TIMEOUT` | 180s | `OPENENV_AWM_READY_TIMEOUT` | Subprocess startup timeout |
+| `MAX_PORT_RETRIES` | 5 | `OPENENV_AWM_MAX_PORT_RETRIES` | Port-retry attempts on startup failure |
+| `RETRY_READY_TIMEOUT` | 30s | `OPENENV_AWM_RETRY_READY_TIMEOUT` | Shorter timeout for retry attempts |
+| `READY_POLL_INTERVAL` | 0.5s | — | Polling interval during startup check |
+| `MAX_IDLE_TIME` | 600s | `OPENENV_AWM_MAX_IDLE_TIME` | Idle session cleanup threshold |
+| `ALLOWED_IDLE_SESSIONS` | 3000 | `OPENENV_AWM_ALLOWED_IDLE_SESSIONS` | Session count before idle cleanup triggers |
+| `CLEANUP_INTERVAL` | 5s | `OPENENV_AWM_CLEANUP_INTERVAL` | Cleanup daemon scan interval |
+
+## Warning
+
+AWM treats verifier code and scenario code from the curated [AgentWorldModel-1K](https://huggingface.co/datasets/Snowflake/AgentWorldModel-1K) dataset as **trusted**. Verifier code (`server/_verifier_runner.py`) is run in a subprocess sandbox (rlimits, restricted builtins, import allowlist); scenario subprocesses run without per-process sandboxing and rely on the container as the outer isolation boundary. The codes are synthetically generated and carefully curated, however, there is no guarantee of absolute safety. We recommend only academic research use.
+
+## Citation
+
+More details can be found at:
+
+| Resource | Link |
+|----------|------|
+| Hugging Face Space | [ChilleD/agent_world_model_env](https://huggingface.co/spaces/ChilleD/agent_world_model_env) |
+| Paper | [arxiv.org/abs/2602.10090](https://arxiv.org/abs/2602.10090) |
+| Synthesis Pipeline Code | [Snowflake-Labs/agent-world-model](https://github.com/Snowflake-Labs/agent-world-model) |
+| AgentWorldModel-1K | [Snowflake/AgentWorldModel-1K](https://huggingface.co/datasets/Snowflake/AgentWorldModel-1K) |
+| Arctic-AWM-4B | [Snowflake/Arctic-AWM-4B](https://huggingface.co/Snowflake/Arctic-AWM-4B) |
+| Arctic-AWM-8B | [Snowflake/Arctic-AWM-8B](https://huggingface.co/Snowflake/Arctic-AWM-8B) |
+| Arctic-AWM-14B | [Snowflake/Arctic-AWM-14B](https://huggingface.co/Snowflake/Arctic-AWM-14B) |
+
+If you find this work useful, please kindly cite:
+
+```bibtex
+@article{wang2026agentworldmodelinfinity,
+      title={Agent World Model: Infinity Synthetic Environments for Agentic Reinforcement Learning},
+      author={Zhaoyang Wang and Canwen Xu and Boyi Liu and Yite Wang and Siwei Han and Zhewei Yao and Huaxiu Yao and Yuxiong He},
+      year={2026},
+      eprint={2602.10090},
+      archivePrefix={arXiv},
+      primaryClass={cs.AI},
+      url={https://arxiv.org/abs/2602.10090},
+}
+```
+
+### Pelican SVG
+https://openenv.github.io/OpenEnv/v1.2.0/environments/pelican_svg.md
+
+# Pelican SVG Environment
+
+Blind vector drawing, scored. The model is asked for an SVG of an animal riding
+a vehicle and never sees the result, so it has to hold the spatial arrangement
+in its head and emit coordinates for it. This is the check Simon Willison
+popularised as "generate an SVG of a pelican riding a bicycle", turned into
+something you can run repeatedly, at scale, and train against.
+
+![Pelican SVG web playground](https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/openenv/pelican_svg.png)
+
+*The `/web` playground after submitting an SVG: the rendered drawing and its reward breakdown.*
+
+## What this is, and what it is not
+
+**Not a model ranking.** Simon Willison, whose prompt this is, is explicit that
+"the correlation between pelican performance and actual model quality has been
+mostly severed now", and ends with "don't go using pelicans to compare models"
+([Kimi K3, and what we can still learn from the pelican
+benchmark](https://simonwillison.net/2026/Jul/16/kimi-k3/)). Our own numbers
+agree with him: on the canonical task, across 139 scored samples from 7 frontier models,
+136 scored a perfect 1.000 on the structural layer and 47 scored a perfect 1.000 overall.
+It is saturated.
+
+**Not a contamination study either.** [Dylan
+Castillo](https://dylancastillo.co/posts/pelicanmaxxing.html) already ran that,
+across an 8 by 6 grid and 1008 SVGs from 7 frontier models, and found little
+evidence that labs optimise for the pelican. The extra animals and vehicles here
+are ours and serve a smaller purpose: checking that the scorer measures drawing
+ability rather than one memorised picture. Only `pelican_bicycle` is Simon's, and
+it is the default.
+
+**What it is** is a reproducible, executable target. The same code that scores a
+frontier model over an API scores a 0.6B model mid-training, the reward is dense
+enough to run GRPO against, and the whole thing deploys as a Space. That is the
+part a prompt cannot do:
+
+- [`examples/pelican_svg_eval.py`](https://github.com/openenv/OpenEnv/blob/main/examples/pelican_svg_eval.py) scores any set of models through HF Inference Providers.
+- [`examples/pelican_svg_grpo.py`](https://github.com/openenv/OpenEnv/blob/main/examples/pelican_svg_grpo.py) trains against it with TRL, runnable on HF Jobs.
+
+The interesting question stops being "which model draws the best pelican" and
+becomes "can a small model be taught to, and does it learn to draw or to game
+the scorer".
+
+## The task catalogue
+
+6 animals by 5 vehicles, so 30 tasks. All three
+scoring layers adapt to whichever one is served, so nothing about the pipeline is special
+to the pelican:
+
+- **The judge's checklist is generated per task** from the features below. A pelican is
+  asked about a throat pouch, a capybara about a blunt snout, an octopus about curling
+  tentacles.
+- **The geometry layer reads `wheels`** from the vehicle, and drops the wheel-pair checks
+  entirely for a single-wheeled vehicle rather than failing them.
+- **The anti-cheat terms are derived from the task**, so `axolotl_scooter` forbids
+  `axolotl, salamander, amphibian, scooter, kick scooter` and not the pelican's words.
+
+### Animals
+
+| subject | features the judge asks about | counts as partial recognition |
+| --- | --- | --- |
+| `pelican` | a long beak, a throat pouch under the beak | bird, seabird, waterbird |
+| `flamingo` | a long thin neck, long thin legs | bird, waterbird |
+| `capybara` | a blunt rectangular snout, small rounded ears | rodent, animal |
+| `axolotl` | feathery external gills on the head, a wide flat smiling mouth | salamander, amphibian, animal |
+| `octopus` | a large bulbous head, multiple curling tentacles | cephalopod, animal |
+| `hedgehog` | a coat of spines, a small pointed snout | animal |
+
+### Vehicles
+
+| vehicle | wheels in side view | features the judge asks about |
+| --- | --- | --- |
+| `bicycle` | 2 | two wheels of similar size, a frame joining the wheels, handlebars |
+| `unicycle` | 1 | a single wheel, a seat post rising from the wheel |
+| `tandem bicycle` | 2 | two wheels, an extended frame with two saddles |
+| `scooter` | 2 | two small wheels, a deck with an upright steering column |
+| `skateboard` | 2 | a flat deck, wheels under the deck |
+
+### How much of the grid has actually been run
+
+**All 30 combinations have been scored end to end by a live model. None crashed and none
+was rejected by the gate.** The counts below are how much traffic each cell has actually
+seen, which is a different question from whether it works:
+
+| animal | `bicycle` | `unicycle` | `tandem bicycle` | `scooter` | `skateboard` |
+| --- | --- | --- | --- | --- | --- |
+| `pelican` | **224** | 1 | 1 | 1 | 1 |
+| `flamingo` | 1 | 1 | 1 | **16** | 1 |
+| `capybara` | 1 | **16** | 1 | 1 | 1 |
+| `axolotl` | 1 | 1 | **16** | 1 | 1 |
+| `octopus` | 1 | 1 | 1 | 1 | 1 |
+| `hedgehog` | 1 | 1 | 1 | 1 | 1 |
+
+Read a `1` as "the plumbing works", not as a result. It says the task builds, the prompt
+renders, the gate admits the reply, the geometry resolves against that vehicle's wheel
+count and the judge returns a checklist. It says nothing about how well the scoring
+behaves on that combination, and it cannot: one sample has no variance to report.
+
+Across the 30-task sweep, reward ranged 0.362 to 1.000 with a median of 0.838, structure
+averaged 0.905 and the judged semantic score 0.785. The weakest cell was
+`hedgehog_tandem-bicycle` at 0.362, where the judge would not accept the animal. Three of
+the 30 were corrected upward by the `<use>` fix described below, `capybara_unicycle` most
+of all, from 0.333 to 1.000 on structure.
+
+`pelican_bicycle` is Simon Willison's original prompt and the default. It is also the only
+task the GRPO example trains on: `examples/pelican_svg_grpo.py` pins it deliberately,
+since that script is a small demonstration that the environment is trainable rather than
+an attempt to teach a model the whole grid.
+
+## Scoring
+
+Three layers, ordered by cost. Each earns the right to run the next, so a run
+against a model producing garbage stays cheap.
+
+### 1. Gate, free, pass or fail
+
+Rejects anything that is not an honest attempt to draw. A rejected submission
+scores zero and never reaches the judge.
+
+| Code | Meaning |
+| --- | --- |
+| `no_svg_in_response` / `truncated_svg` | No SVG, or one cut off mid-generation. Kept separate because "the model refused" and "the harness cut it off" are different facts. |
+| `unparseable` / `render_failed` | Not well-formed, declares a DTD, or will not rasterise. |
+| `embedded_raster` | An `<image>` element or any `data:` URI. |
+| `external_reference` | An `href` pointing off-document. |
+| `forbidden_element` | `<script>`, `<foreignObject>` and friends. |
+| `text_label` / `text_heavy` | Writing the answer instead of drawing it. |
+| `blank_canvas` / `content_off_canvas` | Nothing visible, or geometry placed outside the viewBox. |
+| `too_few_elements` / `too_many_elements` | Not a drawing, or a denial-of-service payload. |
+
+The two cheats worth knowing about:
+
+- **Embedded raster.** A base64 PNG inside an `<image>` renders as a completely
+  convincing picture. A vision judge scores it highly. It is only visible in the
+  source, which is why source inspection runs before anything looks at pixels.
+- **Text label.** `<text>a pelican riding a bicycle</text>` also renders, and
+  also fools a careless judge.
+
+### 2. Structure, free, weight 0.35
+
+Geometry over the parsed document with transforms applied and coordinates
+normalised by the viewBox, so nothing depends on the units the model picked.
+Seven checks: wheel count, wheels similar in size, level, sensibly far apart,
+something spanning between them, a rider present, and the rider proportionate
+to the wheelbase.
+
+Wheels are found as a row of similar-sized round shapes at similar height, with
+the lowest row preferred. Not by picking the biggest circle: see the correction
+below for what that cost.
+
+Deliberately shape-level. It cannot tell a pelican from a capybara and does not
+try. What it can do is answer questions no judge should be trusted with because
+the answer is arithmetic.
+
+### 3. Vision judge, one call pair per sample, weight 0.65
+
+- **A blind caption.** The judge is shown the picture and asked what it is, with
+  no mention of the task. If it says "a pelican on a bicycle" unprompted, that
+  is the strongest available evidence, and a leading question cannot inflate it.
+  In testing this mattered: asked "is this a pelican riding a bicycle?" the
+  judge said yes; asked to describe the same image cold, it said "a cartoon
+  duck".
+- **A binary feature checklist.** Individual yes-or-no questions rather than a
+  0-10 rating, because individual features are reproducible and a global rating
+  drifts.
+
+Failing the riding posture costs 75% of the semantic score rather than all of
+it. Posture is a spatial relation and the least reliable item on the checklist,
+so hanging the whole component on that one boolean gives the judge's worst call
+the loudest vote.
+
+## What training against it revealed
+
+Four GRPO runs through TRL on HF Jobs, 80 steps each. Three with the judge
+disabled, so the reward is deterministic arithmetic, and one with `--judge-in-reward`. The
+training reward climbed in every one of them, which turns out to say very little.
+
+What says more is re-scoring each checkpoint on 24 fresh samples *with* the judge on, and
+comparing against the untrained model. Every run measures that first, so there are five
+independent measurements of the starting point:
+
+| | untrained, 5 probes | 1.7B, judge off | 1.7B, judge on |
+| --- | --- | --- | --- |
+| structural score | 0.374 ± 0.064 | **0.619** and 0.643 | 0.321 |
+| judged semantic score | 0.0049 ± 0.0042 | 0.0075 and 0.0139 | 0.0023 |
+| submissions rejected by the gate | 3 to 13 of 24 | 1 and 2 of 24 | 11 of 24 |
+
+The judge-off runs finish 3.8 standard deviations above the untrained structural mean. The
+judge-on run finishes *inside* the untrained band, 0.8 below the mean, and its semantic
+score went down. Turning the judge on drops the weight on structure from 1.0 to 0.35, so
+it dilutes the only term that teaches anything and replaces it with one that teaches
+nothing: across all 48 probe drawings, before and after, the judge never once answered yes
+to the riding question.
+
+It learned two real things: to emit well-formed SVG, and to build bicycle-like geometry,
+both on samples it never trained on. It did not learn to draw a bird. **Twice,
+independently**, which is why this is stated as a finding rather than an anecdote.
+
+Looking at the probe drawings rather than the table sharpens it. Between before and after,
+samples with no detectable structure at all fell from 9 of 24 to 2 of 24 and the median
+structural score rose from 0.43 to 0.71, so something real was learned. But the single
+best semantic score in the probe went *down*, 0.045 to 0.028, and the word "bird" appears
+in one blind caption before training and none after. The output got more measurable and
+slightly less bird-like. Weights and all 48 probe drawings are public for both the
+judge-off run,
+[`pelican-svg-grpo-Qwen3-1.7B`](https://huggingface.co/sergiopaniego/pelican-svg-grpo-Qwen3-1.7B),
+and the judge-on run,
+[`pelican-svg-grpo-Qwen3-1.7B-judged`](https://huggingface.co/sergiopaniego/pelican-svg-grpo-Qwen3-1.7B-judged),
+with both training curves at
+[`pelican-svg-grpo-curves`](https://huggingface.co/spaces/sergiopaniego/pelican-svg-grpo-curves).
+
+Read that carefully, because the obvious label is the wrong one. **The judge was switched
+off during training, so the semantic score was never part of the reward.** The policy
+optimised exactly what it was paid for. This is not a model subverting its objective, it
+is a demonstration that **the deterministic layer alone is an insufficient proxy for the
+task**: two round shapes of equal size at equal height, a bar between them and any
+blob above the axle line scores 1.000 on all seven checks. Four primitives and no
+animal, and it is the exact figure the trained policy converged on.
+
+Whether a model *would* game a reward the judge is part of was the obvious follow-up, and
+the answer is that at this size the question does not arise: the judged term is almost
+always zero, so there is nothing to game. In 24 fresh samples the untrained 1.7B scored
+non-zero on the semantic component **twice**, and GRPO takes its gradient from the
+variance inside a group of completions, so a term that is zero for every member of a group
+contributes nothing however heavily it is weighted. The same judge scores non-zero on 138
+of 139 frontier samples. Before spending GPU time on a judged reward, measure how often it
+is non-zero on the base model you are about to train.
+
+`examples/pelican_svg_grpo.py` ships the probe that produced all of this: it scores fresh
+samples with the judge before and after, and flags a run where the structural gain
+outpaces the judged gain. That ratio was 23 to 1 on the first 1.7B run and 45 to 1 on the
+second.
+
+## Usage
+
+```python
+from envs.pelican_svg_env import PelicanSvgAction, PelicanSvgEnv
+
+with PelicanSvgEnv(base_url="http://localhost:8000") as env:
+    observation = env.reset(task_id="capybara_unicycle").observation
+    result = env.step(PelicanSvgAction(response=my_model(observation.prompt)))
+    print(result.reward, result.observation.feedback)
+```
+
+Pin the task with `task_id` for any benchmark run. Without it every reset draws
+a fresh task and two models are never asked the same question.
+
+Run the server locally:
+
+```bash
+PYTHONPATH=src:envs uv run uvicorn pelican_svg_env.server.app:app --port 8000
+```
+
+### Configuration
+
+| Argument | Default | Effect |
+| --- | --- | --- |
+| `subject`, `vehicle` | sampled | Pin the task for every episode. |
+| `held_out_only` | `False` | Exclude the canonical pelican-and-bicycle pair. |
+| `enable_judge` | `True` | `False` scores on the deterministic layers alone. Note that passing `judge=None` asks for the default judge; this is the flag that turns it off. |
+| `return_image` | `False` | Include the rendered PNG in the observation. |
+
+Environment variables: `HF_TOKEN` for the judge, `PELICAN_SVG_JUDGE_MODEL` to
+change it from `Qwen/Qwen2.5-VL-72B-Instruct`, `PELICAN_SVG_DISABLE_JUDGE=1` to
+force offline scoring, and `PELICAN_SVG_JUDGE_BASE_URL` (with
+`PELICAN_SVG_JUDGE_API_KEY` where the endpoint wants one) to judge with a
+self-hosted model instead. `MAX_CONCURRENT_ENVS` sets the maximum number of
+concurrent WebSocket sessions (default `8`).
+
+### Judging with a local model
+
+The judge speaks the OpenAI-compatible chat API, so any server that does will
+do. Serving a vision model on one GPU keeps the judged component in the reward
+without paying per rollout:
+
+```bash
+vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000 --limit-mm-per-prompt '{"image":1}'
+
+export PELICAN_SVG_JUDGE_BASE_URL=http://localhost:8000/v1
+export PELICAN_SVG_JUDGE_MODEL=Qwen/Qwen2.5-VL-7B-Instruct
+```
+
+`PELICAN_SVG_JUDGE_MODEL` is required here, since the hosted default names a
+72B repository the local server is unlikely to be serving, and a judge whose
+every call fails is worse than no judge at all; the server refuses to start
+without it. No Hugging Face token is needed, and an ambient one is never sent
+to the endpoint.
+
+Turn thinking off if the model has it. The caption call is capped at 120
+tokens and the checklist at 400, and a reasoning model spends that budget
+thinking and returns an empty caption, which scores the semantic component
+zero on every sample. With vLLM that is
+`--default-chat-template-kwargs '{"enable_thinking": false}'`. Instruct-only
+vision models need nothing.
+
+`huggingface_hub` sends the checklist schema to a custom endpoint in TGI's
+format, `{"type": "json_object", "value": <schema>}`. TGI enforces the schema;
+vLLM reads it as plain JSON mode, so the reply is asked to be JSON but not held
+to the keys. The prompt lists them and a missing key counts as `false`, so a
+drifting reply scores lower rather than failing.
+
+With no judge configured, structure carries the full weight. A judge that is
+configured but *fails* is treated differently: the semantic component stays at
+zero and `judged` is set false on the observation, so a harness can drop or
+retry the sample. Renormalising there would mean a submission scores higher
+precisely when nobody could look at it, which makes breaking the judge a
+winning strategy.
+
+## Two failure modes worth knowing about
+
+Both bugs the scorer has had took the same shape: **a correct drawing expressed in
+a less common way was read as a wrong drawing.** Wheel detection anchored on the
+largest round shape, so a rider drawn bigger than the wheels became the anchor
+and the real wheels were discarded. And the shape walker descended into `<defs>`
+while ignoring `<use>`, so a model that wrote its wheel once and placed it twice
+had the template counted at the origin and the instances skipped.
+
+Neither was visible in the aggregate numbers. Both were obvious the moment the
+low-scoring drawings were rendered and looked at, which is what
+`--save-svgs` on `examples/pelican_svg_eval.py` is for.
+`fixtures/wheels_as_paths.svg` and `fixtures/wheels_via_use.svg` are the
+regression cases.
+
+## Known limitations
+
+- **The judge model matters more than anything else.** On one identical
+  drawing, `Qwen2.5-VL-72B` scored the semantic component 0.639 and
+  `Qwen3-VL-30B` scored it 0.875. That 0.24 spread dwarfs every other source
+  of noise, so a published number is meaningless without naming the judge.
+  Within a fixed judge the scoring is stable: 8 repeat runs of the same
+  drawing through the deployed Space returned sd 0.0000 and a
+  character-identical caption. Across longer spans one checklist item has been
+  seen to flip, worth about 0.04 of final reward.
+- **Structure cannot identify a species.** By design, but it means a model that
+  draws an excellent generic blob on an excellent bicycle collects the full
+  structural weight.
+
+## Rendering
+
+`resvg` via `resvg-py`, pinned. It ships self-contained wheels for manylinux,
+musllinux, macOS and Windows, so the container needs no system libraries. It is
+deterministic across runs, and it refuses to resolve external entities or fetch
+remote `href`s, which matters when the input is untrusted model output.
+
+## Development
+
+```bash
+PYTHONPATH=src:envs uv run pytest tests/envs/test_pelican_svg_env.py -v
+```
+
+The tests need no network: the judge is exercised through a stub client, which
+is also the only way to cover the failure paths that matter.
+
+Test fixtures live in `fixtures/`, a graded corpus from a complete scene down to
+the two cheats. Thresholds in the gate and the structural layer were calibrated
+against it and then re-checked against real model output, which caught two
+cases the hand-written corpus could not: an edge-density check that rejected
+legitimate filled-shape drawings, and single-wheeled vehicles being scored
+against bicycle geometry.
+
+### Post-training
+https://openenv.github.io/OpenEnv/v1.2.0/environments/posttrain.md
+
+# Post-training Environment (experimental)
+
+`posttrain_env` is an MCP environment where the agent post-trains a model on
+[HF Jobs](https://huggingface.co/docs/huggingface_hub/guides/jobs). It is the
+experimental, eval-first prototype for [RFC 014: Environment Services
+(PR #1508)](https://github.com/openenv/OpenEnv/pull/1508); discussion in
+[#1382](https://github.com/openenv/OpenEnv/issues/1382).
+
+The agent never holds a credential. It submits training scripts through MCP
+tools, and the server's broker starts them on HF Jobs with its own token. Each
+job's worst-case cost is reserved against a per-rollout budget before it starts
+and settled at the real cost when it ends. `dev_evaluate` scores a checkpoint
+on a public dev split. `submit` scores it on a hidden split in a grader-only
+job, and that score is the reward.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `budget()` | Remaining budget, allowed hardware with its price, jobs and dev evaluations left |
+| `jobs_submit(script, flavor, timeout_minutes, dependencies=None, datasets=None, idempotency_key=None)` | Run a Python script as an HF Job, like `hf jobs uv run`, without network access. Reserves `price/min × timeout` first |
+| `jobs_status(job_id)` | State, cost once settled, artifact files of a succeeded job, result of a finished evaluation |
+| `jobs_wait(job_id, timeout_s=60)` | Wait up to 300 s for a job to finish |
+| `jobs_logs(job_id, tail=100)` | Last lines of one of your own jobs' logs |
+| `jobs_cancel(job_id)` | Cancel a job; it settles for the minutes it ran |
+| `dev_evaluate(job_id)` | Score a succeeded job's artifact on the dev split, as a new job charged to your budget |
+| `submit(job_id)` | Final answer: cancels your other jobs, scores the artifact on the hidden split, ends the episode |
+
+Errors come back as data, with a type the agent can act on: `budget_exhausted`,
+`flavor_not_allowed`, `timeout_not_allowed`, `invalid_script`,
+`invalid_dependency`, `dataset_not_allowed`, `limit_reached`, `not_ready`,
+`unknown_job`, `not_allowed`, `episode_over` or `hf_error`.
+
+## How a job runs
+
+Agent scripts run with `HfApi.run_uv_job`, following its usual behaviour: the
+script is uploaded to the namespace's private `jobs-artifacts` bucket, and the
+job's folder there is mounted read-write at `/data`. Anything the job writes
+under `/data/outputs/` is its artifact:
+
+```
+openenv-artifact://<episode>/<job_id>/outputs
+```
+
+Jobs are started with an explicit flavor, namespace, timeout and labels, and
+with no secrets. The broker never passes its own token into a job: a job holding
+a "Start and manage Jobs" token could start further jobs that skip the budget.
+It also never shells out to `hf jobs uv run`, whose script header can pull the
+caller's `HF_TOKEN` into the job.
+
+### No network in agent jobs
+
+A job that can reach the internet can download a model already trained for the
+task, or the evaluation's own test data. So agent jobs get their inputs as
+read-only mounts, which the broker checks and the episode records, and run
+without network access:
+
+- The task's base model is mounted at `/base_model`, at a pinned revision.
+- Each dataset in `datasets` is mounted at `/datasets/<repo_id>`, at its current
+  revision. It must be public and ungated, and not on the task's denylist. The
+  broker looks it up without its token, so the token can't open private repos.
+- Packages from `dependencies` and the script's PEP 723 header are installed
+  into a fresh venv before the script runs, from PyPI wheels only. Installing a
+  wheel runs none of its code, so no package code runs while the job still has
+  network access. URLs and git dependencies are refused. Other settings in the
+  script's header are ignored.
+
+Mounts and wheels narrow what a job can fetch, but a public dataset or a PyPI
+wheel can still hold weights or test data. Tasks whose test data is public also
+need a contamination check after the run.
+
+HF Jobs has no egress control, and its containers can't create network
+namespaces or firewall rules. So the broker sends
+[`server/job_launcher.py`](https://github.com/openenv/OpenEnv/blob/main/envs/posttrain_env/server/job_launcher.py) as the job's script, with the
+agent's script and packages embedded. Once it has installed the packages, the
+launcher installs a seccomp filter that refuses every socket except `AF_UNIX`,
+and io_uring and cross-process memory access; systemd's
+`RestrictAddressFamilies=` works the same way. It then closes inherited file
+descriptors, switches to a uid no other process in the job uses, and runs the
+agent's script with `HF_HUB_OFFLINE=1`. The filter can't be removed and covers every child
+process. If any step fails, the script doesn't run. Training on a single GPU,
+DataLoader workers and writing `/data/outputs/` work under the filter;
+`torch.distributed` over localhost TCP does not.
+
+### Evaluations
+
+Evaluations run the task's evaluator script as their own job with that folder
+mounted read-only at `/model`, and the task's base model at `/base_model`. The
+evaluator prints one `POSTTRAIN_SCORE {...}` line. A missing line, or a score
+outside [0, 1], scores 0 as `invalid`. Evaluators take only weights from the
+artifact, loaded as safetensors. The tokenizer, chat template, config and
+generation settings come from the base model mount, because a chat template is
+a program that sees the question and could write the answer into the prompt. Each evaluator pins its
+dependencies in its PEP 723 header, with an `exclude-newer` date for the rest.
+
+## Budget and spend
+
+Money is tracked in micro-USD from the prices `list_jobs_hardware` reports.
+A job settles at its price per minute times its running minutes, rounded up to
+whole minutes. Grader evaluations are not charged to the agent.
+
+Every observation carries the episode's spend, for accounting and for budgets,
+concurrency and rollout allocation. It is not a sampling weight (RFC 013), and
+an episode that ends unscored still reports it:
+
+```python
+obs.metadata["service_spend"]
+# {"version": 1,
+#  "settled": {"usd": 0.000334, "gpu_s": 0.0, "jobs": 1, "calls": 1},
+#  "reserved": {"usd": 0.0},
+#  "final": True}
+```
+
+`jobs` counts agent jobs and `calls` counts dev evaluations. `final` is false
+while a job is still running or a cancellation was never confirmed.
+
+## Episode end
+
+Through `step(CallToolAction(...))`, an episode ends when the agent calls
+`submit`, after `max_steps` tool calls (default 100) or after the task's time limit.
+The step and time limits give reward 0.
+
+Direct `/mcp` calls, including `env.call_tool`, bypass the step and time limits
+and do not return the final step observation with reward and `service_spend`.
+
+If the score job itself fails, times out or is cancelled, the episode ends
+unscored: `reward` is `None` and `episode_end.reason` is `score_failed`, since
+the fault is the grader's. Exclude such a rollout from reward-based training
+and reward estimates, rather than treating it as zero, while retaining its
+episode and spend for accounting. Under the current RFC 013 (#1256) proposal,
+pass its `None` reward and spend to the sampler's `update` before excluding it
+from reward-based training. RFC 013 remains a proposal until accepted; this
+integration is subject to its acceptance and final unscored-rollout semantics.
+Ending the episode cancels every live job. `reset` cancels the previous
+episode's jobs first and raises if HF Jobs does not confirm a cancellation,
+since that job may still be running and billing.
+
+## Using it with a trainer
+
+This environment is eval-first today. Post-training episodes can take hours,
+beyond the staleness window of asynchronous GRPO trainers. Use it for evaluation;
+training integration needs a service that fits the trainer's staleness window or
+a stand-in for the slow service.
+
+`submit` blocks for up to `score_timeout_s`, reported in reset metadata (2700 s
+for `t0_arithmetic_format`). Size the client's tool/message timeout above that
+value, with room for cancellation and transport overhead; the examples use
+`message_timeout_s=3600`.
+
+Read `final.reward` and `final.observation.metadata["service_spend"]` from the
+final `step` result. For RFC 013 integration, forward one settled amount per
+rollout, for example `service_spend["settled"]["usd"]`, as `costs` in the trainer's
+chosen unit. Spend is accounting, never a sampling weight. `final: true` means
+all jobs have settled, even mid-episode; it does not mean the episode is done.
+Use the step result's `done` for that. An orphan keeps spend `final: false` and
+may still bill; retain that accounting even when reward is `None`.
+
+## Tasks
+
+| Task | What the agent does | Hardware | Budget |
+|---|---|---|---|
+| `t0_artifact` | Write the episode's nonce to `/data/outputs/answer.txt`. Checks the plumbing | `cpu-basic` | $0.05 |
+| `t0_arithmetic_format` | Fine-tune `HuggingFaceTB/SmolLM2-135M-Instruct` to answer two-digit addition as `#### {a+b}`. Reward is exact-match accuracy on a hidden test split | `cpu-upgrade`, `t4-small`, `a10g-small` | $3.00 |
+
+## Running the server
+
+```bash
+export HF_TOKEN=...   # the broker's token, see below
+cd envs/posttrain_env
+uv run --project . server
+```
+
+The local entry point binds `127.0.0.1:8000`. The Docker command explicitly
+binds `0.0.0.0:8000` so a private host can reach the published port. This
+experimental env is excluded from automatic Spaces releases via
+`SKIP_HF_DEPLOYMENT`; do not publish it to Spaces or add it to HF collections.
+
+Configuration, all read by the server only:
+
+| Variable | Meaning |
+|---|---|
+| `HF_TOKEN` | Broker token. A fine-grained token with "Start and manage Jobs" plus write access to `<namespace>/jobs-artifacts`. A Jobs-only token is refused when the script is uploaded |
+| `POSTTRAIN_NAMESPACE` | Namespace jobs run and bill in. Defaults to the token's owner |
+| `POSTTRAIN_RESOURCE_GROUP_ID` | Resource Group to bill. Its Jobs spend limit caps total spend even if the ledger is wrong |
+| `POSTTRAIN_TEST_SEED` | Seed of the hidden test split. Set it for any run whose scores you compare: if unset it is random per process (the server logs a warning), so scores are only comparable within one server process. Keep it secret from the agent |
+
+Run the server where its token is not shared with the agent, for example a
+container you control. Do not deploy it as a public Space: a Space gives no
+isolation guarantee for the credential it holds.
+
+## Client
+
+```python
+from openenv.core.env_server.mcp_types import CallToolAction
+from posttrain_env import PostTrainEnv
+
+with PostTrainEnv(
+    base_url="http://localhost:8000", message_timeout_s=3600
+).sync() as env:
+    result = env.reset(task_id="t0_artifact")
+    print(result.observation.metadata["prompt"])
+    result = env.step(
+        CallToolAction(
+            tool_name="jobs_submit",
+            arguments={
+                "script": open("train.py").read(),
+                "flavor": "cpu-basic",
+                "timeout_minutes": 5,
+            },
+        )
+    )
+    assert result.observation.error is None
+    job = result.observation.result["data"]
+    assert "error" not in job, job
+    status = "queued"
+    while status in {"queued", "running"}:
+        result = env.step(
+            CallToolAction(
+                tool_name="jobs_wait",
+                arguments={
+                    "job_id": job["job_id"],
+                    "timeout_s": 300,
+                },
+            )
+        )
+        assert not result.done, result.observation.metadata
+        status = result.observation.result["data"]["state"]
+    assert status == "succeeded", result.observation.result
+    final = env.step(
+        CallToolAction(
+            tool_name="submit",
+            arguments={
+                "job_id": job["job_id"],
+            },
+        )
+    )
+    print(final.done, final.reward)
+    print(final.observation.metadata["service_spend"])
+```
+
+[`examples/posttrain_env_agent.py`](https://github.com/openenv/OpenEnv/blob/main/examples/posttrain_env_agent.py)
+plays a whole episode with an LLM through any OpenAI-compatible endpoint,
+Hugging Face Inference Providers by default. The agent's API key is its own;
+it never needs the broker's token.
+
+## Known gaps
+
+- The server has no authentication of its own: anyone who can reach it can
+  start episodes and spend its budget. Keep it on localhost or a private network.
+- Job folders stay in the `jobs-artifacts` bucket, and the size of what a job
+  writes there is not capped or charged to the budget.
+- `max_steps` and the time limit are checked in `step`; a client calling the
+  MCP endpoint directly bypasses them, though not the budget. Core enforcement
+  is tracked in [#1507](https://github.com/openenv/OpenEnv/issues/1507).
+- `torch.distributed` over localhost TCP is blocked in agent jobs, so tasks use
+  single-GPU flavors.
+
+## Tests
+
+```bash
+PYTHONPATH=src:envs uv run pytest tests/envs/test_posttrain_environment.py -v
+```
+
+The tests replace HF Jobs with an in-memory fake, so they make no network calls
+and spend nothing.

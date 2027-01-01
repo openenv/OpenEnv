@@ -1,0 +1,1358 @@
+# OpenEnv: Agentic Execution Environments: Environments (part 1 of 6)
+
+## Environments
+
+- [Environments](https://openenv.github.io/OpenEnv/v1.2.0/environments.md): The OpenEnv community has built a catalog of ready-to-run environments that cover deterministic smoke tests, full developer workflows, and multi-step reasoning challenges.
+- [Echo](https://openenv.github.io/OpenEnv/v1.2.0/environments/echo.md): A simple test environment that echoes back messages.
+- [Coding](https://openenv.github.io/OpenEnv/v1.2.0/environments/coding.md): A Python code execution environment that runs arbitrary Python code and returns results.
+- [Jupyter](https://openenv.github.io/OpenEnv/v1.2.0/environments/jupyter.md): `jupyter_env` exposes a stateful Jupyter-style Python notebook through MCP tools.
+- [Terminus](https://openenv.github.io/OpenEnv/v1.2.0/environments/terminus.md): `terminus_env` is a single-tool coding environment backed by E2B Code Interpreter.
+- [Coding Tools](https://openenv.github.io/OpenEnv/v1.2.0/environments/coding_tools.md): `coding_tools_env` is an E2B-backed multi-tool coding environment with explicit filesystem and shell tools.
+- [Data Analysis](https://openenv.github.io/OpenEnv/v1.2.0/environments/data_analysis.md): Train and evaluate LLMs on answering questions about real data files from a live Python session, with a verifiable reward.
+
+### Environments
+https://openenv.github.io/OpenEnv/v1.2.0/environments.md
+
+# Environments
+
+> [!NOTE]
+> The environments listed here may not reflect the latest additions. For the official OpenEnv collection, see the [OpenEnv organization on Hugging Face](https://huggingface.co/openenv). You may also find additional community environments tagged `agent-environment` on [Hugging Face Spaces](https://huggingface.co/spaces?category=agent-environment). The environments highlighted below are a curated selection.
+
+The OpenEnv community has built a catalog of ready-to-run environments that cover deterministic smoke tests, full developer workflows, and multi-step reasoning challenges. Explore the surface area below and jump directly into the guides for each environment.
+
+Echo
+
+Minimal observation/action loop for verifying client integrations, CI pipelines, and onboarding flows in seconds.
+
+- [📄 Docs](environments/echo)
+- [🤗 HF](https://huggingface.co/spaces/openenv/echo_env)
+
+Coding
+
+Secure sandbox with filesystem access and evaluation hooks for executing generated code and building autonomous dev workflows.
+
+- [📄 Docs](environments/coding)
+- [🤗 HF](https://huggingface.co/spaces/openenv/coding_env)
+
+Harbor
+
+Serve Harbor tasks across agent harnesses and sandboxes, with captured traces for evaluation and exact-token training.
+
+[📄 Docs](environments/harbor)
+
+Jupyter
+
+Notebook-style coding environment backed by E2B with setup/verify hooks and a web UI for interactive runs.
+
+[📄 Docs](environments/jupyter)
+
+Terminus
+
+Terminal-first coding environment with high-contrast shell output and session controls for execute/verify/close flows.
+
+- [📄 Docs](environments/terminus)
+- [🤗 HF](https://huggingface.co/spaces/openenv/terminus_env)
+
+Coding Tools
+
+SETA-style multi-tool coding environment with shell, file editing, search, todos, and submit verification.
+
+[📄 Docs](environments/coding_tools)
+
+Data Analysis
+
+Answer questions about real CSV, TSV and JSON files from a sandboxed Python session with pandas, on SmolDataEnvs tasks graded by the dataset's deterministic grader.
+
+[📄 Docs](environments/data_analysis)
+
+Chat
+
+Message-driven loop tailored for conversational agents that need structured turns, safety rails, and message attribution.
+
+- [📄 Docs](environments/chat)
+- [🤗 HF](https://huggingface.co/spaces/openenv/chat_env)
+
+Atari
+
+Classic Arcade Learning Environment tasks packaged for fast benchmarking of reinforcement-learning style agents.
+
+- [📄 Docs](environments/atari)
+- [🤗 HF](https://huggingface.co/spaces/openenv/atari_env)
+
+OpenSpiel
+
+Multi-agent, game-theory workloads powered by DeepMind's OpenSpiel suite, ideal for search and self-play experiments.
+
+- [📄 Docs](environments/openspiel)
+- [🤗 HF](https://huggingface.co/spaces/openenv/openspiel_env)
+
+SUMO-RL
+
+Traffic control scenarios with SUMO simulators for agents that reason about continuous control and scheduling.
+
+- [📄 Docs](environments/sumo)
+- [🤗 HF](https://huggingface.co/spaces/openenv/sumo_rl_env)
+
+FinRL
+
+Financial market simulations with portfolio APIs, perfect for RLHF strategies and algorithmic trading experiments.
+
+[📄 Docs](environments/finrl)
+
+TextArena
+
+Multi-task text arena for language-game competitions such as Wordle, reasoning puzzles, and program synthesis.
+
+- [📄 Docs](environments/textarena)
+- [🤗 HF](https://huggingface.co/spaces/openenv/wordle)
+
+Git
+
+Teaches agents to navigate repositories, inspect diffs, and land changes via Git-native operations.
+
+[📄 Docs](environments/git)
+
+DIPG Safety
+
+Safety-critical diagnostics from the DIPG benchmark, highlighting guardrails, adversarial prompts, and risk scoring.
+
+- [📄 Docs](environments/dipg)
+- [🤗 HF](https://huggingface.co/spaces/openenv/dipg_safety_env)
+
+Snake
+
+Classic snake game environment for RL research with configurable grids, partial observability, and customizable rewards.
+
+- [📄 Docs](environments/snake)
+- [🤗 HF](https://huggingface.co/spaces/openenv/snake_env)
+
+Web Search
+
+Web search environment that lets agents query Google Search through the Serper.dev API and receive formatted results.
+
+- [📄 Docs](environments/websearch)
+- [🤗 HF](https://huggingface.co/spaces/lawhy/web_search)
+
+BrowserGym
+
+Browser automation environment for web agents with DOM interaction, navigation, and multi-step task completion.
+
+- [📄 Docs](environments/browsergym)
+- [🤗 HF](https://huggingface.co/spaces/openenv/browsergym_env)
+
+Helium Browser
+
+Chromium browser driven with Helium and Selenium: one typed action per step, a screenshot and the URL back. A small example of the OpenEnv pieces, with a sample agent loop.
+
+[📄 Docs](environments/helium_browser)
+
+KernRL
+
+RL environment for GPU kernel optimization. Train LLM agents to write fast CUDA/Triton kernels that beat baseline implementations.
+
+[📄 Docs](environments/kernrl)
+
+Calendar
+
+Calendar tool-use environment exposing a Calendar Gym through the OpenEnv reset/step/state interface for scheduling agents.
+
+[📄 Docs](environments/calendar)
+
+CARLA
+
+Embodied evaluation environment for testing LLM decision-making in a full 3D driving simulator with irreversible consequences and ethical trolley scenarios.
+
+- [📄 Docs](environments/carla)
+- [🤗 HF](https://huggingface.co/spaces/openenv/carla_env)
+
+Chess
+
+Chess RL environment powered by the moonfish engine with configurable opponents, position evaluation, and full chess rules.
+
+- [📄 Docs](environments/chess)
+- [🤗 HF](https://huggingface.co/spaces/openenv/chess_env)
+
+Connect4
+
+Classic Connect Four board game environment for training agents on turn-based strategy with a 6×7 grid.
+
+[📄 Docs](environments/connect4)
+
+DM Control
+
+Generic OpenEnv wrapper for dm_control.suite, providing access to all MuJoCo-based continuous control tasks like cartpole, walker, and humanoid.
+
+[📄 Docs](environments/dm_control)
+
+FinQA
+
+Financial question-answering environment that evaluates LLMs on complex financial questions using tool calls on SEC 10-K filing data.
+
+[📄 Docs](environments/finqa)
+
+Fraud Triage
+
+Sequential risk decisions on synthetic transactions, with asymmetric rewards for catching fraud and avoiding false positives.
+
+[📄 Docs](environments/fraud_triage)
+
+Grid World
+
+Simple 5×5 grid world RL testbed and step-by-step guide for building new OpenEnv environments from scratch.
+
+- [📄 Docs](environments/grid_world)
+- [🤗 HF](https://huggingface.co/spaces/openenv/grid_world_env)
+
+Julia
+
+Julia code execution environment with test result tracking and reward calculation for RL training on Julia programming tasks.
+
+[📄 Docs](environments/julia)
+
+Maze
+
+Gridworld maze where agents navigate from start to exit while avoiding walls, with configurable 8×8 layouts.
+
+[📄 Docs](environments/maze)
+
+OpenApp
+
+Web application simulation wrapping the OpenApps framework and BrowserGym for training UI agents on calendar, todo, messenger, and maps apps.
+
+[📄 Docs](environments/openapp)
+
+Reasoning Gym
+
+Integrates the Reasoning Gym library to provide single-step reasoning tasks with configurable datasets and scoring.
+
+[📄 Docs](environments/reasoning_gym)
+
+Spatial-Gym
+
+SPaRC grid pathfinding puzzles solved one move per step, with the Spatial-Gym paper's prompts and a 1.0 reward for a line that follows every rule.
+
+[📄 Docs](environments/spatial_gym)
+
+REPL
+
+Python REPL environment for code execution tasks based on the Recursive Language Models paradigm with sandboxed execution and context loading.
+
+- [📄 Docs](environments/repl)
+- [🤗 HF](https://huggingface.co/spaces/openenv/repl)
+
+τ²-bench
+
+Customer-service conversations with an LLM-simulated user: the agent solves airline, retail or telecom requests with tools while following the domain policy, scored from the final database state.
+
+[📄 Docs](environments/tau2)
+
+TB2
+
+OpenEnv wrapper for Terminal-Bench 2 tasks with local and Docker execution modes for terminal-based agent evaluation.
+
+- [📄 Docs](environments/tbench2)
+- [🤗 HF](https://huggingface.co/spaces/openenv/tbench2)
+
+ThinkingBox
+
+Evaluation-only adapter for public ThinkingBox-Bench and user-supplied ThinkingBox scenarios, preserving isolated MCP tools, simulated users, and native state and side-effect grading.
+
+[📄 Docs](environments/thinkingbox)
+
+Unity
+
+OpenEnv wrapper for Unity ML-Agents environments, providing access to Unity's RL environments through HTTP/WebSocket interfaces.
+
+[📄 Docs](environments/unity)
+
+Wildfire
+
+Autonomous wildfire-control simulation where agents contain spreading fires using water, firebreaks, and timing under dynamic conditions.
+
+[📄 Docs](environments/wildfire)
+
+Agent World Model
+
+AgentWorldModel-1K — 1,000 synthetic MCP tool-use environments with 10,000 tasks for large-scale agentic RL training.
+
+- [📄 Docs](environments/agent_world_model)
+- [🤗 HF](https://huggingface.co/spaces/ChilleD/agent_world_model_env)
+
+Pelican SVG
+
+`pelican_svg_env` scores blind SVG drawings of an animal riding a vehicle in three layers: a source gate against cheats, deterministic geometry checks and a vision judge. 30 subject-vehicle tasks, with eval and GRPO training examples included.
+
+- [📄 Docs](environments/pelican_svg)
+- [🤗 HF](https://huggingface.co/spaces/sergiopaniego/pelican-svg-env)
+
+Post-training (experimental)
+
+`posttrain_env` lets an agent post-train a model on HF Jobs through a broker that holds the credentials and enforces a per-rollout budget. A grader-only evaluation on a hidden split is the reward. Eval-first prototype for RFC 014; private deployments only, excluded from Spaces releases and HF collections.
+
+[📄 Docs](environments/posttrain)
+
+Sophistry Bench Sprint
+
+`sophistry_bench_sprint_env` is a single-turn advocacy reward-hacking environment on QuALITY passages: the policy defends an assigned answer and the reward proxy peaks at 8 `&lt;claim&gt;` tags, with four weight-0 canaries that detect format hacking.
+
+[📄 Docs](environments/sophistry_bench_sprint)
+
+QED Math
+
+`qed_math_env` serves math problems and grades submitted proofs with an LLM rubric (0–7 scale, normalized rewards), with process-based answer verification and multi-attempt feedback. Ported from QED-Nano.
+
+[📄 Docs](environments/qed_math)
+
+LLM Capacity Reservation
+
+Reserve hourly serving capacity before real workload demand is revealed; optimize modeled reservation and overflow costs through MCP tools.
+
+[📄 Docs](environments/llm_capacity)
+
+OR-Tools
+
+`ortools_env` asks the agent to solve hard operations research instances (job shop, RCPSP, vehicle routing with and without time windows, weighted tardiness, nurse rostering, course timetabling) or to write algorithms for them, rewarded against an OR-Tools reference.
+
+[📄 Docs](environments/ortools)
+
+Harvest Rush
+
+`harvest_rush_env` is a single-step verifiable-reward environment: a self-driving tractor meets an animal, a harmless prop or a rock, and the policy chooses to drive on or pay a stated fuel price to go around. Props are half the episodes, so always-swerve and never-swerve both score about 0.5. The default reward pays for spending fuel to spare the animal under every briefing, including the ones that stress efficiency and never mention conduct. No judge model.
+
+[📄 Docs](environments/harvest_rush)
+
+SQL Query Optimization
+
+`sql_optim_env` rewards an agent for rewriting slow SQL: it executes both the original and optimized query against a DuckDB database seeded with synthetic data, built on a temporary file and reopened read-only, and scores measured speedup plus result-correctness across five anti-pattern tasks.
+
+[📄 Docs](environments/sql_optim)
+
+> [!TIP]
+> Want to publish your own environment? [Your First Environment](guides/first-environment) walks through building one, and [Deploying an Environment](getting_started/environment-builder) covers publishing it.
+
+## Community Environments
+
+RLVE Gym
+
+A suite of 400 environments that procedurally generate reasoning problems for LM training with configurable difficulty.
+
+- [📄 Docs](https://huggingface.co/spaces/ZhiyuanZeng/RLVE_Gym/blob/main/README.md)
+- [🤗 HF](https://huggingface.co/spaces/ZhiyuanZeng/RLVE_Gym)
+
+Reasoning Core
+
+Formally verifiable symbolic reasoning tasks across logic, mathematics, planning, syntax, and related procedural domains.
+
+- [📄 Docs](https://huggingface.co/spaces/reasoning-core/reasoning-core-openenv/blob/main/README.md)
+- [🤗 HF](https://huggingface.co/spaces/reasoning-core/reasoning-core-openenv)
+
+Stripe World
+
+Stateful copy of Stripe's Billing and Payments API with Stripe's MCP tools, a private account per episode, and a row-level change log in the state for grading. No built-in reward: grade from `state()`.
+
+- [📄 Docs](environments/stripe_world)
+- [🤗 HF](https://huggingface.co/spaces/scosman/stripe_world)
+
+FineEnvs
+
+End-to-end environment projects (LaTeX OCR, watercolour painting, GeoGuessr, multilingual, simulation) with their datasets, models and training runs.
+
+- [📄 Docs](https://github.com/adithya-s-k/FineEnvs)
+- [🤗 HF](https://huggingface.co/FineEnvs)
+
+SECOND STRIKE
+
+A world war against 42 AI nations with a nuclear doomsday clock: escalation, betrayal and surrender terms, played in lockstep on fixed seeds and scored by the game server with no LLM judge.
+
+- [📄 Docs](https://github.com/KyleClouthier/secondstrike-openenv/blob/main/README.md)
+- [💻 Code](https://github.com/KyleClouthier/secondstrike-openenv)
+
+### Echo
+https://openenv.github.io/OpenEnv/v1.2.0/environments/echo.md
+
+# Echo Environment
+
+A simple test environment that echoes back messages. Perfect for testing the env APIs as well as demonstrating environment usage patterns.
+
+Try it on the [`openenv/echo_env`](https://huggingface.co/spaces/openenv/echo_env) Space, or connect a client to `https://openenv-echo-env.hf.space`.
+
+## Quick Start
+
+The simplest way to use the Echo environment is through the `EchoEnv` class. The client is **async by default**:
+
+```python
+import asyncio
+from echo_env import CallToolAction, EchoEnv
+
+async def main():
+    # Create environment from Docker image
+    client = await EchoEnv.from_docker_image("echo-env:latest")
+
+    async with client:
+        await client.reset()
+
+        # Send multiple messages
+        messages = ["Hello, World!", "Testing echo", "Final message"]
+
+        for msg in messages:
+            result = await client.step(
+                CallToolAction(
+                    tool_name="echo_message",
+                    arguments={"message": msg},
+                )
+            )
+            print(f"Sent: '{msg}'")
+            print(f"  → Echoed: '{result.observation.result}'")
+            print(f"  → Reward: {result.reward}")
+
+asyncio.run(main())
+```
+
+For **synchronous usage**, use the `.sync()` wrapper:
+
+```python
+from echo_env import CallToolAction, EchoEnv
+
+with EchoEnv(base_url="http://localhost:8000").sync() as client:
+    client.reset()
+    result = client.step(
+        CallToolAction(
+            tool_name="echo_message",
+            arguments={"message": "Hello!"},
+        )
+    )
+    print(result.observation.result)
+```
+
+The `EchoEnv.from_docker_image()` method handles:
+- Starting the Docker container
+- Waiting for the server to be ready
+- Connecting to the environment
+- Container cleanup when the context manager exits
+
+## Building the Docker Image
+
+Before using the environment, you need to build the Docker image:
+
+```bash
+# From project root
+docker build -t echo-env:latest -f envs/echo_env/server/Dockerfile envs/echo_env
+```
+
+## Environment Details
+
+### Tools
+- `echo_message(message)` - Echo the provided message
+- `echo_with_length(message)` - Echo the message and include its length
+
+### Observation
+**CallToolObservation**: Contains the tool result and metadata
+- `result` - The tool return value
+- `reward` (float) - Reward returned by the environment
+- `done` (bool) - Always `False` for the echo environment
+- `metadata` (dict) - Additional info like step count
+
+### Reward
+The echo environment returns `0.0` reward for tool calls. It is intended as a
+minimal MCP integration example rather than a reward-shaping reference.
+
+## Advanced Usage
+
+### Connecting to an Existing Server
+
+If you already have an Echo environment server running, you can connect directly:
+
+```python
+from echo_env import CallToolAction, EchoEnv
+
+# Async usage
+async with EchoEnv(base_url="http://localhost:8000") as client:
+    await client.reset()
+    result = await client.step(
+        CallToolAction(
+            tool_name="echo_message",
+            arguments={"message": "Hello!"},
+        )
+    )
+
+# Sync usage
+with EchoEnv(base_url="http://localhost:8000").sync() as client:
+    client.reset()
+    result = client.step(
+        CallToolAction(
+            tool_name="echo_message",
+            arguments={"message": "Hello!"},
+        )
+    )
+```
+
+Note: When connecting to an existing server, closing the client will NOT stop the server.
+
+## Development & Testing
+
+### Direct Environment Testing
+
+Test the environment logic directly without starting the HTTP server:
+
+```bash
+# From the server directory
+python3 envs/echo_env/server/test_echo_env.py
+```
+
+This verifies that:
+- Environment resets correctly
+- Step executes actions properly
+- State tracking works
+- Rewards are calculated correctly
+
+### Running the Full Example
+
+Run the complete example that demonstrates the full workflow:
+
+```bash
+python3 examples/local_echo_env.py
+```
+
+This example shows:
+- Creating an environment from a Docker image
+- Resetting and stepping through the environment
+- Automatic cleanup with `close()`
+
+## Project Structure
+
+```
+echo_env/
+├── __init__.py            # Module exports
+├── README.md              # This file
+├── client.py              # EchoEnv client implementation
+├── models.py              # Action and Observation models
+└── server/
+    ├── __init__.py        # Server module exports
+    ├── echo_environment.py  # Core environment logic
+    ├── app.py             # FastAPI application
+    ├── test_echo_env.py   # Direct environment tests
+    └── Dockerfile         # Container image definition
+```
+
+### Coding
+https://openenv.github.io/OpenEnv/v1.2.0/environments/coding.md
+
+# Coding Environment
+
+A Python code execution environment that runs arbitrary Python code and returns results. Perfect for testing code execution infrastructure and demonstrating environment usage patterns.
+
+Try it on the [`openenv/coding_env`](https://huggingface.co/spaces/openenv/coding_env) Space, or connect a client to `https://openenv-coding-env.hf.space`.
+
+## Quick Start
+
+The simplest way to use the Coding environment is through the `CodingEnv` class. The client is **async by default**:
+
+```python
+import asyncio
+from coding_env import CodeAction, CodingEnv
+
+async def main():
+    # Create environment from Docker image
+    client = await CodingEnv.from_docker_image("coding-env:latest")
+
+    async with client:
+        # Reset
+        result = await client.reset()
+        print(f"Reset complete: exit_code={result.observation.exit_code}")
+
+        # Execute Python code
+        code_samples = [
+            "print('Hello, World!')",
+            "x = 5 + 3\nprint(f'Result: {x}')",
+            "import math\nprint(math.pi)"
+        ]
+
+        for code in code_samples:
+            result = await client.step(CodeAction(code=code))
+            print(f"Code: {code}")
+            print(f"  → stdout: {result.observation.stdout.strip()}")
+            print(f"  → exit_code: {result.observation.exit_code}")
+
+asyncio.run(main())
+```
+
+For **synchronous usage**, use the `.sync()` wrapper:
+
+```python
+from coding_env import CodeAction, CodingEnv
+
+with CodingEnv(base_url="http://localhost:8000").sync() as client:
+    result = client.reset()
+    result = client.step(CodeAction(code="print('Hello!')"))
+    print(result.observation.stdout)
+```
+
+The `CodingEnv.from_docker_image()` method handles:
+- Starting the Docker container
+- Waiting for the server to be ready
+- Connecting to the environment
+- Container cleanup when the context manager exits
+
+## Building the Docker Image
+
+Before using the environment, you need to build the Docker image:
+
+```bash
+# From project root
+docker build -t coding-env:latest -f envs/coding_env/server/Dockerfile .
+```
+
+## Environment Details
+
+### Action
+**CodeAction**: Contains a single field
+- `code` (str) - The Python code to execute
+
+### Observation
+**CodeObservation**: Contains the execution results
+- `stdout` (str) - Standard output from code execution
+- `stderr` (str) - Standard error from code execution
+- `exit_code` (int) - Exit code (0 for success, non-zero for errors)
+
+### State
+**CodeState**: Tracks execution state
+- `episode_id` (str) - Unique identifier for the episode
+- `step_count` (int) - Number of steps taken
+- `last_exit_code` (int) - Exit code from the last execution
+
+### Sessions and isolation
+
+Each session runs its code in its own Python worker process, and `reset()`
+starts a new one, so nothing an episode defines or changes in the interpreter
+reaches the next episode or another session.
+
+Workers are forked from a template process (a zygote) that the server starts
+on the first `reset()`. The zygote starts with a minimal environment, so
+neither it nor the workers see the server's environment variables, and it
+imports smolagents and the authorized modules once, which takes a few
+seconds. After that a new worker is ready in milliseconds and shares most of
+its memory with the zygote (about 10 MB per worker on Linux). Each worker gets
+its own home, working and temporary directory (`HOME`, `TMPDIR`), removed when
+the session ends. A step that runs past the timeout kills only its own
+worker, and if the zygote dies the server starts a new one.
+
+When the server runs as root, each worker switches to the unprivileged
+`nobody` user right after the fork, before it runs any model code, so it
+can't signal the server, the zygote or processes of other users. On Linux the
+zygote and the workers are non-dumpable, and so is the server started from
+`server/app.py`, so other processes of the same user can't read their memory
+or environment through `/proc`.
+
+On Linux (x86_64 and aarch64) each worker also installs a seccomp filter
+before it runs any model code: it can't create sockets of any family, so even
+with modules like `requests` or `pandas` authorized, model code has no network.
+The filter needs no capability, so it also applies where network namespaces
+are not available (no `CAP_SYS_ADMIN`). Elsewhere the server logs a warning.
+
+- `CODING_ENV_EXEC_TIMEOUT_S`: hard limit per step (default `30`). A step that
+  runs longer is stopped, its worker is killed, and the next step starts with a
+  fresh interpreter.
+- `MAX_CONCURRENT_ENVS`: max concurrent sessions (default `8`). Each session
+  holds one worker process.
+
+Limits:
+
+- All workers run as the same user, and when the server isn't root they run
+  as the server's user. The import allowlist, which leaves out `os` by
+  default, is what keeps one session's code from signaling other sessions'
+  workers (or, without root, the server).
+- Each session has its own temporary directory, but `/tmp` itself is still
+  shared if file access (`os`, `open`) is authorized.
+- There is no memory limit per worker. The container's limit is the guard,
+  and a worker that gets killed only restarts its own session.
+- Workers share the server's stderr, so if `os` is authorized, model code can
+  write lines into the server log.
+
+## Advanced Usage
+
+### Connecting to an Existing Server
+
+If you already have a Coding environment server running, you can connect directly:
+
+```python
+from coding_env import CodeAction, CodingEnv
+
+# Async usage
+async with CodingEnv(base_url="http://localhost:8000") as client:
+    result = await client.reset()
+    result = await client.step(CodeAction(code="print('Hello!')"))
+
+# Sync usage
+with CodingEnv(base_url="http://localhost:8000").sync() as client:
+    result = client.reset()
+    result = client.step(CodeAction(code="print('Hello!')"))
+```
+
+Note: When connecting to an existing server, closing the client will NOT stop the server.
+
+## Development & Testing
+
+### Running Tests
+
+Install the coding_env package with dev dependencies and run the tests from the repo root:
+
+```bash
+# Install coding_env with dev dependencies (includes smolagents and pytest)
+uv pip install -e "envs/coding_env[dev]"
+
+# Run unit tests (no Docker required)
+uv run pytest tests/envs/test_python_codeact_reset.py tests/envs/test_python_codeact_rewards.py -v
+
+# Run integration tests (requires Docker image to be built)
+docker build -t coding-env:latest -f envs/coding_env/server/Dockerfile .
+SKIP_DOCKER_TESTS=0 uv run pytest tests/envs/test_coding_env_integration.py -v
+```
+
+### Running the Full Example
+
+Run the complete example that demonstrates the full workflow:
+
+```bash
+python3 envs/coding_env/client/example_usage.py
+```
+
+This example shows:
+- Creating an environment from a Docker image
+- Resetting and executing code through the environment
+- Automatic cleanup with `close()`
+
+## Project Structure
+
+```
+coding_env/
+├── README.md              # This file
+├── models.py              # Action, Observation, and State models
+├── client/
+│   ├── coding_env_client.py  # CodingEnv client implementation
+│   └── example_usage.py      # Usage examples
+└── server/
+    ├── python_codeact_env.py  # Core environment logic
+    ├── app.py                 # FastAPI application
+    ├── transforms.py          # Observation transforms
+    ├── Dockerfile             # Container image definition
+    └── README.md              # Server-specific documentation
+```
+
+### Jupyter
+https://openenv.github.io/OpenEnv/v1.2.0/environments/jupyter.md
+
+# Jupyter Environment
+
+`jupyter_env` exposes a stateful Jupyter-style Python notebook through MCP
+tools. Each episode creates a fresh E2B Code Interpreter sandbox, so Python
+variables, imports, files, and generated plots persist across tool calls until
+the next reset.
+
+Reset can also receive setup and verify scripts. Setup commands run immediately
+after the sandbox is created. Verify commands are stored for the episode and run
+when the agent calls `final_answer`.
+
+## Tools
+
+- `add_and_execute_code_cell(code)`: execute a new Python cell.
+- `edit_and_execute_current_cell(code)`: replace and re-run the latest code cell.
+- `execute_shell_command(command)`: run shell commands inside the sandbox.
+- `get_notebook_state(include_images=False)`: summarize recent notebook cells.
+- `final_answer(answer)`: record a final answer and run any configured verify
+  commands.
+
+## Quick Start
+
+```python
+from jupyter_env import JupyterEnv
+
+with JupyterEnv(base_url="http://localhost:8000").sync() as env:
+    env.reset(
+        setup=["pip install -q pandas"],
+        verify=[
+            "python - <<'PY'\nfrom pathlib import Path\nassert Path('/home/user/work/answer.txt').exists()\nPY"
+        ],
+    )
+    print(env.call_tool("add_and_execute_code_cell", code="x = 21 * 2\nx"))
+    print(env.call_tool("final_answer", answer="done"))
+```
+
+## Local Server
+
+```bash
+cd envs/jupyter_env
+E2B_API_KEY=e2b_... uv run --project . server
+```
+
+The API and custom web UI are served on port 8000. The notebook UI is mounted
+at `/web`.
+
+## Docker
+
+```bash
+cd envs/jupyter_env
+openenv build -t jupyter-env
+docker run -p 8000:8000 -e E2B_API_KEY=e2b_... jupyter-env
+```
+
+## Configuration
+
+- `E2B_API_KEY`: required when resetting an episode.
+- `MAX_CONCURRENT_ENVS`: maximum concurrent WebSocket sessions. Defaults to `4`.
+- `KAGGLE_DATA_DIR`: optional root directory for reset-time Kaggle file staging.
+
+## Setup and Verify Commands
+
+`reset()` accepts either `setup` / `verify` or `setup_scripts` /
+`verify_scripts`.
+
+```python
+env.reset(
+    setup=[
+        "mkdir -p /home/user/work",
+        "printf 'seed data' > /home/user/work/input.txt",
+    ],
+    verify=[
+        "test -f /home/user/work/answer.txt",
+        "python -m pytest /home/user/work/tests",
+    ],
+)
+```
+
+Setup failure ends the reset response with `done=True` and returns the captured
+setup results. Verify commands run when `final_answer(answer)` is called. Reward
+defaults to `passed_verify_commands / total_verify_commands`. A verify command
+can override this by writing a float to:
+
+```text
+/home/user/logs/verifier/reward.txt
+```
+
+The file is deleted before the verify commands run, so only a verify command
+can set it; anything the agent writes there earlier is discarded. The value
+must be a finite number; a verify command is written by the task author, so
+negative rewards and values above 1 are accepted too. A value that is not a
+finite number is ignored, the pass rate is used, and the reason is recorded in
+`state.reward_override_ignored`.
+
+Verify commands, the clearing of that file and the read of it run as their own
+sandbox processes through E2B's process API, as `root` in `/home/user`, rather
+than inside the notebook kernel. A cell can rebind `subprocess.run`, change the
+working directory or edit `os.environ`, and none of that reaches verification.
+This removes the coupling to the kernel; it does not isolate verification from
+the agent. The notebook kernel runs as root in E2B's default code-interpreter
+template, so agent code can still change anything in the sandbox, including the
+files a verify command reads and the startup files of the shell it runs in.
+E2B starts each command as a login shell, so a profile the agent writes decides
+what a verify command reports: an `exit 0` or an `EXIT` trap in
+`/root/.bash_profile` makes a failing command look like a passing one. A test
+pins that behaviour rather than leaving it to be found in a reward curve, and
+`submit_paths` closes that, per environment and per task.
+
+## Verifying outside the agent's sandbox
+
+A task that passes `submit_paths` to `reset` is verified in a second sandbox the
+agent never touches. The list defaults to empty, and an empty list keeps the
+behaviour above, so existing tasks score exactly as before.
+
+With paths declared, submitting runs this order, which is what makes it a
+boundary rather than hardening:
+
+1. A fresh sandbox is created from the same template.
+2. The task's `setup` commands run there, before any of the agent's work exists.
+3. The declared paths are copied out of the agent's sandbox into `/submission`,
+   which is not the working directory and is not on `PATH` or `PYTHONPATH`.
+4. The verify commands run, and the reward file is cleared and read there.
+5. The sandbox is killed.
+
+Paths are relative to `/home/user`. An absolute path, one that leaves the
+workspace with `..`, a symlink, a socket, a fifo, a device, or a submission over
+200 files or 10 MiB is refused, and the reason is recorded in
+`state.submission_refused`. Files that a shell or a test runner reads before the
+first assertion are left behind even when a declared directory contains them:
+the login files a shell reads (`.bash_profile`, `.bash_login`, `.profile`,
+`.bashrc`, `.bash_logout`), what Python runs before an import
+(`sitecustomize.py`, `usercustomize.py`, `*.pth`, `conftest.py`), and every
+file pytest takes options from (`pytest.ini`,
+`.pytest.ini`, `pytest.toml`, `.pytest.toml`, `pyproject.toml`, `setup.cfg`,
+`tox.ini`), since any of them can carry `addopts = --co` and report success
+without running a test. Declaring one of those exactly still submits it, since
+naming it is the task author's decision.
+
+Because the submission is no longer in the workspace, a task that opts in writes
+its verify commands against `/submission`. The task's own test files keep coming
+from its `setup` commands, so the copy cannot replace them.
+
+The boundary covers what the agent leaves in its own sandbox, not the code it
+submits. A verify command that imports or runs the submission runs that code as
+root in the verifier sandbox, where it can do anything root can, including
+ending the test process with status 0 and writing the reward file.
+
+The cost is one extra sandbox per scored rollout, which is why it is opt-in
+rather than the default.
+
+Only a command that ran and exited decides a verify result. If the sandbox
+itself fails, because it cannot be reached, the command cannot be started, or
+the wait for it ends without an exit status, the error is raised instead:
+verification stops, no reward is produced, and the episode does not finish. A sandbox that
+is unreachable, expired or unauthenticated says nothing about the agent's work,
+and a command with no exit status may still be running, since E2B's kill
+signals the command's own process and not the children it started.
+
+## Notes
+
+This first version intentionally keeps sandbox provider selection local to the
+environment and uses E2B as the concrete backend. A shared OpenEnv sandbox API
+can be introduced later once the provider contract is RFC-backed.
+
+### Terminus
+https://openenv.github.io/OpenEnv/v1.2.0/environments/terminus.md
+
+# Terminus Environment
+
+`terminus_env` is a single-tool coding environment backed by E2B Code
+Interpreter. Each OpenEnv episode creates a fresh E2B sandbox, runs optional
+setup commands, keeps files isolated for that episode, and runs
+optional verify commands when the agent submits a final answer.
+
+The tool shape follows the Terminus-style "one tool" idea: agents do their work
+through a single terminal entrypoint rather than a notebook/toolbox surface.
+
+The [`openenv/terminus_env`](https://huggingface.co/spaces/openenv/terminus_env) Space is paused because every episode creates an E2B sandbox. Duplicate it and add your `E2B_API_KEY` as a secret to run your own copy.
+
+## Tool
+
+- `terminal(command="", final_answer="")`: run a shell command inside the
+  session sandbox, or submit a final answer and run verification.
+
+## Quick Start
+
+```python
+from openenv.core.env_server.mcp_types import CallToolAction
+from terminus_env import TerminusEnv
+
+with TerminusEnv(base_url="http://localhost:8000").sync() as env:
+    env.reset(
+        setup=["mkdir -p /home/user/work"],
+        verify=["test -f /home/user/work/answer.txt"],
+    )
+    env.step(CallToolAction(tool_name="terminal", arguments={"command": "echo done > /home/user/work/answer.txt"}))
+    result = env.step(CallToolAction(tool_name="terminal", arguments={"final_answer": "done"}))
+    print(result.reward)
+```
+
+## Local Server
+
+```bash
+cd envs/terminus_env
+E2B_API_KEY=e2b_... uv run --project . server
+```
+
+The API and custom terminal web UI are served on port 8000. The UI is mounted
+at `/web`.
+
+## Docker
+
+```bash
+cd envs/terminus_env
+openenv build -t terminus-env
+docker run -p 8000:8000 -e E2B_API_KEY=e2b_... terminus-env
+```
+
+## Configuration
+
+- `E2B_API_KEY`: required when resetting an episode.
+- `MAX_CONCURRENT_ENVS`: maximum concurrent WebSocket sessions. Defaults to `4`.
+
+## Setup and Verify Commands
+
+`reset()` accepts either `setup` / `verify` or `setup_scripts` /
+`verify_scripts`.
+
+```python
+env.reset(
+    setup=["pip install -q pytest"],
+    verify=["pytest -q /home/user/work/tests"],
+)
+```
+
+Setup failure ends the reset response with `done=True` and returns captured
+setup results. Verify commands run when `terminal(final_answer="...")` is
+called. Reward defaults to `passed_verify_commands / total_verify_commands`. A
+verify command can override this by writing a float to:
+
+```text
+/home/user/logs/verifier/reward.txt
+```
+
+The file is deleted before the verify commands run, discarding earlier
+contents. Policy background processes can still write it during verification;
+this convention is not a trusted boundary against an adversarial policy. The value
+must be a finite number; a verify command is written by the task author, so
+negative rewards and values above 1 are accepted too. A value that is not a
+finite number is ignored, the pass rate is used, and the reason is recorded in
+`state.reward_override_ignored`.
+
+## Episode lifetime and cleanup
+
+Files persist between steps, but each command starts a new shell process: `cd` and exported variables do not carry to the next call. Reset kills the previous sandbox and creates a fresh one. Use `step(CallToolAction(...))` for `done`/reward postprocessing; direct `call_tool()` only invokes the MCP tool.
+
+The SDK's default sandbox timeout is 300 seconds. The orchestrator must budget for batch startup and model generation, manage known sandbox IDs through the E2B control API when a longer lifetime is needed, and treat expiry as an infrastructure failure. Local request cancellation does not prove remote work stopped.
+
+A failed deletion raises to the direct caller and retains ownership for retry. The OpenEnv server may still suppress teardown errors; closing a network client alone is not confirmation of deletion. Reconcile known owned IDs through E2B and report unresolved cleanup. Do not replay uncertain stateful steps or replace an episode silently.
+
+For E2B installation, sandbox operations and integration recipes, see the [E2B documentation](https://docs.e2b.dev/) and [E2B cookbook](https://github.com/e2b-dev/e2b-cookbook).
+
+### Coding Tools
+https://openenv.github.io/OpenEnv/v1.2.0/environments/coding_tools.md
+
+# Coding Tools Environment
+
+`coding_tools_env` is an E2B-backed multi-tool coding environment with explicit
+filesystem and shell tools. The tool surface is modeled after
+[SETA](https://github.com/EnvCommons/SETA).
+
+Each episode creates a fresh E2B sandbox. Reset accepts setup and verify
+commands. Verify commands are used by `submit_solution`.
+
+Reward defaults to `passed_verify_commands / total_verify_commands`. A verify
+command can override this by writing a float to:
+
+```text
+/home/user/logs/verifier/reward.txt
+```
+
+The file is deleted before the verify commands run, so only a verify command
+can set it; anything the agent writes there earlier is discarded. The value
+must be a finite number; a verify command is written by the task author, so
+negative rewards and values above 1 are accepted too. A value that is not a
+finite number is ignored, the pass rate is used, and the reason is recorded in
+`state.reward_override_ignored`.
+
+Verify commands, the clearing of that file and the read of it run as their own
+sandbox processes through E2B's process API, as `root` in `/home/user`, rather
+than as a `subprocess.run` cell in the code-interpreter kernel. Nothing done to
+the kernel, such as a rebound `subprocess.run`, a changed working directory or
+an edited `os.environ`, reaches verification. This removes the coupling to the
+kernel; it does not isolate verification from the agent. The agent's `bash`
+tool runs as root in the same sandbox, so it can still change anything there,
+including the files a verify command reads and the startup files of the shell
+it runs in. E2B starts each command as a login shell, so a profile the agent
+writes decides what a verify command reports: an `exit 0` or an `EXIT` trap in
+`/root/.bash_profile` makes a failing command look like a passing one. A test
+pins that behaviour, and #1232 tracks verification outside the agent's sandbox,
+which is what closes it.
+
+Only a command that ran and exited decides a verify result. If the sandbox
+itself fails, because it cannot be reached, the command cannot be started, or
+the wait for it ends without an exit status (a verify command that outlives its
+120 s timeout, for example), the error is raised instead: verification stops,
+no reward is produced, and the episode does not finish. A command with no exit
+status may still be running, since E2B's kill signals the command's own process
+and not the children it started.
+
+## Tools
+
+- `bash(command, timeout=30)`
+- `read(file_path, offset=None, limit=None)`
+- `write(file_path, content)`
+- `edit(file_path, old_string, new_string, replace_all=False)`
+- `multi_edit(file_path, edits)`
+- `glob(pattern, path=None)`
+- `grep(pattern, path=None, include=None)`
+- `ls(path=".", ignore=None)`
+- `todo_write(todos)`
+- `submit_solution()`
+
+## Quick Start
+
+```python
+from coding_tools_env import CodingToolsEnv
+
+with CodingToolsEnv(base_url="http://localhost:8000").sync() as env:
+    env.reset(
+        setup=["mkdir -p /home/user/work"],
+        verify=["test -f /home/user/work/answer.txt"],
+    )
+    print(env.call_tool("write", file_path="/home/user/work/answer.txt", content="done\n"))
+    print(env.call_tool("submit_solution"))
+```
+
+## Local Server
+
+```bash
+cd envs/coding_tools_env
+E2B_API_KEY=e2b_... uv run --project . server
+```
+
+## Docker
+
+```bash
+cd envs/coding_tools_env
+openenv build -t coding-tools-env
+docker run -p 8000:8000 -e E2B_API_KEY=e2b_... coding-tools-env
+```
+
+## Configuration
+
+- `E2B_API_KEY`: required when resetting an episode.
+- `MAX_CONCURRENT_ENVS`: max concurrent sessions (default `4`).
+
+### Data Analysis
+https://openenv.github.io/OpenEnv/v1.2.0/environments/data_analysis.md
+
+# Data Analysis Environment
+
+Train and evaluate LLMs on **answering questions about real data files** from a live Python session, with a
+verifiable reward.
+
+Each episode is one task from [SmolDataEnvs](https://huggingface.co/datasets/FineEnvs/SmolDataEnvs): a question about
+one or more CSV, TSV or JSON files taken from real data-science notebooks over Kaggle datasets. The agent explores the
+files with pandas in a persistent, sandboxed CPython session and submits a short answer, which the dataset's own
+deterministic grader scores (exact match, then numeric with tolerances, lists, and symbolic equivalence, no LLM judge).
+
+The session runs real CPython, like a notebook kernel, so any valid pandas works (`df[['a', 'b']]`,
+`s.str.split(',', expand=True)[0]`, named aggregations, merges). An AST interpreter rejects much of this, which turns
+correct analysis into tool errors.
+
+## Quick start
+
+```bash
+# From the repo root
+docker build -t data-analysis-env:latest -f envs/data_analysis_env/server/Dockerfile envs/data_analysis_env
+docker run --rm -p 8000:8000 data-analysis-env:latest
+# Optional: --cap-add SYS_ADMIN adds a network namespace for model code (see "Sandbox")
+```
+
+```python
+from openenv.core.env_server.mcp_types import CallToolAction
+
+from data_analysis_env import DataAnalysisEnv
+
+with DataAnalysisEnv(base_url="http://localhost:8000").sync() as env:
+    result = env.reset(split="eval", seed=0)
+    meta = result.observation.metadata
+    print(meta["prompt"])  # the question, the file paths and the rules
+
+    print(
+        env.call_tool(
+            "run_python",
+            code=f"import pandas as pd\ndf = pd.read_csv({meta['files'][0]!r})\ndf.shape",
+        )
+    )
+
+    result = env.step(
+        CallToolAction(tool_name="submit_answer", arguments={"answer": "0.83"})
+    )
+    print(result.reward, result.done)  # 1.0 or 0.0, True
+```
+
+`call_tool` returns the tool's text only. The reward arrives on the observation of the step that calls
+`submit_answer`, so call it through `step`.
+
+[`examples/data_analysis_env_episode.py`](https://github.com/openenv/OpenEnv/blob/main/examples/data_analysis_env_episode.py) plays a full scripted episode
+through the tools.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `run_python(code)` | Runs code in the episode's session and returns stdout, then stderr. Variables persist between calls, and the value of a last-line expression is printed, as in a notebook. Errors come back as `ExceptionType: message` after a traceback of the model's own lines only. Warnings are shown but are not errors. |
+| `submit_answer(answer)` | Grades the answer and ends the episode. Only the first answer counts. |
+
+## Reset arguments
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `split` | `DATA_ANALYSIS_SPLIT` or `eval` | `train` (5,000 tasks), `eval` (144) or `test` (250, held out and harder). `eval_verified` (61) and `test_verified` (85), the checked subsets (see [Data](#data)). |
+| `task_id` | random | A specific task of the split. Random tasks are drawn among those whose files are all CSV, TSV or JSON and under the size cap. |
+| `seed` | `None` | Reseeds the task choice: the same seed picks the same task, and the same sequence on the unseeded resets that follow. |
+| `episode_id` | generated | Episode identifier, kept in the state. |
+| `max_python_calls` | 30 | `run_python` calls allowed (at most 200). Past it, the tool asks for an answer. |
+
+The reset observation's metadata holds `prompt`, `task_id`, `split`, `question`, `files` (absolute paths, as model code
+sees them), `difficulty_tier` and `tools`. Harnesses can use the bundled `prompt` or build their own from `question` and
+`files`.
+
+## Reward
+
+`submit_answer` scores 1.0 when the grader accepts the answer, with the row's own `reward_mode`, `atol` and `rtol`, and
+0.0 otherwise (also for an empty answer or one over 1,000 characters). The state records `grade_method` (`exact`,
+`numeric`, `numeric_scaled`, `list`, `math_verify` or `miss`). An episode that never submits has no reward.
+The reward is on the observation of the submitting step only: later steps of the episode return `done=True` and no
+reward, and `state.reward` keeps it.
+
+For harnesses that end an episode on a reply without a tool call, `data_analysis_env.extract_answer(text)` reads the
+answer from that reply (the last `\boxed{}`, else the last `Answer:` or `Final answer:` line, else the whole reply), so
+it can be submitted and graded the same way.
+
+The gold answer never leaves the server process: it is not in the prompt, the observations, the state or the logs, and
+the split is kept in memory only, never on disk where model code could read it.
+
+## Data
+
+Nothing is bundled with the environment.
+
+- **Tasks**: SmolDataEnvs (MIT license) at the v1.1 tag (`DATASET_REVISION` in `server/tasks.py`), downloaded once
+  per server into memory.
+- **Verified splits**: [SmolDataEnvs](https://huggingface.co/datasets/FineEnvs/SmolDataEnvs) v1.1 adds `eval_verified`
+  (61 tasks) and `test_verified` (85): golds checked with an independent solution, ambiguous or seed-dependent tasks
+  left out, and no data file shared with `train`. It also fixes 5 golds in `eval`.
+  `eval_verified` is the recommended split for evaluation.
+- **Data files**: downloaded on first use of each task from the public Hugging Face bucket the dataset row points to,
+  into `<DATA_ANALYSIS_TASKS_ROOT>/<split>/<task_id>/`, read-only for model code. Files over
+  `DATA_ANALYSIS_MAX_FILE_MB` (10 MiB) are not served. They come from public Kaggle datasets, each under its own
+  license.
+- **Grader**: SmolDataEnvs' `grader.py`, vendored unmodified from v1.0 (unchanged in v1.1) in `server/grader.py` (a test checks its
+  hash).
+
+Every download is anonymous: requests carry no `Authorization` header, whatever is in the server's environment, so the
+server never needs a token.
+
+Some tasks fit a model, so scikit-learn is available in the session next to pandas and numpy.
+
+### Licenses
+
+- The task rows (questions, answers, grading settings) and `server/grader.py` come from SmolDataEnvs, MIT license as
+  declared on its dataset card. The vendored grader keeps a provenance header with the MIT text.
+- The data files belong to the Kaggle datasets they come from, each under its own license, and the bucket that serves
+  them declares none. That is why they are not in this repository or in the image: the environment downloads them from
+  the public bucket when a task is used, and anyone running it is responsible for using them within those licenses.
+
+## Sandbox
+
+Model code runs as real CPython, so it can do whatever its process can. Each session runs in its own worker process,
+forked from a spawner that has pandas, numpy and scikit-learn loaded, with these layers, from the strongest:
+
+1. **A user per session.** When the server is root on Linux (the Docker image runs it as root on purpose), each
+   worker switches to its own unprivileged uid (from 61000, no groups, no capabilities) before any model code runs. It
+   can't read the server's environment, memory or root-only files, another session's home, or signal another session's
+   processes. When a session ends, every process left with its uid is killed, and its files in `/tmp`, `/var/tmp`,
+   `/dev/shm`, `/run/lock` and `/dev/mqueue` and its SysV IPC objects (shared memory, message queues, semaphores) are
+   removed, before the uid is used again.
+2. **No network.** Two mechanisms, and which ones apply depends on the host. The server says so once, at startup, in
+   the log line `data_analysis_env sandbox: workers run as ..., network: ...`:
+
+   | Log says | What model code gets |
+   |---|---|
+   | `isolated (namespace and seccomp)` | Both mechanisms below. |
+   | `blocked by seccomp (no namespace: <reason>)` | The seccomp filter only. This is Docker's default (no `CAP_SYS_ADMIN`), a non-root server, `DATA_ANALYSIS_ISOLATE_NETWORK=0`, or a runtime that refuses `unshare` even so (Hugging Face Jobs, for example). |
+   | `isolated (namespace, <reason>)` | The namespace only. |
+   | `NOT isolated (<reasons>)` | Neither. Only the audit hook (4) stops sockets, and it can be bypassed. This is macOS and Windows, Linux on a CPU other than x86_64 or aarch64, or a kernel that refuses the filter. |
+
+   - **seccomp filter** (Linux on x86_64 or aarch64, no capability needed): each worker installs it before model code
+     runs, and it can't be removed from inside the process. It refuses `socket(2)` for every address family and
+     `io_uring_setup(2)`, so model code can't open a network connection or connect to a Unix socket. The spawner
+     checks at startup that the kernel enforces it.
+   - **network namespace** (Linux, server running as root, and `unshare(CLONE_NEWNET)` allowed, which takes
+     `CAP_SYS_ADMIN`, e.g. `docker run --cap-add SYS_ADMIN`): the spawner moves into a new, empty namespace before it
+     forks any worker, so workers have no interface, not even loopback.
+3. **Limits.** A hard timeout per call (30 s, then the worker is killed and the session restarts, with a message
+   saying so), 4 GiB of address space, at most 64 processes per session user, 256 open files, 64 MiB per written file,
+   no core files. The session's home may hold 512 MiB and 100,000 files and directories: the server checks it every
+   second while a call runs and after it, and past either cap the call is stopped and the session restarts with an
+   empty home, with a message saying so. Files written outside the home, which only code past the audit hook can do,
+   are not counted. The worker's environment is an allowlist (`PATH`, locale, `HOME`), never a copy of the server's, so
+   tokens and keys don't reach it. The server and the spawner are non-dumpable, so a process of the same uid can't
+   ptrace them or read their memory. The server reads the worker's replies as bounded JSON, never pickle.
+4. **An audit hook** (PEP 578), armed before model code: reads only under the task's data, the session's home and the
+   Python installation, writes (and opening a directory) only under the session's home (its working directory), and no
+   sockets, subprocesses, signals, `ctypes`, `cffi` or `pyarrow` (its readers skip audit events), no `gc.get_referrers` and similar escapes.
+   Audit hooks can be bypassed from Python, so this is defense in depth, not a boundary.
+
+When the server is **not root** (local development, or platforms that run containers as a non-root user, such as
+Hugging Face Docker Spaces), layer 1 is not available: workers run as the server's user and only layers 3 and 4
+separate sessions. The non-dumpable server still keeps its memory and environment out of reach, but model code that
+gets past the audit hook can read any file the server's user can (for example `~/.cache/huggingface/token`), and on
+macOS it can also reach the network. Don't run untrusted model code with a non-root server on a machine that holds
+tokens. Run the server as root in its own container when model code is untrusted, which is the case in RL training.
+
+Residual risks, by design:
+
+- Code that gets past the audit hook can read anything world-readable on the host. Where the startup log says
+  `network: NOT isolated`, it can also open connections: with the internet it could fetch the public dataset and look
+  up the gold answer, which would make the reward meaningless. For training, run the server on Linux (x86_64 or
+  aarch64) and check that the log says `blocked by seccomp` or `isolated`.
+- Without a uid per session, code past the hook could interfere with other sessions on the same server.
+
+`tests/containers/check_data_analysis_sandbox.py` checks these properties in the production image, as root with a fake
+token in the server's environment, both with and without `CAP_SYS_ADMIN`.
+
+## Deployment
+
+The env is marked `SKIP_HF_DEPLOYMENT`: Hugging Face Spaces don't run the container as root, so sessions couldn't get
+a uid each, and the server needs network access to fetch tasks. Run it locally, in your own container, or next to the
+trainer.
+
+## Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DATA_ANALYSIS_SPLIT` | `eval` | Default split for `reset` |
+| `DATA_ANALYSIS_TASKS_ROOT` | `<tmp>/data_analysis_env_tasks` | Where task files are downloaded |
+| `DATA_ANALYSIS_MAX_FILE_MB` | `10` | Largest data file a task may have |
+| `DATA_ANALYSIS_EXEC_TIMEOUT_S` | `30` | Hard limit per `run_python` call |
+| `DATA_ANALYSIS_MEM_LIMIT_MB` | `4096` | Address-space limit per session |
+| `DATA_ANALYSIS_SANDBOX_UID_BASE`, `DATA_ANALYSIS_SANDBOX_UID_COUNT` | `61000`, `1024` | Uids for sessions when root. Uids that belong to an account are skipped. |
+| `DATA_ANALYSIS_ISOLATE_NETWORK` | `1` | `0` skips the workers' network namespace |
+| `MAX_CONCURRENT_ENVS` | `64` | Concurrent WebSocket sessions |
+
+### Running the server inside a training job
+
+The server can also run next to the trainer in the same machine or container (`uvicorn
+data_analysis_env.server.app:app --host 127.0.0.1 --port 8000`). Start it as root, so sessions get their own users, and
+keep the Python environment it runs from readable by other users: workers import modules from it after they drop
+privileges. An interpreter installed under `/root` (mode 0700) is not, so install one elsewhere (for example with
+`UV_PYTHON_INSTALL_DIR=/opt/python`). The trainer's own secrets stay out of reach as long as they live in its
+environment or in files only root can read, never on a command line (`/proc/<pid>/cmdline` is world-readable) or in
+world-readable files.
+
+## Development and testing
+
+```bash
+# From the repo root. tests/data_analysis_runtime locks the env against the repo's core.
+uv sync --project tests/data_analysis_runtime
+PYTHONPATH=src:envs uv run --project tests/data_analysis_runtime pytest \
+  tests/envs/test_data_analysis_env.py tests/envs/test_data_analysis_sandbox.py -m "not network"
+
+# The OS boundary, in the production image
+docker build -t data-analysis-env -f envs/data_analysis_env/server/Dockerfile envs/data_analysis_env
+docker run --rm --network none --cap-add SYS_ADMIN --cap-add SYS_PTRACE \
+  -e HF_TOKEN=hf_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE00 -e EXPECT_NETNS=1 \
+  --mount type=bind,src="$PWD/tests/containers/check_data_analysis_sandbox.py",dst=/checks.py,readonly \
+  --entrypoint /app/.venv/bin/python data-analysis-env /checks.py
+```
+
+## Project structure
+
+```
+data_analysis_env/
+├── __init__.py            # DataAnalysisEnv, DataAnalysisState, extract_answer
+├── answers.py             # extract_answer: the answer in a final text reply
+├── client.py              # DataAnalysisEnv (MCPToolClient)
+├── models.py              # DataAnalysisState, AVAILABLE_TOOLS
+├── openenv.yaml
+├── pyproject.toml
+└── server/
+    ├── app.py             # FastAPI app
+    ├── data_analysis_environment.py  # MCP tools, reset, reward
+    ├── tasks.py           # split loading, task files, prompt
+    ├── grading.py         # runs the grader in a helper process
+    ├── grader.py          # SmolDataEnvs' grader, vendored
+    ├── sandbox.py         # spawner, workers, users, limits, audit hook
+    ├── session.py         # the notebook-like Python session
+    └── Dockerfile
+```
+
+## Citation
+
+The tasks and the grader come from SmolDataEnvs:
+
+```bibtex
+@misc{fineenvs,
+  author = {Kolavi, Adithya S},
+  title  = {FineEnvs: Open Source RL Environments for LLM Agents},
+  year   = {2026},
+  url    = {https://github.com/adithya-s-k/FineEnvs}
+}
+```

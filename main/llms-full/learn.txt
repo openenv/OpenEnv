@@ -1,0 +1,6 @@
+# OpenEnv: Agentic Execution Environments: Learn
+
+> The text of this section, split into files of at most 100,000 characters so each fits in one fetch. Each file lists the pages it holds: find your page below and fetch that file. [llms-full.txt](https://openenv.github.io/OpenEnv/main/llms-full.txt) lists the files of every section.
+
+- [Learn, part 1 of 2](https://openenv.github.io/OpenEnv/main/llms-full/learn-1.txt): 9 pages, 92 KB: Overview, Hello World, Your First Environment, Deploying an Environment, Overview, Train a Reasoning Model, Train a Wordle Agent, Train a Sudoku Agent, Play 2048 with GRPO
+- [Learn, part 2 of 2](https://openenv.github.io/OpenEnv/main/llms-full/learn-2.txt): 7 pages, 67 KB: Collect Rollouts for SFT, Overview, White-Box: Train a Web Agent on BrowserGym, Black-Box: Train Real Agents with Harbor, Evaluate Claude Code in an Environment, Evaluating with Environments, Tool-Use Environments (Seahaven)
