@@ -57,6 +57,33 @@ class TestLifecycle:
         assert process._proc is None
         assert process._reader_threads == []
 
+    async def test_stop_retries_a_denied_group_probe(self, monkeypatch):
+        process = make_process("echo")
+        await process.start(ready_check=ready)
+        proc = process._proc
+        killpg = os.killpg
+        probes = 0
+
+        def probe(pgid, sig):
+            nonlocal probes
+            if pgid == proc.pid and sig == 0:
+                probes += 1
+                if probes == 1:
+                    raise PermissionError
+            return killpg(pgid, sig)
+
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(os, "killpg", probe)
+                await process.stop()
+            assert probes >= 2
+            assert proc.poll() is not None
+            assert proc.stdin.closed
+            assert process._reader_threads == []
+            assert process._proc is None
+        finally:
+            await process.stop()
+
     async def test_stop_before_start_is_noop(self):
         process = make_process("echo")
         await process.stop()
