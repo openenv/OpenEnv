@@ -29,14 +29,18 @@ except ImportError:
 
 SERPER_SEARCH_URL = "https://google.serper.dev/search"
 KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
-SUPPORTED_PROVIDERS = ("serper", "keenable")
+TINYSEARCH_SEARCH_URL = "https://api.search.tinyfish.ai"
+TINYSEARCH_MAX_QUERY_CHARS = 2000
+SUPPORTED_PROVIDERS = ("serper", "keenable", "tinysearch")
 
 
 class WebSearchTool:
     """A tool for searching the web.
 
     Uses Google Search via Serper.dev by default. Set ``provider="keenable"``
-    to search with Keenable (https://docs.keenable.ai) instead.
+    to search with Keenable (https://docs.keenable.ai), or
+    ``provider="tinysearch"`` to search with TinySearch
+    (https://docs.tinyfish.ai/tinysearch), instead.
     """
 
     def __init__(
@@ -66,9 +70,10 @@ class WebSearchTool:
         """
         query = web_search_action.query.strip()
         api_key = web_search_action.temp_api_key or self.api_key
-        search = (
-            self.keenable_search if self.provider == "keenable" else self.google_search
-        )
+        search = {
+            "keenable": self.keenable_search,
+            "tinysearch": self.tinysearch_search,
+        }.get(self.provider, self.google_search)
         try:
             web_contents = search(
                 api_key=api_key,
@@ -193,6 +198,63 @@ class WebSearchTool:
                 "snippet": item.get("snippet", ""),
             }
             for item in response.get("results", [])
+        ]
+
+        return self._build_web_contents(items, snippet_only)
+
+    def tinysearch_search(
+        self,
+        api_key: str,
+        query: str,
+        top_k: int = 5,
+        timeout: int = 60,
+        snippet_only: bool = False,
+    ) -> list[WebContent]:
+        """
+        Perform a web search using TinySearch, TinyFish's web search API.
+
+        Takes the same arguments as `google_search` and returns results in the
+        same shape. TinySearch has no result-count parameter, so the first
+        `top_k` results of its first page are kept.
+
+        Args:
+            api_key: TinyFish API key.
+            query: Search query string (at most 2000 characters).
+            top_k: Number of results to return.
+            timeout: Request timeout in seconds.
+            snippet_only: If `True`, return only snippets; if `False`, fetch full webpage content.
+
+        Returns:
+            list[WebContent]: List of search results with titles and content.
+        """
+        if len(query) > TINYSEARCH_MAX_QUERY_CHARS:
+            raise ValueError(
+                f"TinySearch queries are limited to {TINYSEARCH_MAX_QUERY_CHARS} "
+                f"characters; this one has {len(query)}"
+            )
+        proxies = {"http": self.proxy, "https": self.proxy} if self.proxy else None
+
+        resp = requests.get(
+            TINYSEARCH_SEARCH_URL,
+            params={"query": query},
+            # A stray newline in the key would make requests echo it in the error.
+            headers={
+                "Accept": "application/json",
+                "X-API-Key": (api_key or "").strip(),
+            },
+            timeout=timeout,
+            proxies=proxies,
+        )
+        resp.raise_for_status()
+        response = resp.json()
+        # Map TinySearch results onto the Serper "organic" item keys used below.
+        items = [
+            {
+                "title": item.get("title") or "",
+                "link": item.get("url") or "",
+                "snippet": item.get("snippet") or "",
+            }
+            for item in (response.get("results") or [])[:top_k]
         ]
 
         return self._build_web_contents(items, snippet_only)

@@ -53,6 +53,17 @@ export KEENABLE_API_KEY="your-keenable-api-key"
 
 For Docker, pass both with `-e`; for Hugging Face Spaces, add `KEENABLE_API_KEY` as a secret and `WEBSEARCH_PROVIDER` as a variable. Results come back in the same `WebContent` shape, and `snippet_only`/full-page expansion work the same way. Without `WEBSEARCH_PROVIDER` (or with `WEBSEARCH_PROVIDER=serper`), nothing changes.
 
+### Optional: search with TinySearch instead of Serper
+
+[TinySearch](https://docs.tinyfish.ai/tinysearch) is TinyFish's web search API. To use it, set the provider and a TinyFish API key (from [agent.tinyfish.ai/api-keys](https://agent.tinyfish.ai/api-keys)):
+
+```bash
+export WEBSEARCH_PROVIDER=tinysearch
+export TINYFISH_API_KEY="your-tinyfish-api-key"
+```
+
+Docker and Hugging Face Spaces take these the same way as the Keenable settings above. TinySearch has no result-count parameter, so the env keeps the first `top_k` results (5 by default) of the first page. Queries over 2,000 characters come back as an error observation without a request.
+
 ## Quick Start
 
 The simplest way to use the Web Search environment is through the `WebSearchEnv` client:

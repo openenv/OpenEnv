@@ -69,6 +69,34 @@ def captured_post(monkeypatch):
     return calls
 
 
+@pytest.fixture
+def captured_get(monkeypatch):
+    calls = []
+
+    def fake_get(url, params=None, headers=None, timeout=None, proxies=None):
+        calls.append({"url": url, "params": params, "headers": headers})
+        return _FakeResponse(
+            {
+                "query": params["query"],
+                "results": [
+                    {
+                        "position": i + 1,
+                        "site_name": "Wikipedia",
+                        "title": f"Paris {i}",
+                        "snippet": LONG_SNIPPET,
+                        "url": f"https://en.wikipedia.org/wiki/Paris_{i}",
+                    }
+                    for i in range(10)
+                ],
+                "total_results": 10,
+                "page": 0,
+            }
+        )
+
+    monkeypatch.setattr(web_search_tool.requests, "get", fake_get)
+    return calls
+
+
 def test_default_provider_is_serper(monkeypatch, captured_post):
     monkeypatch.delenv("WEBSEARCH_PROVIDER", raising=False)
     monkeypatch.setenv("SERPER_API_KEY", "serper-key")
@@ -127,3 +155,82 @@ def test_temp_api_key_goes_to_selected_provider(captured_post):
 def test_unknown_provider_is_rejected():
     with pytest.raises(ValueError, match="Unknown web search provider"):
         WebSearchTool(provider="bing")
+
+
+def test_tinysearch_provider_opt_in(monkeypatch, captured_get):
+    monkeypatch.setenv("WEBSEARCH_PROVIDER", "TinySearch")
+    monkeypatch.setenv("SERPER_API_KEY", "serper-key")
+    monkeypatch.setenv("TINYFISH_API_KEY", "tinyfish-key")
+    env = WebSearchEnvironment()
+    env._web_search_tool.snippet_only = True
+
+    obs = env.step(WebSearchAction(query="capital of France"))
+
+    call = captured_get[0]
+    assert call["url"] == "https://api.search.tinyfish.ai"
+    assert call["params"] == {"query": "capital of France"}
+    assert call["headers"]["X-API-Key"] == "tinyfish-key"
+    assert len(obs.web_contents) == 5
+    assert obs.web_contents[0].title == "Paris 0"
+    assert obs.web_contents[0].url == "https://en.wikipedia.org/wiki/Paris_0"
+    assert obs.web_contents[0].content == LONG_SNIPPET
+    assert obs.metadata == {"query": "capital of France"}
+
+
+def test_tinysearch_temp_api_key(captured_get):
+    tool = WebSearchTool(api_key=None, provider="tinysearch", snippet_only=True)
+
+    tool.execute(WebSearchAction(query="q", temp_api_key="temp-key"))
+
+    assert captured_get[0]["headers"]["X-API-Key"] == "temp-key"
+
+
+def test_tinysearch_long_query_is_an_error_without_a_request(captured_get):
+    tool = WebSearchTool(
+        api_key="tinyfish-key", provider="tinysearch", snippet_only=True
+    )
+
+    ok = tool.execute(WebSearchAction(query="a" * 2000))
+    too_long = tool.execute(WebSearchAction(query="a" * 2001))
+
+    assert len(captured_get) == 1
+    assert ok.metadata.get("error") is None
+    assert too_long.web_contents == []
+    assert "2000 characters" in too_long.metadata["error"]
+
+
+def test_tinysearch_full_page_mode_expands_snippet(monkeypatch, captured_get):
+    page = f"Header\n{LONG_SNIPPET} More text in the same paragraph.\nFooter"
+    monkeypatch.setattr(
+        WebSearchTool,
+        "fetch_web_contents",
+        staticmethod(lambda urls: [page] * len(urls)),
+    )
+    tool = WebSearchTool(api_key="tinyfish-key", provider="tinysearch")
+
+    obs = tool.execute(WebSearchAction(query="capital of France"))
+
+    assert obs.web_contents[0].content == (
+        f"{LONG_SNIPPET} More text in the same paragraph."
+    )
+
+
+def test_tinysearch_null_results_and_fields(monkeypatch):
+    payloads = [
+        {"results": None},
+        {"results": [{"title": "A", "url": "https://a.test", "snippet": None}]},
+    ]
+    monkeypatch.setattr(
+        web_search_tool.requests,
+        "get",
+        lambda url, **kwargs: _FakeResponse(payloads.pop(0)),
+    )
+    tool = WebSearchTool(api_key="k", provider="tinysearch", snippet_only=True)
+
+    empty = tool.execute(WebSearchAction(query="q"))
+    nulls = tool.execute(WebSearchAction(query="q"))
+
+    assert empty.metadata["error"] == "No search results found"
+    assert nulls.metadata.get("error") is None
+    assert nulls.web_contents[0].url == "https://a.test"
+    assert nulls.web_contents[0].content == "No snippet available."
