@@ -181,9 +181,13 @@ class ExponentialDiscountingTrajectoryRubric(TrajectoryRubric):
                 Value to return for non-terminal steps.
         """
         super().__init__(intermediate_reward=intermediate_reward)
+        self._validate_gamma(gamma)
+        self.gamma = gamma
+
+    @staticmethod
+    def _validate_gamma(gamma: float) -> None:
         if not 0.0 <= gamma <= 1.0:
             raise ValueError(f"gamma must be in [0, 1], got {gamma}")
-        self.gamma = gamma
 
     def compute_step_rewards(self) -> List[float]:
         """Apply exponential discounting from final reward.
@@ -207,6 +211,7 @@ class ExponentialDiscountingTrajectoryRubric(TrajectoryRubric):
 
     def load_state_dict(self, state: Dict[str, Any]) -> None:
         """Load configuration from checkpoint."""
+        gamma = state.get("gamma", self.gamma)
+        self._validate_gamma(gamma)
         super().load_state_dict(state)
-        if "gamma" in state:
-            self.gamma = state["gamma"]
+        self.gamma = gamma

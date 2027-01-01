@@ -10,6 +10,7 @@ See RFC 004 for full design: rfcs/004-rubrics.md
 
 import asyncio
 import inspect
+import math
 from typing import Any, Dict, Iterator, List, Mapping, Tuple, Union
 
 from openenv.core.rubrics.base import Rubric
@@ -278,8 +279,9 @@ class WeightedSum(Rubric):
                 f"Number of rubrics ({len(rubrics)}) must match "
                 f"number of weights ({len(weights)})"
             )
-        if abs(sum(weights) - 1.0) > 1e-6:
-            raise ValueError(f"Weights must sum to 1.0, got {sum(weights)}")
+        total = sum(weights)
+        if not math.isclose(total, 1.0, rel_tol=0.0, abs_tol=1e-6):
+            raise ValueError(f"Weights must sum to 1.0, got {total}")
 
         for i, rubric in enumerate(rubrics):
             setattr(self, f"rubric_{i}", rubric)
