@@ -41,6 +41,20 @@ export KEENABLE_API_KEY="your-keenable-api-key"
 
 For Docker, pass both with `-e`; for Hugging Face Spaces, add `KEENABLE_API_KEY` as a secret and `WEBSEARCH_PROVIDER` as a variable. Results come back in the same `WebContent` shape, and `snippet_only`/full-page expansion work the same way. Without `WEBSEARCH_PROVIDER` (or with `WEBSEARCH_PROVIDER=serper`), nothing changes.
 
+### Optional: search with SearchApi instead of Serper
+
+To search Google through [SearchApi](https://www.searchapi.io/docs/google), set the provider and a SearchApi API key:
+
+```bash
+export WEBSEARCH_PROVIDER=searchapi
+export SEARCHAPI_API_KEY="your-searchapi-api-key"
+```
+
+For Docker and Hugging Face Spaces, pass both the same way as for Keenable above. Results come back in the same `WebContent` shape, with two differences:
+
+- Many result links are `google.com/goto` redirects, which don't always open the original page. The environment keeps them as they are and adds the site to the title, as in `Paris (en.wikipedia.org)`.
+- In full-page mode, a result keeps its search snippet when the fetched page doesn't contain it.
+
 ## Quick Start
 
 The simplest way to use the Web Search environment is through the `WebSearchEnv` client:
