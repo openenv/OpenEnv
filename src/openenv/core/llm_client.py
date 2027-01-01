@@ -221,7 +221,7 @@ class OpenAIClient(LLMClient):
         api_key (`str`, *optional*):
             API key. Defaults to "not-needed" for local endpoints.
         system_prompt (`str`, *optional*):
-            System message prepended to every request.
+            System message prepended to every request that does not already have one.
         temperature (`float`, *optional*, defaults to `0.0`):
             Default sampling temperature.
         max_tokens (`int`, *optional*, defaults to `256`):
@@ -296,6 +296,8 @@ class OpenAIClient(LLMClient):
         tools: list[dict[str, Any]],
         **kwargs: Any,
     ) -> LLMResponse:
+        if self.system_prompt and not any(m["role"] == "system" for m in messages):
+            messages = [{"role": "system", "content": self.system_prompt}, *messages]
         create_kwargs = self._chat_completion_kwargs(messages, **kwargs)
         openai_tools = _mcp_tools_to_openai(tools)
         if openai_tools:

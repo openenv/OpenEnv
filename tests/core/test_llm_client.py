@@ -455,6 +455,37 @@ class TestOpenAIClientCompleteWithTools:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "history, expected_system",
+        [
+            ([], "You are a judge."),
+            ([{"role": "system", "content": "From history."}], "From history."),
+        ],
+    )
+    async def test_system_prompt(self, history, expected_system):
+        """The client's system prompt is sent unless the messages carry one."""
+        mock_openai = MagicMock()
+        message = MagicMock(content="ok", tool_calls=None)
+        mock_openai.chat.completions.create = AsyncMock(
+            return_value=MagicMock(choices=[MagicMock(message=message)])
+        )
+        user = {"role": "user", "content": "hi"}
+        messages = [*history, user]
+
+        with patch("openenv.core.llm_client.AsyncOpenAI", return_value=mock_openai):
+            client = OpenAIClient(
+                "http://localhost",
+                8000,
+                model="gpt-4",
+                system_prompt="You are a judge.",
+            )
+            await client.complete_with_tools(messages, [])
+
+        sent = mock_openai.chat.completions.create.call_args.kwargs["messages"]
+        assert sent == [{"role": "system", "content": expected_system}, user]
+        assert messages == [*history, user]  # the caller's history is not modified
+
+    @pytest.mark.asyncio
     async def test_with_tool_calls(self):
         """Response with tool calls are parsed into ToolCall objects."""
         mock_openai = MagicMock()
