@@ -47,6 +47,19 @@ class TestHarnessConfig:
         with pytest.raises(ValidationError):
             HarnessConfig(name="x", command=["x"], unexpected="nope")
 
+    @pytest.mark.parametrize("field", ["startup_timeout_s", "session_timeout_s"])
+    @pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), "-Infinity"])
+    def test_invalid_timeout_rejected(self, field, value):
+        with pytest.raises(ValidationError, match=field):
+            HarnessConfig(name="x", command=["x"], **{field: value})
+
+    def test_fractional_timeouts(self):
+        config = HarnessConfig(
+            name="x", command=["x"], startup_timeout_s=0.1, session_timeout_s=0.05
+        )
+        assert config.startup_timeout_s == 0.1
+        assert config.session_timeout_s == 0.05
+
     def test_empty_command_rejected(self):
         with pytest.raises(ValidationError):
             HarnessConfig(name="x", command=[])

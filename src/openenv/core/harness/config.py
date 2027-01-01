@@ -65,8 +65,8 @@ class HarnessConfig(BaseModel):
     env_vars: dict[str, str] = Field(default_factory=dict)
     transport: HarnessTransport = HarnessTransport.STDIO
     mcp_config_path: Optional[str] = None
-    startup_timeout_s: float = 30.0
-    session_timeout_s: float = 600.0
+    startup_timeout_s: float = Field(default=30.0, gt=0, allow_inf_nan=False)
+    session_timeout_s: float = Field(default=600.0, gt=0, allow_inf_nan=False)
     model: Optional[str] = None
     api_key_env_var: Optional[str] = None
 
