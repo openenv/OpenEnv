@@ -92,6 +92,91 @@ def test_grade_answer(task, candidate, reward):
     assert grading.grade_answer(task, candidate)[0] == reward
 
 
+@pytest.mark.parametrize(
+    "task,candidate,reward",
+    [
+        # Issue #2014: swapped or wrong labels in list answers.
+        (
+            row(answer="1 for deceased, 0 for survivors"),
+            "1 for survivors, 0 for deceased",
+            0.0,
+        ),
+        (row(answer="hot=80, cold=320"), "cold=80, hot=320", 0.0),
+        (row(answer="3 bedrooms, 1 bathroom"), "1 bedroom, 3 bathrooms", 0.0),
+        (row(answer="Phase 1, 45.48"), "Group 1, 45.48", 0.0),
+        # Issue #2014: atol wider than the gold accepts 0.
+        (row(answer="7.101150e-116", reward_mode="numeric"), "0", 0.0),
+        (row(answer="0.04", reward_mode="numeric", atol=0.05), "-0.01", 0.0),
+        (row(answer="0.04, 2", reward_mode="list", atol=0.05), "-0.01, 2", 0.0),
+        # A gold equal to atol gets the same rule.
+        (row(answer="0.05", reward_mode="numeric", atol=0.05), "0", 0.0),
+        (row(answer="0.001", reward_mode="numeric", atol=0.001), "0", 0.0),
+        (row(answer="0.05, 2", reward_mode="list", atol=0.05), "0, 2", 0.0),
+        # Still accepted: same labels, reordered, within tolerance, or a zero gold.
+        (row(answer="hot=80, cold=320"), "cold=320, hot=80", 1.0),
+        (row(answer="Phase 1, 45.48"), "phase 1, 45.4801", 1.0),
+        (row(answer="7.101150e-116", reward_mode="numeric"), "7.1012e-116", 1.0),
+        (row(answer="0.04", reward_mode="numeric", atol=0.05), "0.04", 1.0),
+        (row(answer="0", reward_mode="numeric"), "0.0004", 1.0),
+        # Word order, case and punctuation do not matter within an item.
+        (row(answer="8 survived"), "Survived: 8", 1.0),
+        (row(answer="8 survived, 4 died"), "Survived: 8, died: 4", 1.0),
+        (
+            row(answer="mean age 29.7, median fare 14.45"),
+            "Age mean: 29.7, Fare median: 14.45",
+            1.0,
+        ),
+        # Reordered items with reworded labels still pair up.
+        (
+            row(answer="deceased: 8, 8 survived", reward_mode="list"),
+            "8 survived, 8 deceased",
+            1.0,
+        ),
+        (
+            row(answer="male: 1584, female: 1584", reward_mode="list"),
+            "female: 1584, 1584 male",
+            1.0,
+        ),
+        (row(answer="0.05", reward_mode="numeric", atol=0.05), "0.05", 1.0),
+        # A percent answer for a small fractional gold still passes the bridge.
+        (row(answer="0.04", reward_mode="numeric", atol=0.05), "4", 1.0),
+        # A hyphen between numbers is a separator, not a minus sign.
+        (row(answer="2020-2021, 5"), "2020/2021, 5", 1.0),
+        # Lists accepted on their first number in numeric or flexible mode get the same check.
+        (
+            row(answer="1 for deceased, 0 for survivors", reward_mode="flexible"),
+            "1 for survivors, 0 for deceased",
+            0.0,
+        ),
+        (
+            row(answer="hot=80, cold=320", reward_mode="numeric"),
+            "hot=80, cold=999",
+            0.0,
+        ),
+        (
+            row(answer="hot=80, cold=320", reward_mode="flexible"),
+            "cold=320, hot=80",
+            1.0,
+        ),
+        (row(answer="1,234", reward_mode="numeric"), "1234", 1.0),
+        # The numeric-mode recheck keeps thousands separators and the percent bridge.
+        (
+            row(answer="revenue 1,234, cost 567", reward_mode="numeric"),
+            "revenue 1234, cost 567",
+            1.0,
+        ),
+        (row(answer="rate 0.25, n 4", reward_mode="flexible"), "rate 25%, n 4", 1.0),
+        # The bridge applies per item only where the grader's own rule allows it.
+        (row(answer="rate 0.25, n 4", reward_mode="flexible"), "rate 25%, n 400", 0.0),
+        # A spaced range reads like an attached one; a minus after a word or colon stays a minus.
+        (row(answer="2020-2021, 5"), "2020 - 2021, 5", 1.0),
+        (row(answer="change -5, n 3"), "change: -5, n 3", 1.0),
+    ],
+)
+def test_grade_answer_rejects_wrong_labels_and_tiny_gold(task, candidate, reward):
+    assert grading.grade_answer(task, candidate)[0] == reward
+
+
 def test_grade_answer_edge_cases():
     assert grading.grade_answer(row(), None) == (0.0, "no_submission")
     assert grading.grade_answer(row(), "   ") == (0.0, "empty")
