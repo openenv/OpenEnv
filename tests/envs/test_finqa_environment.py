@@ -92,6 +92,14 @@ class TestLatexPercentages:
         """Test LaTeX format with dollar sign wrappers."""
         assert compute_reward("57.73", r"$\boxed{57.730}$") == 1.0
 
+    @pytest.mark.parametrize("annotation", [r"\text{\%}", r"\text{%}", r"\text{ \% }"])
+    def test_percentage_in_latex_text(self, annotation):
+        percent = rf"\boxed{{12{annotation}}}"
+        assert compute_reward(percent, "0.12") == 1.0
+        assert compute_reward("0.12", percent) == 1.0
+        assert compute_reward("12", percent) == 0.0
+        assert parse_number(f"12{annotation}", convert_percent=False) == 12.0
+
     def test_latex_text_inside_boxed(self):
         r"""Test \text{} annotations inside \boxed{}."""
         assert compute_reward(r"\boxed{6.118\text{ million}}", r"\boxed{6.118}") == 1.0

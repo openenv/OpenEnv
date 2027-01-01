@@ -68,7 +68,8 @@ def parse_number(text: str, convert_percent: bool = True) -> Optional[float]:
         return None
 
     try:
-        # Remove LaTeX annotations like \text{million}, \text{%}, etc.
+        # Preserve percent signs before stripping unit labels like \text{million}.
+        text = re.sub(r"\\text\{\s*\\?%\s*\}", "%", text)
         text = re.sub(r"\\text\{[^}]*\}", "", text)
 
         # Remove currency symbols ($ and \$)
