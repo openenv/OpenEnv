@@ -417,9 +417,13 @@ class EnvClient(ABC, Generic[ActT, ObsT, StateT]):
         return self._base_url
 
     def _set_base_url(self, base_url: str) -> None:
-        self._base_url = base_url.rstrip("/")
-        ws_url = convert_to_ws_url(base_url)
-        self._ws_url = f"{ws_url}/ws"
+        parts = urlsplit(base_url)
+        parts = parts._replace(path=parts.path.rstrip("/"))
+        self._base_url = parts.geturl()
+        # Convert only the base address so a trailing slash in the query survives.
+        address = parts._replace(query="", fragment="").geturl()
+        ws = urlsplit(convert_to_ws_url(address))
+        self._ws_url = ws._replace(path=ws.path + "/ws", query=parts.query).geturl()
 
     def _start_provider_if_needed(self) -> None:
         # A missing URL does not mean the previous resource was released.
