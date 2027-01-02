@@ -586,6 +586,23 @@ def test_docker_write_file_keeps_content_exact(tmp_path: Path, content: str):
     assert [p.name for p in tmp_path.iterdir()] == ["setup.sh"]
 
 
+@pytest.mark.parametrize("file_path", ["my notes.txt", "a;touch leaked", "$HOME.txt"])
+def test_docker_write_file_keeps_path_exact(tmp_path: Path, file_path: str):
+    env = Tbench2DockerEnvironment()
+    env._container = _LocalShellContainer()
+    env._task_dir = tmp_path
+    env._workdir = str(tmp_path)
+    action = tbench2_env_environment.Tbench2Action(
+        action_type="write_file", file_path=file_path, content="hello"
+    )
+
+    observation = env.step(action)
+
+    assert observation.success, observation.error
+    assert [p.name for p in tmp_path.iterdir()] == [file_path]
+    assert (tmp_path / file_path).read_text() == "hello"
+
+
 def _tar_names(data: bytes) -> list[str]:
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         return tar.getnames()
