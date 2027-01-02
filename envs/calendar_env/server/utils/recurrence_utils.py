@@ -82,6 +82,26 @@ class RecurrenceParser:
                 rule = rrulestr(rule_str, dtstart=event_start)
                 rset.rrule(rule)
 
+            elif rec_string.startswith(("RDATE;VALUE=DATE:", "EXDATE;VALUE=DATE:")):
+                name, values = rec_string.split(":", 1)
+                include = name == "RDATE;VALUE=DATE"
+                dates = parsed_data["rdate_list" if include else "exdate_list"]
+                add_date = rset.rdate if include else rset.exdate
+                for value in values.split(","):
+                    value = value.strip()
+                    try:
+                        if not re.fullmatch(r"[0-9]{8}", value):
+                            raise ValueError("Expected YYYYMMDD")
+                        day = datetime.strptime(value, "%Y%m%d")
+                    except ValueError as exc:
+                        raise RecurrenceParseError(
+                            f"Invalid {name} value: {value}"
+                        ) from exc
+                    # An all-day occurrence starts at midnight in DTSTART's timezone.
+                    occurrence = day.replace(tzinfo=event_start.tzinfo)
+                    dates.append(occurrence)
+                    add_date(occurrence)
+
             elif rec_string.startswith("RDATE:"):
                 rdate_values = RecurrenceParser.parse_rdate_exdate(
                     rec_string[6:]
