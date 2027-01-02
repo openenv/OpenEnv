@@ -119,6 +119,7 @@ docker run -p 8000:8000 -e WILDFIRE_WIDTH=32 -e WILDFIRE_HEIGHT=32 -e WILDFIRE_W
 ```
 
 Other settings (`init_sources=2` initial fires, `max_steps=128`, `water_capacity=8`, `break_capacity=50`, `seed=3407`) are constructor arguments of `WildfireEnvironment` in `server/wildfire_environment.py`.
+Each initial fire occupies a distinct cell. If `init_sources` exceeds the grid size, every cell starts on fire.
 
 ## Web Interface
 
