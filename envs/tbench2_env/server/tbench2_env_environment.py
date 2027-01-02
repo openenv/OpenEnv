@@ -1145,7 +1145,8 @@ class Tbench2DockerEnvironment(
 
             elif action.action_type == "write_file":
                 exit_code, _ = self._exec_in_container(
-                    f"cat > {action.file_path} << 'EOF'\n{action.content}\nEOF"
+                    f"printf %s {shlex.quote(action.content)} "
+                    f"> {shlex.quote(action.file_path)}"
                 )
                 success = exit_code == 0
                 output = f"Wrote to {action.file_path}"
