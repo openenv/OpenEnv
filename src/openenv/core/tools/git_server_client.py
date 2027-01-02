@@ -345,9 +345,10 @@ class GitServerClient:
         Fast reset of workspace to base state (optimized for task resets).
 
         This is much faster than re-cloning. It:
-        1. Checks out the target commit
-        2. Resets to that commit (hard)
-        3. Cleans untracked files
+        1. Drops uncommitted changes, untracked files and any unfinished merge, rebase,
+           cherry-pick or revert
+        2. Checks out the target commit
+        3. Resets to that commit (hard), as it is on the server when it is a branch
 
         Args:
             repo_name (`str`):
@@ -374,6 +375,24 @@ class GitServerClient:
             capture_output=True,
         )
 
+        # Drop what the last episode left behind first: git refuses to check out over
+        # uncommitted changes, untracked files or unresolved conflicts, and an unfinished
+        # rebase, cherry-pick or revert of several commits outlives `reset --hard`. Each
+        # `--quit` fails when that operation is not in progress, which is fine.
+        for args in (
+            ["rebase", "--quit"],
+            ["cherry-pick", "--quit"],
+            ["revert", "--quit"],
+            ["reset", "--hard"],
+            ["clean", "-fdx"],
+        ):
+            subprocess.run(
+                ["git", *args],
+                cwd=str(repo_path),
+                env=self._git_env,
+                capture_output=True,
+            )
+
         # Checkout and hard reset to commit
         result = subprocess.run(
             ["git", "checkout", commit],
@@ -386,13 +405,9 @@ class GitServerClient:
         if result.returncode != 0:
             raise RuntimeError(f"Checkout failed: {result.stderr}")
 
+        # A local branch keeps the last episode's commits, so use the server's branch.
         result = subprocess.run(
-            [
-                "git",
-                "reset",
-                "--hard",
-                f"origin/{commit}" if commit != "main" else commit,
-            ],
+            ["git", "reset", "--hard", f"origin/{commit}"],
             cwd=str(repo_path),
             env=self._git_env,
             capture_output=True,
@@ -400,7 +415,7 @@ class GitServerClient:
         )
 
         if result.returncode != 0:
-            # Try without origin/ prefix
+            # Not a branch on the server: a commit hash or a tag
             result = subprocess.run(
                 ["git", "reset", "--hard", commit],
                 cwd=str(repo_path),
@@ -410,14 +425,6 @@ class GitServerClient:
             )
             if result.returncode != 0:
                 raise RuntimeError(f"Reset failed: {result.stderr}")
-
-        # Clean untracked files and directories
-        subprocess.run(
-            ["git", "clean", "-fdx"],
-            cwd=str(repo_path),
-            env=self._git_env,
-            capture_output=True,
-        )
 
         return True
 
